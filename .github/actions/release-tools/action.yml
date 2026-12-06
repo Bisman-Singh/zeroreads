@@ -7,7 +7,7 @@ runs:
       with:
         go-version-file: go.mod
         cache: false # a release never reuses a build cache that another run wrote
-    - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+    - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       with:
         cosign-release: v2.5.2
     - name: syft v1.52.0, checked against its published SHA-256
