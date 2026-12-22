@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -152,37 +151,12 @@ func humanBytes(b float64) string {
 	return fmt.Sprintf("%.1f %s", b, units[i])
 }
 
-// decimal is a price as its owner writes it, never with an exponent.
-func decimal(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
-
 // Markdown renders the report for people.
 func Markdown(rep *Report) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# zeroreads report\n\nGenerated %s. Discovery window %s, evidence window %s, drain %s.\n\n",
 		rep.GeneratedAt.Format(time.RFC3339), rep.Window, rep.EvidenceWindow, rep.DrainVersion)
-	acted, dated := 0, 0
-	for _, r := range rep.Recommendations {
-		if r.Action != "none" {
-			acted++
-		}
-		if r.Action != "none" && r.Dated != "" {
-			dated++
-		}
-	}
-	fmt.Fprintf(&b, "%d rules decided, %d act. Removes %s/day", len(rep.Recommendations), acted, humanBytes(rep.RemovedPerDay))
-	if p := rep.Pricing; p.Set() {
-		fmt.Fprintf(&b, ", about %.2f %s a month at your prices (%s %s per GB, %s %s per million lines)",
-			rep.MonthlyCost, p.Currency, decimal(p.PerGB), p.Currency, decimal(p.PerMillionLines), p.Currency)
-	}
-	b.WriteString(".\n\n")
-	if dated > 0 {
-		rules := "rules"
-		if dated == 1 {
-			rules = "rule"
-		}
-		fmt.Fprintf(&b, "Left out of these figures: %s/day removed by %d acting %s with a fixed date. Such a rule matches only lines of that date and stops matching once it has passed.\n\n",
-			humanBytes(rep.DatedPerDay), dated, rules)
-	}
+	b.WriteString(headline(rep))
 	b.WriteString("## Evidence\n\n")
 	fmt.Fprintf(&b, "- Query log: %s; %d distinct queries from %d lines, oldest %s\n", Code(rep.Evidence.QueryLogLive), rep.Evidence.QueryLogQueries, rep.Evidence.QueryLogLines, rep.Evidence.QueryLogOldest.Format(time.RFC3339))
 	fmt.Fprintf(&b, "- Loki ruler: %d rules\n- Grafana: %d stored queries against this Loki\n", rep.Evidence.RulerRules, rep.Evidence.GrafanaQueries)
@@ -238,7 +212,7 @@ func markdownRule(b *strings.Builder, r analyze.Recommendation) {
 	if r.RemovedBytesPerDay > 0 {
 		bound := ""
 		if r.UpperBound {
-			bound = " (upper bound until shadow mode measures it)"
+			bound = " at most, since one line per interval is kept"
 		}
 		fmt.Fprintf(b, "- Removes %s/day%s\n", humanBytes(r.RemovedBytesPerDay), bound)
 	}

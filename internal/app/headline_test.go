@@ -1,6 +1,8 @@
 package app
 
 import (
+	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 
@@ -62,4 +64,43 @@ func TestLargePricesHaveNoExponent(t *testing.T) {
 	contains(t, head, "(1000000 IDR per GB, 1500000 IDR per million lines)")
 	lacks(t, head, "e+06")
 	contains(t, opening(t, pricing.Price{PerGB: 0.00001, Currency: "USD"}, actingAs("aggregate", "a", 2e12)), "(0.00001 USD per GB")
+}
+
+// Dedupe keeps a line per interval, so its volume is the most it could remove, and the headline says
+// so and how much of it that is.
+func TestHeadlineSaysWhatIsAnUpperBound(t *testing.T) {
+	dedupe, sample := actingAs("dedupe", "a", 1e9), actingAs("sample", "a", 3e9)
+	dedupe.UpperBound = true
+	sample.Keep = 10
+	head := opening(t, usd, dedupe, sample, blocked("a"))
+	contains(t, head, "3 rules decided, 2 act. Removes up to 4.0 GB/day, up to 60.00 USD a month at your prices",
+		"Of that, 1.0 GB/day and 15.00 USD a month is the most 1 dedupe or rollup rule could remove.")
+	lacks(t, head, "about 60")
+
+	head = opening(t, pricing.Price{}, dedupe, sample)
+	contains(t, head, "Removes up to 4.0 GB/day.", "Of that, 1.0 GB/day is the most 1 dedupe or rollup rule could remove.")
+	contains(t, opening(t, usd, dedupe), "All of that is the most 1 dedupe or rollup rule could remove.")
+	lacks(t, opening(t, usd, sample), "up to", "the most")
+}
+
+// A script tells the bounded part of the figures from the rest.
+func TestReportJSONHoldsTheUpperBound(t *testing.T) {
+	dedupe, sample, dated := actingAs("dedupe", "a", 1e9), actingAs("sample", "a", 3e9), acting("a", datedLanguage, 5e9)
+	dedupe.UpperBound, dated.UpperBound = true, true
+	sample.Keep = 10
+	rep := &Report{GeneratedAt: madeAt, Pricing: usd, Recommendations: []analyze.Recommendation{dedupe, sample, dated}}
+	rep.total(madeAt)
+	b, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]float64{"removed_bytes_per_day": 4e9, "monthly_cost": 60, "upper_bound_bytes_per_day": 1e9, "upper_bound_monthly_cost": 15, "dated_bytes_per_day": 5e9} {
+		if v, ok := got[k].(float64); !ok || math.Abs(v-want) > 1e-6 {
+			t.Errorf("%s = %v, want %v", k, got[k], want)
+		}
+	}
 }

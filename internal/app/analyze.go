@@ -41,6 +41,10 @@ type Report struct {
 	RemovedPerDay   float64                  `json:"removed_bytes_per_day"`
 	// MonthlyCost is the saving per month at the operator's prices, 0 when none were given.
 	MonthlyCost float64 `json:"monthly_cost"`
+	// UpperBoundPerDay and UpperBoundMonthlyCost are the parts of RemovedPerDay and MonthlyCost that
+	// come from rules marked UpperBound: dedupe and rollup rules, which may remove much less.
+	UpperBoundPerDay      float64 `json:"upper_bound_bytes_per_day"`
+	UpperBoundMonthlyCost float64 `json:"upper_bound_monthly_cost"`
 	// DatedPerDay is what the acting rules with a fixed date removed per day while their lines were
 	// written. It does not recur, so RemovedPerDay and MonthlyCost leave it out.
 	DatedPerDay float64 `json:"dated_bytes_per_day"`
@@ -243,7 +247,12 @@ func (rep *Report) total(now time.Time) {
 		if r.Action == "sample" {
 			frac = float64(100-r.Keep) / 100
 		}
-		rep.MonthlyCost += rep.Pricing.Monthly(r.RemovedBytesPerDay, linesPerDay*frac)
+		cost := rep.Pricing.Monthly(r.RemovedBytesPerDay, linesPerDay*frac)
+		rep.MonthlyCost += cost
+		if r.UpperBound {
+			rep.UpperBoundPerDay += r.RemovedBytesPerDay
+			rep.UpperBoundMonthlyCost += cost
+		}
 	}
 }
 
