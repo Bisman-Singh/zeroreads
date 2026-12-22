@@ -35,18 +35,29 @@ func printVerdict(w io.Writer, res *app.VerifyResult, total int, out string, sho
 	case res.DriftUnmeasured != "":
 		code = 1
 		fmt.Fprintf(&b, "verify: the readers of all %s were checked and none is unsafe, but drift could not be measured\n", rules)
+	case len(res.DeployedDiffs) > 0:
+		fmt.Fprintf(&b, "verify: none of the %s is unsafe, so none has to be reverted\n", rules)
 	default:
 		fmt.Fprintf(&b, "verify: all %s are still safe\n", rules)
 	}
 	if note := res.DatedNote(); note != "" {
 		fmt.Fprintf(&b, "verify: %s\n", note)
 	}
-	if code == 3 {
+	if len(res.DeployedDiffs) > 0 {
+		code = 3
+		fmt.Fprintf(&b, "verify: the %s:\n", res.DeployedNote())
+		for _, d := range res.DeployedDiffs {
+			fmt.Fprintf(&b, "  - %s\n", app.Printable(d))
+		}
+		fmt.Fprintf(&b, "verify: %s\n", res.DeployedRemedy())
+	}
+	revert := len(res.Violations) > 0
+	if revert {
 		if err := printRevert(&b, res, out, show); err != nil {
 			return 0, err
 		}
 	}
-	if res.TextHidden || code == 3 && out == "-" && !show && len(res.Keep.Rules) > 0 {
+	if res.TextHidden || revert && out == "-" && !show && len(res.Keep.Rules) > 0 {
 		fmt.Fprintf(&b, "verify: %s\n", app.HiddenTextNote)
 	}
 	_, err = io.WriteString(w, b.String())

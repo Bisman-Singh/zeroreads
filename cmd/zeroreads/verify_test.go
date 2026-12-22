@@ -132,7 +132,8 @@ func TestPrintKeepLeavesOutRuleText(t *testing.T) {
 }
 
 // Whatever -o is and whether text is shown, verify prints one revert instruction, and names the rules
-// to deploy or says that none is left.
+// to deploy or says that none is left. A deployed config that differs is said on its own, and without an
+// unsafe rule there is no revert instruction.
 func TestVerifyPrintsOneRevertInstruction(t *testing.T) {
 	kept := app.EnforcedRule{Rule: emit.Rule{ID: "r-ok", Language: `\Aok\z`, Action: "drop"}, Template: "ok"}
 	file := func(rules ...app.EnforcedRule) *app.RulesFile {
@@ -148,13 +149,28 @@ func TestVerifyPrintsOneRevertInstruction(t *testing.T) {
 		last = bad + "verify: 1 of 1 rules must be reverted; 0 remain safe\n" +
 			"verify: to revert, stop enforcing r-bad; no other rule is left, so deploy the pipeline config without zeroreads rules\n"
 		byID = ": emit and deploy the other rules, r-ok; -o FILE writes them as a rules file\n"
+		diff = "verify: the deployed pipeline config is not what emit produces for these rules with this version, compared in enforce mode:\n  - a.b: differs\n"
+		both = bad + "verify: 1 of 2 rules must be reverted; 1 remain safe\n" + diff +
+			"verify: the revert settles that too, unless someone changed the config by hand; such a change is lost\nverify: to revert, stop enforcing r-bad"
+		only = "verify: none of the 2 enforced rules is unsafe, so none has to be reverted\n" + diff +
+			"verify: emitting and deploying again settles it, unless someone changed the config by hand; such a change is lost\n"
 		note = "verify: log lines and query text are left out; set output.show_text: true in the config to print them\n"
 	)
-	for _, c := range []struct {
+	type result struct {
 		out        string
 		show, none bool
 		want       string
-	}{
+	}
+	check := func(c result, res *app.VerifyResult, total int) {
+		t.Helper()
+		var b bytes.Buffer
+		code, err := printVerdict(&b, res, total, c.out, c.show)
+		if err != nil || code != 3 || b.String() != c.want {
+			t.Errorf("-o %q, show %v, none left %v: exit %d, %v:\n%s\nwant:\n%s", c.out, c.show, c.none, code, err, b.String(), c.want)
+		}
+	}
+	violations := []app.Violation{{RuleID: "r-bad", Reasons: []string{"why"}}}
+	for _, c := range []result{
 		{"-", true, false, some + ": emit and deploy the other rules, printed below as a rules file\n" + string(whole) + "\n"},
 		{"-", false, false, some + byID + note},
 		{"", true, false, some + byID},
@@ -172,10 +188,93 @@ func TestVerifyPrintsOneRevertInstruction(t *testing.T) {
 		if c.none {
 			keep, total = file(), 1
 		}
-		var b bytes.Buffer
-		code, err := printVerdict(&b, &app.VerifyResult{Violations: []app.Violation{{RuleID: "r-bad", Reasons: []string{"why"}}}, Keep: keep}, total, c.out, c.show)
-		if err != nil || code != 3 || b.String() != c.want {
-			t.Errorf("-o %q, show %v, none left %v: exit %d, %v:\n%s\nwant:\n%s", c.out, c.show, c.none, code, err, b.String(), c.want)
+		check(c, &app.VerifyResult{Violations: violations, Keep: keep}, total)
+	}
+	differs := []string{"a.b: differs"}
+	for _, c := range []result{
+		{"-", true, false, both + ": emit and deploy the other rules, printed below as a rules file\n" + string(whole) + "\n"},
+		{"-", false, false, both + byID + note},
+		{"", false, false, both + byID},
+		{"keep.json", false, false, both + ": emit and deploy the other rules, written to keep.json\n"},
+	} {
+		check(c, &app.VerifyResult{Violations: violations, Keep: file(kept), DeployedMode: "enforce", DeployedDiffs: differs}, 2)
+	}
+	for _, out := range []string{"-", "", "keep.json"} {
+		for _, show := range []bool{true, false} {
+			check(result{out, show, false, only}, &app.VerifyResult{Keep: file(kept, kept), DeployedMode: "enforce", DeployedDiffs: differs}, 2)
+		}
+	}
+}
+
+// A deployed config that is not the emitted one fails verify without naming a rule unsafe: the output,
+// the step summary and the JSON say to emit and deploy again. A rule with a reason of its own is the
+// only one to revert, and an outage beside the difference is still named.
+func TestVerifyTellsADeployedDifferenceFromAnUnsafeRule(t *testing.T) {
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "0")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer down.Close()
+	for _, c := range []struct {
+		name, grafana string
+		unsafe        bool
+	}{
+		{name: "difference only"},
+		{name: "with an unsafe rule", unsafe: true},
+		{name: "with an outage", grafana: ", grafana: [{url: " + down.URL + ", datasources: [loki]}]"},
+	} {
+		cfg, rules, bad, ok := verifySetup(t, c.grafana)
+		d := t.TempDir()
+		deployed, summary, out := filepath.Join(d, "deployed.yaml"), filepath.Join(d, "summary.md"), filepath.Join(d, "verify.json")
+		writeFile(t, deployed, "receivers: {otlp: {}}\n")
+		t.Setenv("GITHUB_STEP_SUMMARY", summary)
+		if !c.unsafe {
+			rf, err := app.LoadRules(rules)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rf.Rules = rf.Rules[1:]
+			if err := app.SaveRules(rules, rf); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var code int
+		var err error
+		printed := stdout(t, func() {
+			code, err = runVerify(context.Background(), []string{"-c", cfg, "-rules", rules, "-drift=false", "-deployed", deployed, "-json", out})
+		})
+		if err != nil || code != 3 {
+			t.Fatalf("%s: exit %d, %v:\n%s", c.name, code, err, printed)
+		}
+		md, err := os.ReadFile(summary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, text := range []string{printed, string(md)} {
+			if strings.Count(text, "is not what emit produces for these rules with this version") != 1 || !strings.Contains(text, "unless someone changed the config by hand") {
+				t.Errorf("%s: the difference is not said once with what settles it:\n%s", c.name, text)
+			}
+			if strings.Contains(text, "without zeroreads rules") || strings.Contains(strings.ToLower(text), "to revert") != c.unsafe || strings.Contains(text, "still safe") {
+				t.Errorf("%s: revert instruction:\n%s", c.name, text)
+			}
+			if strings.Contains(strings.ToLower(text), "could not check") != (c.grafana != "") {
+				t.Errorf("%s: what could not be checked:\n%s", c.name, text)
+			}
+		}
+		b, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var res app.VerifyResult
+		if err := json.Unmarshal(b, &res); err != nil {
+			t.Fatal(err)
+		}
+		var unsafe []string
+		for _, v := range res.Violations {
+			unsafe = append(unsafe, v.RuleID)
+		}
+		if want := map[bool]string{true: bad}[c.unsafe]; strings.Join(unsafe, ",") != want || strings.Join(res.KeepIDs, ",") != ok || len(res.DeployedDiffs) == 0 {
+			t.Errorf("%s: json has violations %v, keep_ids %v, deployed_diffs %v", c.name, unsafe, res.KeepIDs, res.DeployedDiffs)
 		}
 	}
 }

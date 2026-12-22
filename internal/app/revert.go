@@ -17,3 +17,18 @@ func revertSummary(keep *RulesFile) string {
 	return "\nTo revert, emit and deploy the other rules: " + strings.Join(ids, ", ") +
 		". `zeroreads verify -o FILE` writes them as a rules file.\n"
 }
+
+// DeployedNote says how the deployed pipeline config was compared; the differences follow it.
+func (res *VerifyResult) DeployedNote() string {
+	return "deployed pipeline config is not what emit produces for these rules with this version, compared in " + res.DeployedMode + " mode"
+}
+
+// DeployedRemedy says what settles a difference between the deployed and the emitted config. An
+// upgrade that changes what emit writes is one cause, and a change by hand another.
+func (res *VerifyResult) DeployedRemedy() string {
+	settles := "emitting and deploying again settles it"
+	if len(res.Violations) > 0 {
+		settles = "the revert settles that too"
+	}
+	return settles + ", unless someone changed the config by hand; such a change is lost"
+}

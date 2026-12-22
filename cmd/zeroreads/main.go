@@ -329,8 +329,8 @@ func runRewrite(ctx context.Context, args []string) (int, error) {
 	return 0, nil
 }
 
-// runVerify exits 3 when any enforced rule is no longer safe, and 1 when evidence could not be read
-// and no rule is proven unsafe.
+// runVerify exits 3 when any enforced rule is no longer safe or the deployed config is not the emitted
+// one, and else 1 when evidence could not be read.
 func runVerify(ctx context.Context, args []string) (int, error) {
 	fs := flag.NewFlagSet("verify", flag.ExitOnError)
 	cfgPath := fs.String("c", "zeroreads.yaml", "config file")

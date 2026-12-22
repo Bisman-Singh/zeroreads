@@ -296,7 +296,9 @@ type VerifyResult struct {
 	KeepIDs []string `json:"keep_ids,omitempty"`
 	// Drift is, per rule, the template traffic the rule no longer covers. It never fails verify.
 	Drift []RuleDrift `json:"drift,omitempty"`
-	// DeployedMode and DeployedDiffs compare the deployed pipeline config with the emitted one.
+	// DeployedMode and DeployedDiffs compare the deployed pipeline config with the emitted one. A
+	// difference fails the check and is no violation: it proves no rule unsafe, and emitting again
+	// settles it.
 	DeployedMode  string   `json:"deployed_mode,omitempty"`
 	DeployedDiffs []string `json:"deployed_diffs,omitempty"`
 	// Unchecked is why some evidence could not be looked at: a source, or a part of one, that did not
@@ -373,9 +375,6 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 	if opt.Deployed != nil {
 		if res.DeployedMode, res.DeployedDiffs, err = DeployedDiff(c, rf, opt.Deployed); err != nil {
 			return nil, err
-		}
-		for _, d := range res.DeployedDiffs {
-			forEveryRule = append(forEveryRule, "the deployed pipeline config is not what emit produces for these rules ("+res.DeployedMode+" mode): "+d)
 		}
 	}
 	if opt.Drift {
@@ -641,6 +640,8 @@ func StepSummary(res *VerifyResult, total int) string {
 		fmt.Fprintf(&b, "Could not check the %s. Nothing is reverted, since none is proven unsafe, but a reader in the evidence that could not be read stays unknown until it can be.\n\n", rules)
 	case res.DriftUnmeasured != "":
 		fmt.Fprintf(&b, "The readers of all %s were checked and none is unsafe, but drift could not be measured.\n\n", rules)
+	case len(res.DeployedDiffs) > 0:
+		fmt.Fprintf(&b, "None of the %s is unsafe, so none has to be reverted.\n", rules)
 	default:
 		fmt.Fprintf(&b, "All %s are still safe.\n", rules)
 	}
@@ -653,19 +654,29 @@ func StepSummary(res *VerifyResult, total int) string {
 			fmt.Fprintf(&b, "  - %s\n", Code(r))
 		}
 	}
+	if len(res.DeployedDiffs) > 0 {
+		fmt.Fprintf(&b, "\nThe %s:\n\n", res.DeployedNote())
+		for _, d := range res.DeployedDiffs {
+			fmt.Fprintf(&b, "- %s\n", Code(d))
+		}
+		fmt.Fprintf(&b, "\n%s.\n", strings.ToUpper(res.DeployedRemedy()[:1])+res.DeployedRemedy()[1:])
+	}
 	if len(res.Violations) > 0 {
 		b.WriteString(revertSummary(res.Keep))
 	}
 	if len(res.Unchecked) > 0 {
-		if len(res.Violations) > 0 {
+		switch {
+		case len(res.Violations) > 0:
 			b.WriteString("\nThe other rules could not be fully checked:\n\n")
+		case len(res.DeployedDiffs) > 0:
+			b.WriteString("\nWhat could not be checked:\n\n")
 		}
 		for _, u := range res.Unchecked {
 			fmt.Fprintf(&b, "- %s\n", Code(u))
 		}
 	}
 	if res.DriftUnmeasured != "" {
-		if len(res.Violations)+len(res.Unchecked) > 0 {
+		if len(res.Violations)+len(res.Unchecked)+len(res.DeployedDiffs) > 0 {
 			b.WriteString("\nDrift could not be measured:\n\n")
 		}
 		fmt.Fprintf(&b, "- %s\n", Code(res.DriftUnmeasured))
