@@ -21,32 +21,75 @@ type fake struct {
 	probeSeen bool
 	pipelines string
 	silent    [2]time.Time // the audit log holds no entry in [silent[0], silent[1])
+	bodies    []string     // every request body, in order
 }
 
-// histogram answers a date histogram of the audit log: one entry per bucket, none while silent.
-func (f *fake) histogram(body []byte) map[string]any {
-	var q struct {
-		Aggs struct {
-			Entries struct {
-				DateHistogram struct {
-					Interval string `json:"fixed_interval"`
-					Bounds   struct {
-						Min, Max int64
-					} `json:"extended_bounds"`
-				} `json:"date_histogram"`
-			} `json:"entries"`
-		} `json:"aggs"`
+// auditQuery is what the fake reads from an aggregation over the audit log.
+type auditQuery struct {
+	Query struct {
+		Bool struct {
+			Filter []struct {
+				Range struct {
+					Timestamp struct {
+						Gte, Lt time.Time
+					} `json:"@timestamp"`
+				} `json:"range"`
+			} `json:"filter"`
+		} `json:"bool"`
+	} `json:"query"`
+	Aggs struct {
+		Entries struct {
+			DateHistogram struct {
+				Interval string `json:"fixed_interval"`
+				Bounds   struct {
+					Min, Max int64
+				} `json:"extended_bounds"`
+			} `json:"date_histogram"`
+		} `json:"entries"`
+	} `json:"aggs"`
+}
+
+// window is the range the query filters on, or all time.
+func (q auditQuery) window() (time.Time, time.Time) {
+	from, to := time.Unix(0, 0), time.Unix(1<<40, 0)
+	for _, f := range q.Query.Bool.Filter {
+		if !f.Range.Timestamp.Gte.IsZero() {
+			from, to = f.Range.Timestamp.Gte, f.Range.Timestamp.Lt
+		}
 	}
+	return from, to
+}
+
+// The fake's audit log holds a successful REST request at every whole minute, except in
+// [silent[0], silent[1]).
+func (f *fake) entry(m time.Time) bool { return m.Before(f.silent[0]) || !m.Before(f.silent[1]) }
+
+// entries returns the first and last entry in [from, to) and how many there are.
+func (f *fake) entries(from, to time.Time) (n int, first, last *float64) {
+	for m := from.Add(time.Minute - time.Nanosecond).Truncate(time.Minute); m.Before(to); m = m.Add(time.Minute) {
+		if !f.entry(m) {
+			continue
+		}
+		v := float64(m.UnixMilli())
+		if n++; first == nil {
+			first = &v
+		}
+		last = &v
+	}
+	return n, first, last
+}
+
+// aggregation answers a date histogram of the audit log with each bucket's first and last entry.
+func (f *fake) aggregation(body []byte) map[string]any {
+	var q auditQuery
 	_ = json.Unmarshal(body, &q)
+	from, to := q.window()
 	h := q.Aggs.Entries.DateHistogram
 	step, _ := time.ParseDuration(h.Interval)
 	var buckets []any
 	for at := time.UnixMilli(h.Bounds.Min).Truncate(step); !at.After(time.UnixMilli(h.Bounds.Max)); at = at.Add(step) {
-		n := 1
-		if !at.Before(f.silent[0]) && at.Before(f.silent[1]) {
-			n = 0
-		}
-		buckets = append(buckets, map[string]any{"key": at.UnixMilli(), "doc_count": n})
+		n, first, last := f.entries(later(at, from), earlier(at.Add(step), to))
+		buckets = append(buckets, map[string]any{"key": at.UnixMilli(), "doc_count": n, "first": map[string]any{"value": first}, "last": map[string]any{"value": last}})
 	}
 	return map[string]any{"aggregations": map[string]any{"entries": map[string]any{"buckets": buckets}}}
 }
@@ -76,6 +119,7 @@ func hitsJSON(docs []map[string]any, idx string) map[string]any {
 func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	f.requests = append(f.requests, r.Method+" "+r.URL.Path+" tagged="+r.Header.Get(Header))
+	f.bodies = append(f.bodies, string(body))
 	switch {
 	case r.URL.Path == "/_search/pipeline":
 		if f.pipelines == "" {
@@ -103,7 +147,7 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/security-auditlog-*/_search":
 		switch {
 		case strings.Contains(string(body), `"date_histogram"`):
-			json.NewEncoder(w).Encode(f.histogram(body))
+			json.NewEncoder(w).Encode(f.aggregation(body))
 		case strings.Contains(string(body), `"aggs"`):
 			json.NewEncoder(w).Encode(map[string]any{"aggregations": map[string]any{"first": map[string]any{"value": f.firstTS}}})
 		case strings.Contains(string(body), probePrefix):
