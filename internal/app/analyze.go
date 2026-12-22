@@ -490,7 +490,7 @@ func (c *Config) scalar(ctx context.Context, lc *loki.Client, q string, at time.
 	case 1:
 		return s[0].Value, nil
 	}
-	return 0, fmt.Errorf("expected one series from %s, got %d", q, len(s))
+	return 0, fetch.Unexpected("expected one series from %s, got %d", q, len(s))
 }
 
 // removes reports whether an action leaves no record in Loki for some lines. Dedupe and rollup
