@@ -159,20 +159,7 @@ func runAnalyze(ctx context.Context, args []string) error {
 	if err := app.WriteReport(*out, cfg, rep); err != nil {
 		return err
 	}
-	acted, dated := 0, 0
-	for _, r := range rep.Recommendations {
-		if r.Action != "none" {
-			acted++
-		}
-		if r.Action != "none" && r.Dated != "" {
-			dated++
-		}
-	}
-	fixed := ""
-	if dated > 0 {
-		fixed = fmt.Sprintf(" (%d with a fixed date, left out of the totals)", dated)
-	}
-	fmt.Printf("%d rules, %d act%s, %d evidence gaps; wrote %s/report.md, report.json, rules.json\n", len(rep.Recommendations), acted, fixed, len(rep.Gaps), *out)
+	fmt.Println(analyzeSummary(rep, *out))
 	return nil
 }
 
