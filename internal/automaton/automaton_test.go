@@ -1,6 +1,7 @@
 package automaton
 
 import (
+	"context"
 	"errors"
 	"math/rand/v2"
 	"regexp"
@@ -323,5 +324,16 @@ func TestGlobAndOverlap(t *testing.T) {
 		if got := Overlap(c.a, c.b); got != c.want {
 			t.Fatalf("%s %s: %v", c.a, c.b, got)
 		}
+	}
+}
+
+func TestWitnessStopsWithItsContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := WitnessContext(ctx, []Term{{Pattern: MustCompile(`a+`)}, {Pattern: MustCompile(`b`), Negate: true}}, 0); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want context.Canceled", err)
+	}
+	if ok, _, err := SubsetContext(context.Background(), MustCompile(`\Aab\z`), MustCompile(`a`), 0); err != nil || !ok {
+		t.Fatalf("got %v %v", ok, err)
 	}
 }
