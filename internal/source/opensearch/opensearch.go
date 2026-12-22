@@ -204,7 +204,7 @@ func (r *Reader) Read(ctx context.Context, start, end time.Time) Result {
 	}
 	if err := r.readAudit(ctx, start, end, &res); err != nil {
 		res.Gaps = append(res.Gaps, Gap{Key: "opensearch-audit-unreadable", Origin: r.AuditIndex, Reason: err.Error()})
-	} else if err := r.checkAuditWindow(ctx, start, &res); err != nil {
+	} else if err := r.checkAuditWindow(ctx, start, end, &res); err != nil {
 		res.Gaps = append(res.Gaps, Gap{Key: "opensearch-audit-unreadable", Origin: r.AuditIndex, Reason: err.Error()})
 	}
 	if err := r.readMonitors(ctx, &res); err != nil {
@@ -347,8 +347,9 @@ func (r *Reader) proveLive(ctx context.Context) error {
 	}
 }
 
-// checkAuditWindow records a gap when the audit log starts after the evidence window does.
-func (r *Reader) checkAuditWindow(ctx context.Context, start time.Time, res *Result) error {
+// checkAuditWindow records a gap when the audit log starts after the evidence window does, or has a
+// long stretch without any entry inside it.
+func (r *Reader) checkAuditWindow(ctx context.Context, start, end time.Time, res *Result) error {
 	var out struct {
 		Aggs struct {
 			First struct {
@@ -370,7 +371,93 @@ func (r *Reader) checkAuditWindow(ctx context.Context, start time.Time, res *Res
 		res.Gaps = append(res.Gaps, Gap{Key: "opensearch-audit-window", Origin: r.AuditIndex,
 			Reason: fmt.Sprintf("the audit log starts at %s, after the evidence window starts at %s", first.Format(time.RFC3339), start.UTC().Format(time.RFC3339))})
 	}
+	return r.checkAuditSilence(ctx, start, end, res)
+}
+
+// auditSilence is the longest stretch of the evidence window the audit log may hold no successful
+// REST request for. A longer one means audit logging was off, or its entries were removed, while
+// requests went unseen; on a cluster that is really that quiet, the gap is acknowledged.
+const auditSilence = 6 * time.Hour
+
+// maxAuditBuckets bounds the histogram of the window: buckets of an hour up to about 400 days.
+const maxAuditBuckets = 10000
+
+// checkAuditSilence counts the audit entries per bucket of the window and records a gap for every
+// run of empty buckets as long as auditSilence: the oldest entry alone says nothing about the rest.
+func (r *Reader) checkAuditSilence(ctx context.Context, start, end time.Time, res *Result) error {
+	bucket := time.Hour
+	if per := end.Sub(start) / maxAuditBuckets; per > bucket {
+		bucket = per.Truncate(time.Hour) + time.Hour
+	}
+	var out struct {
+		Aggs struct {
+			Entries struct {
+				Buckets []struct {
+					Key      int64 `json:"key"`
+					DocCount int   `json:"doc_count"`
+				} `json:"buckets"`
+			} `json:"entries"`
+		} `json:"aggregations"`
+	}
+	q := map[string]any{"size": 0,
+		"query": map[string]any{"bool": map[string]any{"filter": []any{
+			map[string]any{"match": map[string]any{"audit_request_layer": "REST"}},
+			map[string]any{"match": map[string]any{"audit_category": "AUTHENTICATED"}},
+			map[string]any{"range": map[string]any{"@timestamp": map[string]any{"gte": start.UTC().Format(time.RFC3339Nano), "lt": end.UTC().Format(time.RFC3339Nano)}}},
+		}}},
+		"aggs": map[string]any{"entries": map[string]any{"date_histogram": map[string]any{"field": "@timestamp",
+			"fixed_interval": fmt.Sprintf("%dm", int64(bucket/time.Minute)), "min_doc_count": 0,
+			"extended_bounds": map[string]any{"min": start.UnixMilli(), "max": end.UnixMilli() - 1}}}}}
+	if err := r.Client.do(ctx, http.MethodPost, "/"+r.AuditIndex+"/_search?ignore_unavailable=true&allow_no_indices=true", q, &out); err != nil {
+		return err
+	}
+	buckets := out.Aggs.Entries.Buckets
+	if len(buckets) == 0 {
+		return fmt.Errorf("opensearch: the audit log's entries per %s of the window could not be counted: the answer had no buckets", bucket)
+	}
+	sort.Slice(buckets, func(i, j int) bool { return buckets[i].Key < buckets[j].Key })
+	var silent []string
+	var from time.Time // start of the current run of empty buckets
+	closeRun := func(to time.Time) {
+		if from.IsZero() {
+			return
+		}
+		a, b := later(from, start), earlier(to, end)
+		if b.Sub(a) >= auditSilence {
+			silent = append(silent, fmt.Sprintf("%s to %s", a.UTC().Format(time.RFC3339), b.UTC().Format(time.RFC3339)))
+		}
+		from = time.Time{}
+	}
+	for _, b := range buckets {
+		at := time.UnixMilli(b.Key)
+		switch {
+		case b.DocCount > 0:
+			closeRun(at)
+		case from.IsZero():
+			from = at
+		}
+	}
+	closeRun(time.UnixMilli(buckets[len(buckets)-1].Key).Add(bucket))
+	if len(silent) > 0 {
+		res.Gaps = append(res.Gaps, Gap{Key: "opensearch-audit-window", Origin: r.AuditIndex,
+			Reason: fmt.Sprintf("the audit log has no successful REST request for %s or more from %s, so audit logging was off or its entries were removed, and requests then are unseen",
+				auditSilence, strings.Join(silent, ", "))})
+	}
 	return nil
+}
+
+func later(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+func earlier(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 
 type hit struct {

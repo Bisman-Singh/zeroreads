@@ -20,6 +20,35 @@ type fake struct {
 	requests  []string
 	probeSeen bool
 	pipelines string
+	silent    [2]time.Time // the audit log holds no entry in [silent[0], silent[1])
+}
+
+// histogram answers a date histogram of the audit log: one entry per bucket, none while silent.
+func (f *fake) histogram(body []byte) map[string]any {
+	var q struct {
+		Aggs struct {
+			Entries struct {
+				DateHistogram struct {
+					Interval string `json:"fixed_interval"`
+					Bounds   struct {
+						Min, Max int64
+					} `json:"extended_bounds"`
+				} `json:"date_histogram"`
+			} `json:"entries"`
+		} `json:"aggs"`
+	}
+	_ = json.Unmarshal(body, &q)
+	h := q.Aggs.Entries.DateHistogram
+	step, _ := time.ParseDuration(h.Interval)
+	var buckets []any
+	for at := time.UnixMilli(h.Bounds.Min).Truncate(step); !at.After(time.UnixMilli(h.Bounds.Max)); at = at.Add(step) {
+		n := 1
+		if !at.Before(f.silent[0]) && at.Before(f.silent[1]) {
+			n = 0
+		}
+		buckets = append(buckets, map[string]any{"key": at.UnixMilli(), "doc_count": n})
+	}
+	return map[string]any{"aggregations": map[string]any{"entries": map[string]any{"buckets": buckets}}}
 }
 
 func hitsJSON(docs []map[string]any, idx string) map[string]any {
@@ -73,6 +102,8 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"hits":{"hits":[]}}`)
 	case r.URL.Path == "/security-auditlog-*/_search":
 		switch {
+		case strings.Contains(string(body), `"date_histogram"`):
+			json.NewEncoder(w).Encode(f.histogram(body))
 		case strings.Contains(string(body), `"aggs"`):
 			json.NewEncoder(w).Encode(map[string]any{"aggregations": map[string]any{"first": map[string]any{"value": f.firstTS}}})
 		case strings.Contains(string(body), probePrefix):
