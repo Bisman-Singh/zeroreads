@@ -275,7 +275,7 @@ func TestQuietQueryLogIsNoGap(t *testing.T) {
 }
 
 // A hole in the query log is a gap, wherever it is in the window: the log cannot say who read
-// the lines then. A quiet night is not.
+// the lines then. One of at most evidence.max_silence, 6h by default, is not.
 func TestQueryLogHoleIsAGap(t *testing.T) {
 	now := time.Now()
 	from := now.Add(-24 * time.Hour)

@@ -52,6 +52,19 @@ type EvaluationConfig struct {
 // five minutes of the chart's 15-minute activeDeadlineSeconds to report.
 const defaultDeadline = 10 * time.Minute
 
+// defaultMaxSilence catches a lost working day. A quiet night can last longer: where nothing queries
+// Loki then, neither people nor alert rules nor a scheduled verify, it is a gap too.
+const defaultMaxSilence = 6 * time.Hour
+
+// minMaxSilence is the shortest evidence.max_silence: below it, the time between two batches of a log
+// that is being collected would be a gap.
+const minMaxSilence = time.Minute
+
+// maxSilence is evidence.max_silence, or its default in a config that was not loaded.
+func (c *Config) maxSilence() time.Duration {
+	return cmp.Or(c.Evidence.MaxSilence.Duration, defaultMaxSilence)
+}
+
 // deadline is evaluation.deadline, or its default in a config that was not loaded.
 func (c *Config) deadline() time.Duration {
 	return cmp.Or(c.Evaluation.Deadline.Duration, defaultDeadline)
@@ -110,10 +123,14 @@ type DrainConfig struct {
 
 // EvidenceConfig lists every usage source.
 type EvidenceConfig struct {
-	Window   Duration        `yaml:"window"`
-	QueryLog QueryLogConfig  `yaml:"query_log"`
-	Ruler    bool            `yaml:"ruler"`
-	Grafana  []GrafanaConfig `yaml:"grafana"`
+	Window Duration `yaml:"window"`
+	// MaxSilence is the longest stretch inside the window that the query log may go without a line. A
+	// longer one is a gap: nobody queried, or the log was not written or not collected, and it cannot
+	// say which. Raise it where nobody queries Loki for longer than that, such as at night.
+	MaxSilence Duration        `yaml:"max_silence"`
+	QueryLog   QueryLogConfig  `yaml:"query_log"`
+	Ruler      bool            `yaml:"ruler"`
+	Grafana    []GrafanaConfig `yaml:"grafana"`
 	// OpenSearch clusters that receive the analysed logs, referenced by sinks.
 	OpenSearch []OpenSearchConfig `yaml:"opensearch"`
 }
@@ -319,6 +336,9 @@ func (c *Config) defaults() {
 	if c.Evidence.Window.Duration == 0 {
 		c.Evidence.Window.Duration = 30 * 24 * time.Hour
 	}
+	if c.Evidence.MaxSilence.Duration == 0 {
+		c.Evidence.MaxSilence.Duration = defaultMaxSilence
+	}
 	if c.Evaluation.Deadline.Duration == 0 {
 		c.Evaluation.Deadline.Duration = defaultDeadline
 	}
@@ -463,12 +483,15 @@ func (c *Config) validateBounds() error {
 	for name, v := range map[string]int64{
 		"discovery.window": int64(c.Discovery.Window.Duration), "discovery.slices": int64(c.Discovery.Slices),
 		"discovery.sample_lines_per_service": int64(c.Discovery.SampleLinesPerService), "discovery.min_samples": int64(c.Discovery.MinSamples),
-		"evidence.window": int64(c.Evidence.Window.Duration), "vector.dedupe_ms": int64(c.Vector.DedupeMS),
+		"evidence.window": int64(c.Evidence.Window.Duration), "evidence.max_silence": int64(c.Evidence.MaxSilence.Duration), "vector.dedupe_ms": int64(c.Vector.DedupeMS),
 		"evaluation.deadline": int64(c.Evaluation.Deadline.Duration),
 	} {
 		if v < 0 || (v == 0 && name != "vector.dedupe_ms") {
 			return fmt.Errorf("%s must be positive", name)
 		}
+	}
+	if c.Evidence.MaxSilence.Duration < minMaxSilence {
+		return fmt.Errorf("evidence.max_silence must be at least %s: Loki's own logs arrive in batches", minMaxSilence)
 	}
 	if c.Policy.MinDailyBytes < 0 {
 		return fmt.Errorf("policy.min_daily_bytes must not be negative")

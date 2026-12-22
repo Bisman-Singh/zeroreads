@@ -769,7 +769,7 @@ func (c *Config) queryLogEvidence(ctx context.Context, from, now time.Time, rep 
 	if err != nil {
 		return nil, []analyze.Gap{queryLogUnread("querylog-unreadable", err)}
 	}
-	ql := &loki.QueryLog{Logs: logs, Selector: c.Evidence.QueryLog.Selector, Silence: maxQueryLogSilence}
+	ql := &loki.QueryLog{Logs: logs, Selector: c.Evidence.QueryLog.Selector, Silence: min(c.maxSilence(), maxSilenceProbe)}
 	gaps := c.proveQueryLog(ctx, ql, target, rep)
 	res, err := ql.Read(ctx, from, now)
 	if err != nil {
@@ -796,7 +796,7 @@ func (c *Config) queryLogEvidence(ctx context.Context, from, now time.Time, rep 
 		gaps = append(gaps, queryLogGap("querylog-window",
 			fmt.Sprintf("the query log starts at %s, after the evidence window start %s", res.Oldest.UTC().Format(time.RFC3339), from.UTC().Format(time.RFC3339))))
 	}
-	if g, ok := silenceGap(res.Silences); ok {
+	if g, ok := silenceGap(res.Silences, c.maxSilence()); ok {
 		gaps = append(gaps, g)
 	}
 	var qs []analyze.UsageQuery
@@ -806,17 +806,17 @@ func (c *Config) queryLogEvidence(ctx context.Context, from, now time.Time, rep 
 	return qs, gaps
 }
 
-// maxQueryLogSilence is the longest stretch inside the evidence window that the query log may go
-// without a line. A Loki in use logs queries all day: dashboards, alert rules, the chart's verify
-// every 15 minutes. A longer silence means the log was not written or not collected, and a reader
-// that ran only then is unknown. Six hours lets a quiet night pass and catches a lost working day.
-const maxQueryLogSilence = 6 * time.Hour
+// maxSilenceProbe is the shortest silence the read looks for when evidence.max_silence is longer. Loki
+// counts lines in steps of half of it, and refuses a range longer than its query length limit.
+const maxSilenceProbe = 48 * time.Hour
 
-// silenceGap is the gap for the query log's silent stretches longer than maxQueryLogSilence.
-func silenceGap(silences []loki.Silence) (analyze.Gap, bool) {
+// silenceGap is the gap for the query log's silent stretches longer than limit, evidence.max_silence.
+// A silence does not say why: nobody queried, or the log was not written or not collected, and a
+// reader that ran only then is unknown.
+func silenceGap(silences []loki.Silence, limit time.Duration) (analyze.Gap, bool) {
 	var long []loki.Silence
 	for _, s := range silences {
-		if s.End.Sub(s.Start) > maxQueryLogSilence {
+		if s.End.Sub(s.Start) > limit {
 			long = append(long, s)
 		}
 	}
@@ -824,12 +824,13 @@ func silenceGap(silences []loki.Silence) (analyze.Gap, bool) {
 		return analyze.Gap{}, false
 	}
 	longest := slices.MaxFunc(long, func(a, b loki.Silence) int { return cmp.Compare(a.End.Sub(a.Start), b.End.Sub(b.Start)) })
-	why := fmt.Sprintf("the query log has no line from %s to %s (%s)", longest.Start.Format(time.RFC3339), longest.End.Format(time.RFC3339),
-		longest.End.Sub(longest.Start).Round(time.Minute))
+	why := fmt.Sprintf("the query log has no line from %s to %s (%s, longer than evidence.max_silence of %s)", longest.Start.Format(time.RFC3339), longest.End.Format(time.RFC3339),
+		longest.End.Sub(longest.Start).Round(time.Minute), limit)
 	if len(long) > 1 {
-		why += fmt.Sprintf(", and %d more stretches longer than %s", len(long)-1, maxQueryLogSilence)
+		why += fmt.Sprintf(", and %d more such stretches", len(long)-1)
 	}
-	return queryLogGap("querylog-silent", why+": queries run then are unknown"), true
+	return queryLogGap("querylog-silent", why+": queries run then are unknown. "+
+		"A scheduled query, such as verify's own, keeps the log from looking silent"), true
 }
 
 // proveQueryLog sends a marker query, tail and pattern request and waits for each in the query log.
