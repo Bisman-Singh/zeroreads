@@ -20,7 +20,7 @@ activeDeadlineSeconds: 900
 
 # config, rules, files and deployed are stored in one ConfigMap: keep credentials out of them and pass
 # them through env or envFrom instead, as the *_env settings and the pipelines' ${env:...} expect. A
-# ConfigMap holds 1 MiB, and each enforced Collector rule adds about 10 kB to deployed.
+# ConfigMap holds 1 MiB, and each enforced Collector rule adds about 11 kB to deployed.
 
 # zeroreads.yaml, verbatim. Paths inside it must point under /etc/zeroreads.
 config: ""

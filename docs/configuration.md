@@ -159,9 +159,10 @@ policy:
   exempt: []                     # rule IDs (r-...) or template regexes never acted on
   error_pattern: ""              # default: error-like words, levels of warning or above in their short
                                  # forms, coloured or as a prefix such as klog's, [E] or <3>, exception
-                                 # and error class names, crashes, and numeric levels in a JSON body or
-                                 # as level=50. A pattern here replaces it. verify and emit check every
-                                 # rule against the pattern in force. The runtime guard is unchanged
+                                 # and error class names, panics, crashes, numeric levels in a JSON body
+                                 # or as level=50, and a JSON level of W, E or F. A
+                                 # pattern here replaces it. verify and emit check every rule against
+                                 # the pattern in force. The runtime guard is unchanged
   min_daily_bytes: 0
 
 output:
@@ -355,8 +356,8 @@ config, the rules file, the `-deployed` file, a file in `config_files` or a `ca_
 `emit` warns on stderr when the rules were decided longer ago than `evidence.window`, since a reader added
 since is unknown to them. Run `verify` on them first.
 
-The pipeline config grows with the rules. In a test, 50 Collector rules in enforce mode took about 500 kB.
-A Kubernetes ConfigMap holds 1 MiB, so about 100 such rules fit in one. The Helm chart for `verify` keeps
+The pipeline config grows with the rules. In a test, 50 Collector rules in enforce mode took about 560 kB.
+A Kubernetes ConfigMap holds 1 MiB, so about 90 such rules fit in one. The Helm chart for `verify` keeps
 the rules, the files and the `deployed` value in one ConfigMap, so there fewer fit.
 
 `analyze` sees only lines that are still stored. Lines an enforced rule removes are not in Loki, so a new

@@ -139,15 +139,17 @@ zeroreads does not see queries from before the evidence window or against a Loki
    `policy.actions`, and you can put archive first when you have an archive.
 7. **Warnings and errors are kept.** A rule gets no action when its pattern could match an error-like word
    or a level of warning or above. That covers short forms such as WRN, prefixes such as klog's
-   `W1221 10:02:11`, coloured levels, exception names such as `NullPointerException`, and crashes. Numeric
-   levels of 0 to 4 and of 40 or more count too. 5 to 39 do not, so Python's levelno 30 is not recognised.
-   Loki counts every stored line of a rule by its level, so one rare error blocks the rule. Loki cannot
-   tell the level of every line.
+   `W1221 10:02:11`, coloured levels, exception names such as `NullPointerException`, panics and crashes.
+   Numeric levels of 0 to 4 and of 40 or more count too. 5 to 39 do not, so Python's levelno 30 is not
+   recognised. Monolog's JSON starts at 100, so every such line counts as severe and those services get no
+   rule. Loki counts every stored line of a rule by its level, so one rare error blocks the rule. Loki
+   cannot tell the level of every line. A line that names no level, exception or crash, such as a bare stack
+   frame, is judged only by its readers.
 8. **A runtime guard checks again.** The Collector, Vector and Fluent Bit rules never measure or remove a
    record whose level field says warning or worse, whose `error`, `err` or `exception` field holds an
    error, or whose text names such a level in its first 64 characters. A coloured level, an exception name,
-   a crash and a JSON body's severe numeric level count anywhere in the text. Telemetry Policy output
-   cannot carry the guard, so it needs `-allow-no-severity-guard`.
+   a crash and a JSON body's severe level, as a number or a single letter, count anywhere in the text.
+   Telemetry Policy output cannot carry the guard, so it needs `-allow-no-severity-guard`.
    [docs/safety.md](docs/safety.md) has the details for each runtime.
 9. **Rollup, experimental.** Some rules are read only by stored queries that count their lines. Such lines
    can become one record per interval that carries the count, and the queries are rewritten to return the

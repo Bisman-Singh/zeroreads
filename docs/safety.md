@@ -154,7 +154,8 @@ these holds:
 - Its pattern can contain an error-like word or a level of warning or above. The default pattern knows level
   words and short forms such as WRN, FTL, EROR and DPANIC, coloured levels, prefixes such as klog's
   `W1221 10:02:11`, `[E]` and `<3>`, exception and error class names such as `NullPointerException` or
-  `TypeError`, tracebacks, crashes and out-of-memory kills. A `policy.error_pattern` replaces it.
+  `TypeError`, uncaught exceptions, tracebacks, Rust and Go panics, crashes and
+  out-of-memory kills. A `policy.error_pattern` replaces it.
 - A sampled line has a level of warning or above, in Loki's labels, structured metadata or record fields.
 - A sampled record has a value in its `error`, `err`, `exception`, `exception.type` or `exception.message`
   field. Values such as null, false, 0 or an empty string are no error.
@@ -169,7 +170,7 @@ record never matches a rule, so it is neither measured as removable nor removed,
 - one of the error fields above holds an error. On Fluent Bit an error field counts when it is text or an
   object with a message
 - its text has a level in the first 64 characters, or a coloured level, an exception name, a crash or a JSON
-  body's severe numeric level anywhere
+  body's severe level, as a number or a single letter, anywhere
 
 The guard reads the text the rule matches. It does not stop at timeout, refused or deadline exceeded without
 a level. The analysis does. The level fields are listed under `scope.severity_keys` in
@@ -179,7 +180,13 @@ real engine.
 
 Numeric levels count in both checks: 0 to 4, as syslog and GELF write warning and above, and 40 or more, as
 pino and bunyan do. They count in a level field, and anywhere in the line as a JSON body's `level`, `lvl`,
-`severity`, `loglevel` or `log.level`. 5 to 39 do not count, so Python's levelno 30 is not recognised.
+`severity`, `loglevel`, `log.level` or journald's `PRIORITY`. The letters W, E and F count there too, and in
+MongoDB's `s`. 5 to 39 do not count, so Python's levelno 30 is not recognised. Monolog's numeric levels start
+at 100 for debug, so every line of its JSON counts as severe, and those services get no rule.
+
+A line that names no level, exception or crash is judged only by its readers. A bare stack frame such as
+`at com.example.Charge.run(Charge.java:42)` is one. If nobody reads it, a rule can remove it while the
+exception's own line stays. Join multi-line entries in your shipper to keep a stack trace in one piece.
 
 Telemetry Policy files cannot carry the guard. `emit -format policy` refuses unless
 `-allow-no-severity-guard` is passed, and those files rely on the analysis-time check alone.

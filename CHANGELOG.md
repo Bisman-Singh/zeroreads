@@ -46,8 +46,8 @@ in Loki, so a new analysis cannot find those rules.
    zeroreads emit -c zeroreads.yaml -rules rules-013.json -mode enforce -o pipeline-013.yaml
    ```
 
-   Check its size. In a test, a Collector rule in enforce mode took about 10 kB, where 0.1.2 wrote 4 kB. A
-   Kubernetes ConfigMap holds 1 MiB, so about 100 such rules fit in one.
+   Check its size. In a test, a Collector rule in enforce mode took about 11 kB, where 0.1.2 wrote 4 kB. A
+   Kubernetes ConfigMap holds 1 MiB, so about 90 such rules fit in one.
 5. Deploy `pipeline-013.yaml`.
 6. Upgrade the scheduled `verify` last, with its files. In the chart, set `config` to your changed
    `zeroreads.yaml`, `rules` to `rules-013.json` and `deployed` to `pipeline-013.yaml` in the same
@@ -103,7 +103,8 @@ Readers that were missed:
 Warnings and errors:
 
 - Short levels such as WRN, prefixes such as klog's `W1221 10:02:11`, coloured levels, exception names,
-  crashes, and numeric levels of 0 to 4 or 40 and more count, in the analysis and in the runtime guard.
+  panics, crashes, and numeric levels of 0 to 4 or 40 and more count, in the analysis and in the runtime
+  guard.
 - The level fields of more loggers are read, in every runtime. A record whose error field holds an error is
   kept.
 - All stored lines of a rule are counted by level in Loki, so a rare error blocks its rule.
