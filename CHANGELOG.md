@@ -1,5 +1,95 @@
 # Changelog
 
+## 0.1.3
+
+The report is the product: what no logged query, alert, dashboard or stored query reads, and what it
+costs. Removal through `emit`, `rewrite`, `verify` and the pipeline rules is experimental.
+
+### Upgrade
+
+- Emit your pipeline configuration again and deploy it. The runtime guard now also checks the rule's
+  text, so a configuration emitted by 0.1.2 differs and `verify -deployed` exits 3 on it.
+- Analyse again to pick up the rest. A rule whose pattern has a length range wider than 200 is now
+  written in parts, so it gets a new pattern and a new ID.
+- `verify` may now fail rules over klog lines or short level forms such as WRN, ERR and FTL, which the
+  default error pattern now knows.
+- `verify` exits 1, not 3, when evidence could not be read and no rule is proven unsafe. An alert on a
+  failed Job still fires; one that waits for exit code 3 no longer fires for an outage.
+- The Loki setting `frontend.log_queries_longer_than: -1ns` is not needed. Loki 3.7.8 ignores a value
+  that is not above zero and logs every range and instant query at info level by default.
+
+### Security
+
+- Built with Go 1.27.5 and golang.org/x/net 0.65.0, which fix five published vulnerabilities that
+  govulncheck finds zeroreads's code reaching: in `encoding/json` (GO-2026-7038), in `net/http`
+  (GO-2026-6859, GO-2026-7049, GO-2026-7051) and in `net/http/httputil` (GO-2026-7052). Upgrade from
+  0.1.2.
+- go.yaml.in/yaml/v3 3.0.6.
+- Error messages no longer show the credentials a request carried, even when a server or a proxy
+  echoes them back in its answer.
+- An error about an unset credential variable names the setting only, so a credential pasted where
+  the variable's name belongs is not printed.
+- `verify` leaves log lines and query text out of its output, step summary and `-json` file unless
+  `output.show_text` is true, since CI logs can be public.
+- Deciding a query has a time budget of ten seconds and a work limit that counts every state it
+  steps. A query that runs out of either counts as reading the rule's lines.
+- The image is built on the current distroless static-debian13 digest.
+
+### Fixed
+
+- A query that selects no stream, such as a Grafana datasource health check, is no longer a reader.
+- Index volume requests count as metadata, like label, series and stats requests.
+- Grafana datasource UIDs are matched per organisation. A UID found in one organisation said nothing
+  about the same UID in another.
+- A dashboard's datasource variables no longer apply to the links and alerts read after it.
+- A classic annotation without a datasource runs on the organisation's default one.
+- A classic panel on a datasource of unknown type reads Loki when its query selects log streams.
+- An alert rule or correlation on a datasource the credentials cannot see is a reader or a gap for
+  that object.
+- A Logs Drilldown short link reads the streams its equality filters select, and is a gap without
+  one.
+- Level prefixes such as klog's `W1221 10:02:11`, `W!` and `E!`, and short level forms such as WRN,
+  EROR, ERRO, FTL, FATA, PNC and PANI count as warning or above at analysis. The runtime guard on
+  level fields also takes the short forms, a single W, E or F, `fail`, and a level in brackets.
+- The runtime guard in the Collector, Vector and Fluent Bit also stops a rule when the first 64
+  characters of its text name such a level.
+- `verify` fails a rule whose lines can be error-like under the error pattern in force.
+- The query-log lines zeroreads reads its evidence from count as read by zeroreads, so no rule can
+  remove them.
+- A stretch of more than six hours without a query-log line inside the window is the
+  `querylog-silent` gap.
+- Only a query-log line whose tag is exactly `source=zeroreads` is zeroreads's own. Its own lines are
+  filtered out in Loki, so they no longer fill the pages it reads.
+- Reads fit Loki's default limits. Pages are sized to about 1 MiB and at most 5,000 lines, and a page
+  that is too large or too slow is asked again with half the lines.
+- A service over Loki's series limit blocks only its own removing rules.
+- A rule with a very wide length range, such as `{7,559}`, could not be checked, because Loki refused
+  its pattern, and analyze stopped on it. Such ranges are now written in parts Loki parses, and a
+  template whose pattern Loki still refuses is skipped with the reason.
+- An OpenSearch answer from only some shards, or one that timed out, is a gap. So are six hours or
+  more inside the window without an audit entry.
+- A Vector transform, Fluent Bit filter or Collector processor after the enforcement point that can
+  change records is the `rewrite:<id>` gap.
+- A Fluent Bit configuration with `includes`, a Collector pipeline that is not expanded, a Collector
+  connector nothing receives from and a Vector input with an environment variable are refused. A
+  Fluent Bit match with an environment variable is taken to match every tag.
+- An argument left after a command's flags is refused with exit code 2. `rewrite -apply false` took
+  `-apply` as true and ignored the rest of the line.
+
+### Changed
+
+- `verify` exits 1 and reverts nothing when Loki, Grafana, OpenSearch or one of their objects could
+  not be read and no rule is proven unsafe. It names what it could not check. Such a gap failed every
+  rule with exit code 3, so the revert it printed dropped every rule.
+- `emit` refuses rules the configuration given with `-c` no longer allows: an action taken out of
+  `policy.actions`, a rule exempted since, a `-format` other than the configured runtime, or a
+  pipeline with gaps the policy does not acknowledge. `emit -format policy` reads `-c` too.
+- `report.json` marks each gap that is an outage with `"Outage": true`.
+- The README and the docs lead with the report and mark removal experimental.
+- CI checks main with govulncheck every week, retries Go tool installs, has job timeouts and cancels
+  superseded pull request runs. It uses setup-go 7.1.0, login-action 4.8.0 and cosign-installer
+  4.1.4 with cosign 2.6.6.
+
 ## 0.1.2
 
 ### Security
