@@ -4,8 +4,8 @@ From nothing to a report of the log lines nobody reads. The report only reads. R
 it, and is experimental until a real cluster outside this project has run it.
 
 Expect every rule to be blocked at first. A new query log does not cover the 30-day evidence window yet.
-With Grafana configured, there is always the query history gap to acknowledge. The table at the end says
-how to clear each gap.
+With Grafana configured, there is always the query history gap to acknowledge, and one more for each
+tracing datasource that links to this Loki. The table at the end says how to clear each gap.
 
 ## 1. Install
 
@@ -105,12 +105,15 @@ would remove and its volume. Then it shows an action, or the reasons the rule is
 that reads it and a sample line that query would return. Templates without a rule are listed at the end
 with the reason.
 
-Expect few rules to act at first, even without gaps. Queries you run yourself, in Explore or against
-Loki's API, count as readers in the next analysis. One broad query, such as `{namespace="prod"}`, counts as
-reading every line it selects. Set `scope.loki_label` to the label your dashboards select by.
+Expect few rules to act at first, even without gaps. Queries you run yourself, in Explore or against Loki's
+API, count as readers in the next analysis. One broad query, such as `{namespace="prod"}`, counts as
+reading every line it selects. Set `scope.loki_label` to the label your dashboards select by. For a report
+that is all. Before you emit Collector rules, also set `scope.otel_attribute` to the resource attribute
+Loki stores as that label.
 
-A rule over lines with a date in them matches only that date. The report marks such a rule and leaves it
-out of the totals.
+A rule over lines with a date in them matches only that date. The report marks such a rule when it
+recognises the date, and leaves it out of the totals. It does not recognise every form, such as
+`logs-2026.12` or a date in a path, so check large rules for one.
 
 The query-log lines zeroreads reads its evidence from are always kept. The report shows them read by
 zeroreads `evidence.query_log`.
@@ -153,7 +156,7 @@ not exist or do not matter. Write down why.
 | `querylog-tail-not-visible` | a marker live tail never appeared | Loki's queriers must log at info level, and their logs must be collected |
 | `querylog-patterns-not-visible` | a marker pattern request never appeared | set `frontend.query_stats_enabled: true` in Loki |
 | `querylog-window` | the query log is younger than the evidence window, or has no line in it | wait until it covers the window, or shorten `evidence.window` |
-| `querylog-silent` | the query log has no line for more than six hours inside the window | check that Loki's logs were collected the whole time; acknowledge only if Loki really ran no query then |
+| `querylog-silent` | the query log has no line for longer than `evidence.max_silence`, 6 hours by default | check that Loki's logs were collected the whole time. If nobody queries Loki at night or on weekends, schedule `verify` every hour, whose own queries keep the log from looking silent, or raise the setting |
 | `querylog-tag-reused` | another client sends `X-Query-Tags: Source=zeroreads`, so its reads are hidden | remove that header from the client, such as a Grafana datasource; acknowledge only if its reads may be ignored |
 | `querylog-unreadable`, `querylog-unparsed` | the query log could not be read or parsed | check the Loki URL and credentials in `evidence.query_log` |
 | `ruler-not-checked`, `ruler-unreadable` | Loki ruler rules were not read | set `evidence.ruler: true`, check ruler API access; a ruler on local storage answers HTTP 400 `no such file or directory` until the tenant's rule directory exists, so create it: `<rules_directory>/fake` for a single-tenant Loki |
@@ -161,10 +164,11 @@ not exist or do not matter. Write down why.
 | `grafana-unreadable:<grafana>` | that Grafana could not be read | check its URL and credentials |
 | `grafana-datasource-unmapped` | a Grafana Loki datasource is in neither `datasources` nor `other_datasources`, or a UID in `other_datasources` names different Lokis in different orgs | list it in `datasources` if it points at `loki.url`, otherwise in `other_datasources`; for the second case rename one UID, or acknowledge knowing both count as reads |
 | `grafana-queryhistory:<grafana>` | other users' Explore history is not readable through the API | acknowledge it; a query run in Explore against this Loki is in the query log |
+| `grafana-tracestologs:<grafana>/org<n>/tracestologs:<uid>` | a tracing datasource opens the logs of whichever service a span names | acknowledge it if reading a rule's lines from a trace may stop; the query log shows the ones opened inside the window |
 | `grafana-shorturls:<grafana>/org<n>` | short links could not be listed | give the service account the Admin role in that organisation |
 | `grafana-orgs:<grafana>` | only the credentials' own organisation was read | use a server admin's login, or acknowledge if this Grafana has one organisation |
 | `grafana-<kind>:<grafana>/org<n>` | another kind of Grafana object could not be listed in that org | grant the credentials access to it |
-| `grafana-<kind>:<grafana>/org<n>/<object>` | one Grafana object could not be read | fix the object, or acknowledge exactly this one; a later broken object is a new gap |
+| `grafana-<kind>:<grafana>/org<n>/<object>` | one Grafana object could not be read, or with `/links` at the end, a link to Explore or Logs Drilldown stored in it, or too many links | fix the object, or acknowledge exactly this one; a later broken object is a new gap |
 | `sink:<id>` | an exporter after the enforcement point has no evidence | map it under `collector.sinks` as `loki: true`, `opensearch: <name>`, or `exempt: <reason>` |
 | `derived:<id>` | a connector turns these logs into metrics | removing lines changes that metric; exempt it only if that is acceptable |
 | `rewrite:<id>` | a processor after the enforcement point can change the lines | move `after` past it, or acknowledge if it never changes the text |

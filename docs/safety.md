@@ -9,8 +9,9 @@ it. The guarantees below are what the code is built to hold and what its tests c
 lines it was built from, scoped to one service. Enforcement matches that pattern and that service, and
 nothing else. Lines of the same template that fall outside the pattern pass through untouched.
 
-**No two rules overlap.** Before any configuration is written, every pair of rules in the same scope
-is proven disjoint with an automaton intersection. Output is refused otherwise.
+**No two rules overlap.** Before any configuration is written, every pair of rules in the same scope is
+proven disjoint with an automaton intersection. analyze lets only one of two overlapping rules act, and
+`emit` checks every pair again and refuses otherwise.
 
 **A rule acts only when nothing known reads its lines.** Every query from every connected source is
 checked against the rule's pattern. The check models Loki's real matching behaviour, including its
@@ -54,9 +55,9 @@ does one side of an operation, when it was logged within two minutes of the fron
 nothing that query does not. Any other is a reader of its own. When the ruler is read, its current rules
 are the readers, and its past executions of rules changed or deleted since no longer count.
 
-zeroreads tags its own queries with `X-Query-Tags: Source=zeroreads`, and Loki 3.7.8 logs the tag's value as
-sent. Only a line with exactly `source=zeroreads` is zeroreads' own. A client that sends `Source=ZeroReads`
-is a reader.
+zeroreads tags its own queries with `X-Query-Tags: Source=zeroreads`, and Loki 3.7.8 logs the tag's value
+as sent. Only a line with exactly `source=zeroreads` and no other source is zeroreads' own. A client that
+sends `Source=ZeroReads` is a reader. A client's tags never replace what Loki itself wrote on the line.
 
 zeroreads reads its own lines apart from the others. One with a query zeroreads never sends came from
 another client, and is the `querylog-tag-reused` gap. Some reads stay hidden: those of a client that sends
@@ -84,8 +85,8 @@ When a query can read a rule's lines, the report shows a sample line it would re
 re-checked with the real regular expression engine before it is shown.
 
 **Every reader is exact or says what it assumed.** A reader is exact when every part of the query was
-modelled. The line shown is then a line the query would return. The e2e suite stores such lines in Loki and
-checks that the query returns them. Any other reader names the assumptions behind it:
+modelled. The line shown is then a line the query would return. The e2e suite checks this on a part of the
+exact answers: it stores the line in Loki and runs the query. Any other reader names the assumptions behind it:
 
 - a label filter, or a filter after `line_format`
 - a template variable
@@ -93,20 +94,27 @@ checks that the query returns them. Any other reader names the assumptions behin
 - a pattern or `ip()` filter
 - a case-insensitive filter, modelled as both of Loki's readings
 - a regex Loki turns into substring filters
-- a selection whose regexes compile to more than 10,000 instructions
+- a selection whose regexes compile to more than 10,000 instructions, or hold more than about 100 classes as
+  wide as `[^,]`
 - a query that does not parse, or was not decided in time
 - an OpenSearch request, which is decided per service
 
 Each assumption only widens what the query reads. An assumed reader can block a rule that is in fact safe,
 never the reverse. The report counts exact and assumed readers and names the assumptions. Setting
-`scope.loki_label` to the label your dashboards select by removes one of the common ones.
+`scope.loki_label` to the label your dashboards select by removes one of the common ones. For a report that
+is all. Before you emit Collector rules or Telemetry Policies, also set `scope.otel_attribute` to the
+resource attribute Loki stores as that label. zeroreads judges readers by the label, and those rules remove
+lines by the attribute, so the two must name the same thing.
 
-**Missing evidence blocks everything.** If the query log is not enabled, not proven live, or does not
-cover the evidence window; if it has a stretch of more than six hours without any line inside the
-window; if a source cannot be read; if a destination downstream of the enforcement point has no
-evidence; if a step after the enforcement point can change the lines; or if a connector turns these
-logs into metrics, every rule is blocked until the gap is fixed or explicitly acknowledged in
-`policy.acknowledge`.
+**Missing evidence blocks everything.** Every rule is blocked until each gap is fixed or acknowledged in
+`policy.acknowledge`. These are gaps:
+
+- the query log is not enabled, not proven live, or does not cover the evidence window
+- it has a stretch without any line longer than `evidence.max_silence`, 6 hours by default
+- a source cannot be read
+- a destination after the enforcement point has no evidence
+- a step after the enforcement point can change the lines, or turns them into metrics
+- a tracing datasource opens the logs of whichever service a span names
 
 A silence is counted from the lines whose own logfmt fields make them a query, a tail or a pattern request.
 zeroreads' own lines count too, since they show the log was written and collected. A line that only quotes
@@ -140,20 +148,34 @@ a window can shift by up to one interval at the window's edges.
 blocked, because the stream would vanish from label, series and volume results. Dedupe and rollup
 always leave a record, so they are not affected.
 
-**Warnings and errors are kept, except in Telemetry Policy output.** A rule gets no action when its
-pattern can contain an error-like word or a level of warning or above, or when its sampled lines carry
-a warning or error level (from Loki labels, structured metadata or record fields named in
-`scope.severity_keys`). The default pattern knows level words, short forms such as WRN, ERR, FTL,
-PNC, ERRO, FATA, PANI, EROR, CRIT, DPANIC and fail, and prefixes such as klog's `W1221 10:02:11` and
-`W!` or `E!`; a `policy.error_pattern` replaces it. And every Collector, Vector and Fluent Bit rule
-carries a runtime guard, whatever the analysis saw: a record whose `severity_number` is WARN or above,
-whose `severity_text` says warning or worse, whose configured level field does, or whose text has such
-a level in its first 64 characters, never matches a rule, so it is neither measured as removable nor
-removed. The Collector checks `severity_number`, `severity_text`, log attributes, structured body
-fields and the text the rule matches; Vector checks level paths, `severity_number` and the rule's
-text; Fluent Bit checks level record keys and the rule's text. The default level fields are always
-checked: configured ones are added to them, so no configuration can switch the guard off. Each is
-tested against the real engine.
+**Warnings and errors are kept, except in Telemetry Policy output.** A rule gets no action when any of
+these holds:
+
+- Its pattern can contain an error-like word or a level of warning or above. The default pattern knows level
+  words and short forms such as WRN, FTL, EROR and DPANIC, coloured levels, prefixes such as klog's
+  `W1221 10:02:11`, `[E]` and `<3>`, exception and error class names such as `NullPointerException` or
+  `TypeError`, tracebacks, crashes and out-of-memory kills. A `policy.error_pattern` replaces it.
+- A sampled line has a level of warning or above, in Loki's labels, structured metadata or record fields.
+- A sampled record has a value in its `error`, `err`, `exception`, `exception.type` or `exception.message`
+  field. Values such as null, false, 0 or an empty string are no error.
+- Loki holds any line of the rule at a level of warning or above. All stored lines are counted, so a rare
+  error blocks its rule even when no sampled line shows it. Loki cannot tell the level of every line. Where
+  `detected_level` is missing or unknown, only the text, the sampled fields and the runtime guard protect it.
+
+Every Collector, Vector and Fluent Bit rule also carries a runtime guard, whatever the analysis saw. A
+record never matches a rule, so it is neither measured as removable nor removed, when:
+
+- a level field says warning or worse, or `severity_number` is WARN or above
+- one of the error fields above holds an error. On Fluent Bit an error field counts when it is text or an
+  object with a message
+- its text has a level in the first 64 characters, or a coloured level, an exception name, a crash or a JSON
+  body's severe numeric level anywhere
+
+The guard reads the text the rule matches. It does not stop at timeout, refused or deadline exceeded without
+a level. The analysis does. The level fields are listed under `scope.severity_keys` in
+[configuration.md](configuration.md) and are always checked. Fields you configure are added to them, so no
+configuration can switch the guard off. Their names are case sensitive. Each check is tested against the
+real engine.
 
 Numeric levels count in both checks: 0 to 4, as syslog and GELF write warning and above, and 40 or more, as
 pino and bunyan do. They count in a level field, and anywhere in the line as a JSON body's `level`, `lvl`,
@@ -167,11 +189,13 @@ runtime can count them, bytes) that enforcement would remove. In the Collector, 
 every processor that follows the enforcement point, on exactly the records enforcement acts on, so the
 shadow numbers are what enforce removes. Enforce mode keeps measuring.
 
-**Emit checks the configuration again.** For every format, `emit` refuses rules the configuration given with
-`-c` no longer allows: an action taken out of `policy.actions`, a rule exempted since, or a rule whose lines
-can be error-like under the error pattern in force. For a runtime it also refuses a `-format` other than
-the configured `runtime`, whose destinations were never checked, and a pipeline that now has gaps the
-policy does not acknowledge. Rules with a fixed date are left out unless `-include-dated` is passed.
+**Emit checks the configuration again.** For every format, `emit` refuses rules the configuration given
+with `-c` no longer allows: an action taken out of `policy.actions`, a rule exempted since, or a rule whose
+lines can be error-like under the error pattern in force. For a runtime it also refuses a `-format` other
+than the configured `runtime`, whose destinations were never checked, and a pipeline that now has gaps the
+policy does not acknowledge. It refuses rules made for another scope label or attribute too, and a scope
+that names only one of the two where rules remove lines by the attribute. Rules with a fixed date are left
+out unless `-include-dated` is passed.
 
 **Removal is exact and reproducible.** Every runtime's output is checked against that runtime's real
 engine: every event or record delivered, removed, sampled or collapsed is compared with the
@@ -186,7 +210,8 @@ enforcing and the other rules to deploy, when:
 - a rule's lines can be error-like under the error pattern in force
 - evidence is missing in a way that can hide a reader, such as query-log lines that do not parse, an
   unmapped datasource, a silence in the query log or a pipeline gap
-- the drain version, masking rules or seed templates differ from the ones the rules were made under
+- the drain version, masking rules, seed templates, scope label or scope attribute differ from the ones the
+  rules were made under
 
 Given `-deployed`, a deployed pipeline config that is not exactly what `emit` produces also fails with exit
 code 3. That is no reason to revert a rule. Emitting and deploying again settles it. A change someone made
@@ -198,7 +223,7 @@ reverts nothing. A reader in that source stays unknown until it can be read. A r
 same run still fails with exit code 3, and only that rule is reverted.
 
 A run stops deciding at `evaluation.deadline`. analyze then counts the undecided queries as readers.
-`verify` names them and exits 1.
+`verify` names them and exits 1. It measures drift only after the decisions, so slow drift hides no reader.
 
 ## Limits
 
@@ -218,13 +243,25 @@ A run stops deciding at `evaluation.deadline`. analyze then counts the undecided
   assumed to read the rule's service.
 - **Drain has accuracy limits** on lines with many variable parts. Such templates get no rule or a
   narrow one.
-- **A rule over dated lines goes stale.** A rule's pattern keeps the date its sampled lines carried, such as
-  a klog prefix or an ISO timestamp, so it stops matching once that date has passed. The report marks such
-  a rule with its date and leaves it out of the daily and monthly figures. `emit` leaves it out unless
-  `-include-dated` is passed. A rule with rewrites is still emitted, so its rewritten queries keep their
-  numbers. Lines with a later date pass through untouched.
+- **A rule over dated lines goes stale.** A rule's pattern keeps the date its sampled lines carried, such
+  as a klog prefix or an ISO timestamp, so it stops matching once that date has passed. When the report
+  recognises the date, it names it and leaves the rule out of the daily and monthly figures. `emit` leaves
+  it out unless `-include-dated` is passed. A rule with rewrites is still emitted, so its rewritten queries
+  keep their numbers. Lines with a later date pass through untouched. These forms are not recognised, so
+  check large rules for them: `2026.12.22` or `20261222` as a plain word in a line, `20261222081422`,
+  hourly and monthly names such as `logs-2026.12.22.08` and `logs-2026.12`, a date in a path such as
+  `/2026.12.22/`, and month names in other languages. With a discovery window of 16 days or more, a rule
+  that holds dates may not be marked either.
 - **analyze sees only what is still stored.** Lines an enforced rule removes are not in Loki, so a new
   analysis cannot find that rule again. Keep the `rules.json` you enforce.
+- **Some stored queries cannot be seen.** Saved queries in Grafana Enterprise and Cloud, and searches Logs
+  Drilldown saves in a browser, are not read and raise no gap. Grafana folders the credentials cannot see
+  raise none either. The query log holds only the queries that ran inside the window.
+- **The query log has blind spots.** The marker proves that one Loki replica logs its queries. Others may not.
+  Loki writes no query line for some malformed `X-Query-Tags` headers, so such a client's queries are not
+  seen.
+- **A measurement that times out skips its template.** The template gets no rule and is listed with the
+  reason. Three timeouts in a row end the run.
 - **Very large patterns are not decided.** A template whose pattern compiles to more than 100,000
   instructions gets no rule. It is listed with the reason.
 - **zeroreads fills Loki's own log.** Loki logs every query zeroreads sends, with the rule's pattern in it.
@@ -240,23 +277,28 @@ A run stops deciding at `evaluation.deadline`. analyze then counts the undecided
   streams than `limits_config.max_query_series`, 500 by default, has its removing rules blocked with
   the reason, since it cannot be checked that they leave every stream; other services are analysed
   as usual.
-- **Fluent Bit cannot collapse lines while keeping a count**, so dedupe is not offered there.
+- **Fluent Bit has no built-in filter that collapses lines and keeps a count**, so dedupe is not offered
+  there.
 - **The Telemetry Policy format** can express only drop and sample on a plain body, and each policy is
   verified against policy-go with the teroscan engine only. It cannot express the severity guard
   (policy-go 1.12.1 treats a negated matcher on an absent field as no match, and the most restrictive
   policy wins), so `emit -format policy` refuses unless `-allow-no-severity-guard` is passed.
 - **OpenSearch evidence is beta.** It is tested against OpenSearch and Dashboards 3.8.0 in kind, not yet
   across real clusters of other versions and layouts.
-- **Measured bytes are not billed bytes.** Log services bill on their own encoding, and a money figure
-  is only as right as the prices you give. Compare the measured removal with your service's own usage
-  meters before and after enforcing.
+- **Measured bytes are not billed bytes.** Log services bill on their own encoding, and a money figure is
+  only as right as the prices you give. Compare the measured removal with your service's own usage meters
+  before and after enforcing. Structured metadata is not in the measured bytes, but Loki counts it as
+  ingested. For logs that carry a lot of it, such as OTLP logs, the figure is lower than the meter.
 - **OpenSearch evidence depends on the audit log.** The security plugin does not log successful requests by
   default, ignores `kibanaserver` by default, and keeps audit indices only as long as its retention allows.
   Each of these is a gap. So are:
-  - six hours or more inside the window without a successful REST request, as `opensearch-audit-silent`
+  - `evidence.max_silence` or more, 6 hours by default, inside the window without a successful REST request,
+    as `opensearch-audit-silent`
   - an answer from only some shards, or one that timed out
   - queries stored by notebooks, reporting, anomaly detection and observability, which are not read
   - saved queries, which can apply to any index pattern
+  - trace-to-logs correlations, which open the logs of whichever service a trace names
+  - shared Dashboards links that carry a query
   - searches from other clusters, which arrive over the transport layer and are not in the REST audit log
 
   OpenSearch keeps no alias history. A wildcard request that matched an alias removed since is judged

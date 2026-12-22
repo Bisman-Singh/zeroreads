@@ -1,12 +1,13 @@
 # The OpenTelemetry demo's report
 
 This is the report `zeroreads analyze` wrote for the OpenTelemetry demo run that the demo
-numbers in the README come from. The demo's services ran on a local kind cluster, logging through the demo's own
-Collector into Loki, with one dashboard of five panels, one Grafana alert and three ad-hoc queries
+numbers in the README come from. The demo's services ran on a local kind cluster, logging through the
+demo's own Collector into Loki, with one dashboard of five panels, one Grafana alert and three ad-hoc queries
 written for it, plus the three Loki ruler rules the test stack already had. All the traffic came from
 the demo's own load generator, so no real user data is involved.
 
-It is the file as written, except that its headings are one level deeper. Both evidence gaps it lists
+It is the file as written, except that its headings are one level deeper. A current report words a few lines
+differently. Both evidence gaps it lists
 were acknowledged in the demo's configuration. The token belonged to a service account in the one
 Grafana organisation holding the demo's dashboard and alert, so it could not list other organisations
 or read anyone's query history; the ad-hoc queries went straight to Loki, not through Explore.

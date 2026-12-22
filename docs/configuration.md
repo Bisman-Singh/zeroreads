@@ -22,15 +22,20 @@ loki:
 
 scope:
   otel_attribute: service.name   # default; resource attribute naming a rule's scope in the pipeline
-  loki_label: service_name       # default; how Loki stores it
+  loki_label: service_name       # default; how Loki stores it. Collector rules and Telemetry Policies
+                                 # remove lines by otel_attribute, and readers are judged by loki_label,
+                                 # so set both or neither. Vector and Fluent Bit remove by their own
+                                 # scope_path and scope_key, which must name the same thing as loki_label
   services: []                   # empty: every value of the label. When Loki's own logs are in the same
-                                 # Loki, list your services here and leave Loki's own out
+                                 # Loki, list your services here and leave Loki's own out. List each once
   structured:                    # services whose records reach the pipeline as maps,
     orders: msg                  #   and the field their templates are built from
-  severity_keys: []              # where a sampled line's level is read (Loki labels and structured
-                                 # metadata, and record fields), in addition to level, severity,
-                                 # severity_text, detected_level, lvl, loglevel and log.level;
-                                 # warning or above blocks the rule
+  severity_keys: []              # where a line's level is read, in Loki labels, structured metadata and
+                                 # record fields, in addition to level, severity, lvl, loglevel,
+                                 # log.level, severity_text, detected_level, levelname, log_level,
+                                 # LogLevel, Level, LEVEL, @level, @l, SeverityText, PRIORITY, and s when
+                                 # it holds W, E or F. Warning or above blocks the rule. A key added here
+                                 # must be added under your runtime below too
 
 discovery:                       # every value here is the default
   window: 24h                    # sample and measure over this window
@@ -45,6 +50,9 @@ drain:
 
 evidence:
   window: 30d                    # default
+  max_silence: 6h                # default, at least 1m; the longest stretch the query log may go without
+                                 # a line, or an OpenSearch audit log without a request. Raise it if
+                                 # nobody queries for longer, such as at night
   query_log:
     enabled: true                # Loki's own logs, collected into a Loki; Loki 3.7.8 logs every range
                                  # and instant query at info level with its default settings
@@ -78,9 +86,11 @@ evidence:
       service_field: service.name       # keyword field naming the service; "" to not rely on one
 
 evaluation:
-  deadline: 10m                  # default; stop deciding which queries read which rules this long after
-                                 # a run starts. analyze then counts every undecided query as a reader.
-                                 # verify names them and exits 1. It fits the chart's 15-minute Job limit
+  deadline: 10m                  # default; when to stop deciding which queries read which rules.
+                                 # analyze counts it from its first decision, after discovery, and then
+                                 # takes every undecided query as a reader. verify counts it from its
+                                 # start, drift included, names the undecided queries and exits 1. It
+                                 # fits the 15-minute limit of the chart's Job
 
 runtime: collector               # default; collector, vector or fluentbit
 
@@ -96,11 +106,10 @@ collector:
   archive_exporters: []          # receive archived lines (the archive action); never the
                                  # pipeline's own exporters
   dedupe_interval: 10s           # default
-  severity_keys: []              # log attributes (and structured body fields) holding a level, in
-                                 # addition to level, severity, lvl, loglevel and log.level; a record
-                                 # at warning or above there, or by severity_number/severity_text, is
-                                 # never measured as removable and never removed. A key that holds a
-                                 # number is checked as its decimal text
+  severity_keys: []              # log attributes and structured body fields holding a level, in
+                                 # addition to the defaults under scope and the record's own severity. A
+                                 # record at warning or above there is never measured as removable and
+                                 # never removed. A key that holds a number is checked as its decimal text
   sinks:                         # every exporter downstream of the enforcement point
     otlp_http/loki: {loki: true}
     opensearch/logs: {opensearch: search}
@@ -131,8 +140,10 @@ fluentbit:
   field_keys: {orders: [body, msg]}
   metrics_tag: zeroreads.metrics  # outputs matching this tag receive the measurement metrics
   severity_keys: []              # record paths of level fields, e.g. [[custom]], checked in addition
-                                 # to the defaults at the top level and beside every structured field;
-                                 # the guard uses temporary zeroreads_level_* keys and removes them
+                                 # to the defaults at the top level and beside every structured field.
+                                 # The defaults from severity_text on are read as text only: add one
+                                 # here if yours holds a number. The guard uses temporary
+                                 # zeroreads_level_* keys and removes them
   archive_outputs: []            # outputs (alias) receiving archived records; they, and no other
                                  # output, must match the tag zeroreads.archive
   sinks: {loki: {loki: true}}
@@ -146,11 +157,11 @@ policy:
   sample_percent: 10             # default
   acknowledge: []                # evidence gap keys accepted deliberately, from the report
   exempt: []                     # rule IDs (r-...) or template regexes never acted on
-  error_pattern: ""              # default: case-insensitive error-like words, levels of warning or
-                                 # above in their short forms, klog-style level prefixes, and numeric
-                                 # levels of warning or above in a JSON body. A pattern here replaces
-                                 # it. verify and emit check every rule against the pattern in force.
-                                 # The runtime guard is unchanged
+  error_pattern: ""              # default: error-like words, levels of warning or above in their short
+                                 # forms, coloured or as a prefix such as klog's, [E] or <3>, exception
+                                 # and error class names, crashes, and numeric levels in a JSON body or
+                                 # as level=50. A pattern here replaces it. verify and emit check every
+                                 # rule against the pattern in force. The runtime guard is unchanged
   min_daily_bytes: 0
 
 output:
@@ -160,7 +171,7 @@ output:
                                  # analyze's report always holds them
 
 pricing:                         # what you pay your log service; the report shows volume only without it
-  per_gb: 0                      # per gigabyte ingested, from your own invoice or contract
+  per_gb: 0                      # per gigabyte of 10^9 bytes ingested, from your own invoice or contract
   per_million_lines: 0           # per million lines (events) indexed, if you are billed for that
   currency: USD                  # printed beside every amount
 ```
@@ -186,6 +197,9 @@ The saving shown is the Loki volume that moves. What the archive costs to keep i
 The saving is reported in money only at prices you give. List prices differ by region, plan, retention
 and discount, so none is built in. Take the per-gigabyte price, and the per-event price if you are billed
 for events, from your own invoice.
+
+The monthly figure is 30 times the daily volume of `discovery.window`. A GB is 10^9 bytes. If you are
+billed per GiB, divide your price by 1.074.
 
 ## Pipeline checks
 
@@ -237,6 +251,9 @@ Give the service account the Admin role in its organisation, or acknowledge the
 `grafana-queryhistory:<grafana>` is always there to acknowledge. Queries run in Explore still reach Loki's
 query log.
 
+Saved queries in Grafana Enterprise and Cloud, and searches Logs Drilldown saves in a browser, are not read
+and raise no gap.
+
 ## Evidence gap keys
 
 Acknowledging a key in `policy.acknowledge` accepts every gap with exactly that key. A gap about one
@@ -256,27 +273,34 @@ instance of that source. Keys can hold colons, so quote them:
 | `querylog-tail-not-visible` | a marker live tail never appeared in Loki's logs (tails need info-level querier logs) |
 | `querylog-patterns-not-visible` | a marker pattern request never appeared (set `frontend.query_stats_enabled: true`) |
 | `querylog-window` | the query log starts after the evidence window starts, or has no line in it |
-| `querylog-silent` | the query log has a stretch of more than six hours without any line inside the evidence window, the end of the window included, so queries run then are unknown |
+| `querylog-silent` | the query log has a stretch longer than `evidence.max_silence` without any line inside the evidence window, the end of the window included, so queries run then are unknown |
 | `querylog-tag-reused` | logged queries carry zeroreads' own query tag but are none zeroreads sends, so another client sends the tag and its reads are hidden |
 | `querylog-unreadable`, `querylog-unparsed` | the query log could not be read, or lines did not parse; the Loki that stores it must answer `\| logfmt --strict` and range count queries |
 | `ruler-not-checked`, `ruler-unreadable` | Loki ruler rules were not read |
 | `grafana-not-configured`, `grafana-unreadable:<grafana>` | no Grafana, or that one could not be read |
-| `grafana-queryhistory:<grafana>` | only the credentials' own Explore history is readable |
+| `grafana-queryhistory:<grafana>` | only the credentials' own Explore history is readable, or the credentials may not read any |
+| `grafana-queryhistory-unreadable:<grafana>/org<n>` | the request for the Explore history failed |
+| `grafana-tracestologs:<grafana>/org<n>/tracestologs:<uid>` | a tracing datasource opens the logs of a span, for whichever service the span names. Acknowledge it if reading such lines from a trace may stop. Under another Loki, or with a custom query that names its service, it is no gap |
+| `grafana-shorturls-undecodable:<grafana>/org<n>`, `grafana-dashboards-undecodable:<grafana>/org<n>` | a listed short link or dashboard is not in a format zeroreads reads |
 | `grafana-orgs:<grafana>` | the credentials cannot list organisations (a service account token never can), so only their own org was read |
 | `grafana-<kind>:<grafana>/org<n>` | a kind of Grafana object (alert rules, library panels, ...) could not be listed in that org |
 | `grafana-<kind>:<grafana>/org<n>/<object>` | one Grafana object could not be read; the key names it, so acknowledging it accepts only that object |
+| `grafana-<kind>:<grafana>/org<n>/<object>/links` | links to Explore or Logs Drilldown stored in that object could not be read, or it holds more links than are read |
 | `opensearch-unreadable` | the cluster, or its index catalog, could not be read |
 | `opensearch-audit-config-unreadable` | the audit configuration could not be read |
 | `opensearch-audit-disabled` | audit logging, REST auditing or the AUTHENTICATED category is off |
 | `opensearch-audit-not-live` | the marker search never appeared in the audit log |
 | `opensearch-audit-ignored-users`, `opensearch-audit-ignored-requests`, `opensearch-audit-ignored-headers` | the audit log skips these users, requests or headers |
 | `opensearch-audit-window` | the audit log starts after the evidence window starts, or is empty |
-| `opensearch-audit-silent` | the audit log has six hours or more inside the window, its end included, without a successful REST request, measured between the entries |
+| `opensearch-audit-silent` | the audit log has `evidence.max_silence` or more inside the window, its end included, without a successful REST request, measured between the entries. zeroreads' own requests count, so a `verify` that runs more often keeps the log from looking silent, if the log records its user |
 | `opensearch-audit-unreadable`, `opensearch-audit-unparsed` | the audit log could not be read, answered only from some shards or timed out, or entries did not parse |
 | `opensearch-monitors-unreadable`, `opensearch-monitors-unparsed` | alerting monitors could not be read, or only in part |
 | `opensearch-dashboards-unreadable`, `opensearch-dashboards-unparsed` | Dashboards saved objects could not be read, or only in part |
 | `opensearch-saved-queries` | Dashboards saved queries exist; they can be applied to any index pattern |
-| `opensearch-search-pipelines` | search pipelines exist, which can rewrite a request after it is audited, or they could not be listed |
+| `opensearch-search-pipelines` | search pipelines exist, which can rewrite a request after it is audited, or this user may not list them |
+| `opensearch-search-pipelines-unreadable` | the request for the search pipelines failed |
+| `opensearch-correlations` | correlations open the logs of a trace, for whichever service the trace names |
+| `opensearch-short-urls` | shared Dashboards links carry queries that are not read |
 | `opensearch-plugins` | queries stored by notebooks, reporting, anomaly detection and observability are not read |
 | `opensearch-transport-reads` | searches from other clusters arrive over the transport layer, which the REST audit log does not record |
 | `opensearch-scope-empty` | no document of the service is in its configured indices |
@@ -308,7 +332,10 @@ gap fails every rule with exit code 3.
 - `report.md` is for people.
 - `report.json` holds the same and more. `removed_bytes_per_day` and `monthly_cost` leave out acting rules
   that hold a fixed date. `dated_bytes_per_day` is the volume of those rules, and each has its date in
-  `Dated`.
+  `Dated`. A rule that lists several dates names them there, such as `2026-11-30 or 2026-12-01`.
+  `upper_bound_bytes_per_day` and `upper_bound_monthly_cost` are the parts of the two figures that come from
+  dedupe and rollup rules, which may remove much less. Each such rule has `UpperBound`. A rule blocked
+  because it overlaps an acting one names it in `Overlaps`.
 - `rules.json` holds the acting rules, for `emit`, `verify`, `rewrite` and `reconcile`.
 
 `report.md`, `report.json` and `rules.json` quote log lines and queries. Treat them like the logs they
@@ -323,7 +350,14 @@ A rule that holds a fixed date is left out, and named on stderr. Pass `-include-
 A rule with rewrites is always written, since its rewritten queries count its rollup records.
 
 No command writes over a file it reads, however the path is written. An output that is the zeroreads
-config, the rules file, the `-deployed` file or a file in `config_files` is refused.
+config, the rules file, the `-deployed` file, a file in `config_files` or a `ca_file` is refused.
+
+`emit` warns on stderr when the rules were decided longer ago than `evidence.window`, since a reader added
+since is unknown to them. Run `verify` on them first.
+
+The pipeline config grows with the rules. In a test, 50 Collector rules in enforce mode took about 500 kB.
+A Kubernetes ConfigMap holds 1 MiB, so about 100 such rules fit in one. The Helm chart for `verify` keeps
+the rules, the files and the `deployed` value in one ConfigMap, so there fewer fit.
 
 `analyze` sees only lines that are still stored. Lines an enforced rule removes are not in Loki, so a new
 analysis cannot find that rule again. Keep the `rules.json` you enforce.
@@ -369,7 +403,7 @@ The `-json` file has these fields:
 | `violations` | the rules that are no longer safe, with the reasons |
 | `keep` | the other rules, whole, only with `output.show_text: true`; otherwise null |
 | `keep_ids` | the IDs of the other rules, when `keep` is null; left out when there is none |
-| `deployed_mode`, `deployed_diffs` | how the deployed config differs from the emitted one, and in which mode they were compared |
+| `deployed_mode`, `deployed_diffs` | how the deployed config differs from the emitted one, and in which mode they were compared; the mode is left out when the config is equally far from both |
 | `unchecked` | what could not be checked |
 | `drift`, `drift_unmeasured` | drift per rule, or why it could not be measured |
 | `dated` | the rules that hold a fixed date and that `emit` leaves out by default |
