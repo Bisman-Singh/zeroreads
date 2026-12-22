@@ -293,6 +293,19 @@ func TestAuditGaps(t *testing.T) {
 	}
 }
 
+// Search pipelines that may not be listed are a limit of the user; a list that failed is not.
+func TestSearchPipelinesRefusedOrUnreadable(t *testing.T) {
+	for status, want := range map[int]string{http.StatusForbidden: "opensearch-search-pipelines", http.StatusInternalServerError: "opensearch-search-pipelines-unreadable"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "{}", status) }))
+		var res Result
+		(&Reader{Client: &Client{Base: srv.URL}}).checkSearchPipelines(context.Background(), &res)
+		srv.Close()
+		if len(res.Gaps) != 1 || res.Gaps[0].Key != want || !res.Gaps[0].Outage {
+			t.Errorf("HTTP %d: %+v, want %s", status, res.Gaps, want)
+		}
+	}
+}
+
 func TestProbeNotLive(t *testing.T) {
 	// A server that never records the probe.
 	f := &fake{auditCfg: fullAudit}

@@ -275,7 +275,14 @@ func (r *Reader) checkSearchPipelines(ctx context.Context, res *Result) {
 	case notFound(err, ""):
 		return // none defined
 	case err != nil:
-		res.Gaps = append(res.Gaps, Gap{Key: "opensearch-search-pipelines-unreadable", Origin: "search pipelines", Reason: "search pipelines could not be listed: " + err.Error(), Quiet: "search pipelines could not be listed: " + fetch.Quiet(err),
+		// A user who may not list them never can, which is acknowledged for good like pipelines that
+		// exist. Any other failure has a key of its own.
+		key := "opensearch-search-pipelines-unreadable"
+		var he *HTTPError
+		if errors.As(err, &he) && (he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden) {
+			key = "opensearch-search-pipelines"
+		}
+		res.Gaps = append(res.Gaps, Gap{Key: key, Origin: "search pipelines", Reason: "search pipelines could not be listed: " + err.Error(), Quiet: "search pipelines could not be listed: " + fetch.Quiet(err),
 			Outage: fetch.Unanswered(err)})
 	case len(out) > 0:
 		var names []string

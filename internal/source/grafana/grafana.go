@@ -115,6 +115,13 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("grafana: %s: HTTP %d: %s", e.Path, e.Status, e.Body)
 }
 
+// refused reports whether Grafana answered that these credentials may not read something, or that it
+// does not serve it: asking again brings the same answer.
+func refused(err error) bool {
+	var he *HTTPError
+	return errors.As(err, &he) && slices.Contains([]int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}, he.Status)
+}
+
 // Quiet leaves the answer and the path's query out: an answer can quote what Grafana stores.
 func (e *HTTPError) Quiet() string {
 	path, _, _ := strings.Cut(e.Path, "?")

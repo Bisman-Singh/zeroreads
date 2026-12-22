@@ -36,3 +36,18 @@ func TestUndecodableItemAndFailedListHaveTheirOwnOrigins(t *testing.T) {
 		}
 	}
 }
+
+// Credentials that may not read the query history, and a Grafana that does not serve it, are limits
+// acknowledged once. A server that failed is not one of them.
+func TestQueryHistoryRefusedOrUnreadable(t *testing.T) {
+	for status, want := range map[int]string{http.StatusUnauthorized: "queryhistory", http.StatusForbidden: "queryhistory", http.StatusNotFound: "queryhistory",
+		http.StatusInternalServerError: "queryhistory-unreadable"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "no", status) }))
+		r := &orgReader{c: &Client{Base: srv.URL}, org: 1, res: &Result{}}
+		r.queryHistory(context.Background())
+		srv.Close()
+		if len(r.res.Gaps) != 1 || r.res.Gaps[0].Origin != want || !r.res.Gaps[0].Outage {
+			t.Errorf("HTTP %d: %+v, want %s", status, r.res.Gaps, want)
+		}
+	}
+}

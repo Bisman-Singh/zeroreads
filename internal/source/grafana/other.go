@@ -162,8 +162,13 @@ func (r *orgReader) queryHistory(ctx context.Context) {
 			} `json:"result"`
 		}
 		if err := r.do(ctx, fmt.Sprintf("/api/query-history?limit=100&page=%d", page), &resp); err != nil {
-			// A key of its own: the limit below is acknowledged for good, and must not cover an outage.
-			r.unread("queryhistory-unreadable", err, "list: %v", err)
+			// A refusal is a limit of the credentials or of this Grafana, acknowledged for good like the one
+			// below. Any other failure has a key of its own, so that limit never covers an outage.
+			origin := "queryhistory-unreadable"
+			if refused(err) {
+				origin = "queryhistory"
+			}
+			r.unread(origin, err, "list: %v", err)
 			return
 		}
 		for _, h := range resp.Result.QueryHistory {
