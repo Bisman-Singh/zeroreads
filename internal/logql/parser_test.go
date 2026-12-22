@@ -261,3 +261,22 @@ func TestParseIsBounded(t *testing.T) {
 		t.Fatalf("canonical %q", got)
 	}
 }
+
+// Loki 3.7.8 answers these without reading a line: Grafana's data source health check sends the
+// first, dashboards use constants. They parse with no selection.
+func TestParseWithoutSelector(t *testing.T) {
+	for _, q := range []string{`vector(1)+vector(1)`, `vector(150)`, `1`, `1 + 1`} {
+		got, err := Parse(q)
+		if err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		if len(got.Selections) != 0 || len(got.RangeAggs) != 0 {
+			t.Fatalf("%s: %+v", q, got)
+		}
+	}
+	for _, q := range []string{`vector(x)`, `vector()`, `vector(1) +`, `$falco_logs`, `foo(1)`} {
+		if _, err := Parse(q); err == nil {
+			t.Fatalf("%q parsed, want error", q)
+		}
+	}
+}

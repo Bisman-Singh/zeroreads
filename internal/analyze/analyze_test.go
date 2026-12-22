@@ -291,3 +291,23 @@ func TestSampledSeveritiesUseTheGuardPattern(t *testing.T) {
 		}
 	}
 }
+
+// A query without a stream selector reads no line, so it blocks nothing; one that does not parse
+// still reads everything.
+func TestQueryWithoutSelectorReadsNothing(t *testing.T) {
+	health := []UsageQuery{{Source: "loki-querylog", Origin: "query-log (frontend)", Expr: `vector(1)+vector(1)`, Count: 40}}
+	recs, err := Decide([]Candidate{heartbeat}, health, nil, nil, DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := recs[0]; r.Action != "aggregate" || len(r.Readers) != 0 {
+		t.Fatalf("%+v", r)
+	}
+	recs, err = Decide([]Candidate{heartbeat}, []UsageQuery{{Source: "grafana", Origin: "p", Expr: `vector($x)`}}, nil, nil, DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := recs[0]; r.Action != "none" || len(r.Readers) != 1 {
+		t.Fatalf("%+v", r)
+	}
+}
