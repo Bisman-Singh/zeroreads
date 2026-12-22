@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -151,6 +152,9 @@ func humanBytes(b float64) string {
 	return fmt.Sprintf("%.1f %s", b, units[i])
 }
 
+// decimal is a price as its owner writes it, never with an exponent.
+func decimal(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+
 // Markdown renders the report for people.
 func Markdown(rep *Report) string {
 	var b strings.Builder
@@ -167,8 +171,8 @@ func Markdown(rep *Report) string {
 	}
 	fmt.Fprintf(&b, "%d rules decided, %d act. Removes %s/day", len(rep.Recommendations), acted, humanBytes(rep.RemovedPerDay))
 	if p := rep.Pricing; p.Set() {
-		fmt.Fprintf(&b, ", about %.2f %s a month at your prices (%g %s per GB, %g %s per million lines)",
-			rep.MonthlyCost, p.Currency, p.PerGB, p.Currency, p.PerMillionLines, p.Currency)
+		fmt.Fprintf(&b, ", about %.2f %s a month at your prices (%s %s per GB, %s %s per million lines)",
+			rep.MonthlyCost, p.Currency, decimal(p.PerGB), p.Currency, decimal(p.PerMillionLines), p.Currency)
 	}
 	b.WriteString(".\n\n")
 	if dated > 0 {
