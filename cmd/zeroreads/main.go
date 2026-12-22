@@ -387,7 +387,7 @@ func runVerify(ctx context.Context, args []string) (int, error) {
 	}()
 	if len(res.Violations) == 0 {
 		if len(res.Unchecked) > 0 {
-			fmt.Printf("verify: could not check the %d enforced rules; none is proven unsafe, so there is nothing to revert\n", len(rf.Rules))
+			fmt.Printf("verify: could not check the %d enforced rules; nothing is reverted, since none is proven unsafe, but a reader in the evidence that could not be read stays unknown until it can be\n", len(rf.Rules))
 			return 1, nil
 		}
 		if res.DriftUnmeasured != "" {

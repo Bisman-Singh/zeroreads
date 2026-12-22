@@ -634,7 +634,7 @@ func StepSummary(res *VerifyResult, total int) string {
 	case len(res.Violations) > 0:
 		fmt.Fprintf(&b, "%d of %d enforced rules are no longer safe.\n\n", len(res.Violations), total)
 	case len(res.Unchecked) > 0:
-		fmt.Fprintf(&b, "Could not check the %d enforced rules. None is proven unsafe, so there is nothing to revert.\n\n", total)
+		fmt.Fprintf(&b, "Could not check the %d enforced rules. Nothing is reverted, since none is proven unsafe, but a reader in the evidence that could not be read stays unknown until it can be.\n\n", total)
 	case res.DriftUnmeasured != "":
 		fmt.Fprintf(&b, "The readers of all %d enforced rules were checked and none is unsafe, but drift could not be measured.\n\n", total)
 	default:
