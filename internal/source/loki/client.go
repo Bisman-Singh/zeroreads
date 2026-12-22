@@ -234,12 +234,12 @@ func (c *Client) Each(ctx context.Context, query string, start, end time.Time, p
 type pager struct {
 	c     *Client
 	query string
-	max   int // the most lines one page may ask for
+	max   int // the most lines one page may ask for, never above MaxLines
 	limit int // lines the next page asks for
 }
 
 func (c *Client) pager(query string, pageSize int) *pager {
-	if pageSize <= 0 {
+	if pageSize <= 0 || pageSize > MaxLines {
 		pageSize = MaxLines
 	}
 	return &pager{c: c, query: query, max: pageSize, limit: min(firstPage, pageSize)}

@@ -214,10 +214,6 @@ func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
 	return rep, nil
 }
 
-// readPage is the page size for reading lines: Loki refuses larger pages by default
-// (limits_config.max_entries_limit_per_query).
-const readPage = 5000
-
 // subWindows is how many pieces a slice's share is read from, so a burst at the start of a slice
 // cannot take its whole share.
 const subWindows = 20
@@ -244,7 +240,7 @@ func (c *Config) sample(ctx context.Context, lc *loki.Client, svc string, start,
 		}
 		share := max(int(float64(c.Discovery.SampleLinesPerService)*float64(counts[i])/float64(total)), 1)
 		if share >= counts[i] {
-			all, err := lc.QueryRange(ctx, c.selector(svc), w.Start, w.End, readPage)
+			all, err := lc.QueryRange(ctx, c.selector(svc), w.Start, w.End, loki.MaxLines)
 			if err != nil {
 				return nil, err
 			}
