@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/Bisman-Singh/zeroreads/internal/logql"
 )
 
 // readDocs reads a Grafana with one org that serves docs by path; anything else is an empty list of
@@ -51,7 +54,10 @@ func queriesAndGaps(res Result) (map[string]string, map[string]string) {
 	return qs, gaps
 }
 
-var promDS = map[string]any{"uid": "prom", "name": "Prom", "type": "prometheus"}
+var (
+	promDS = map[string]any{"uid": "prom", "name": "Prom", "type": "prometheus"}
+	lokiDS = map[string]any{"uid": "loki", "name": "Loki", "type": "loki", "url": "http://loki:3100", "isDefault": true}
+)
 
 // An alert or a correlation on a datasource these credentials cannot list may read Loki: a typed Loki
 // reference may run against any Loki, and an untyped one is a gap, as for a panel in the same spot.
@@ -86,4 +92,47 @@ func TestReferencesToUnseenDatasources(t *testing.T) {
 			t.Errorf("%s reads no Loki: query %q, gap %q", origin, qs[origin], gaps[origin])
 		}
 	}
+}
+
+// A Logs Drilldown link shows the streams its filters select. Its stream filters are read; line,
+// field and level filters only narrow what it shows, so leaving them out widens the reader. Found by
+// the bug hunt: such links were skipped with no gap.
+func TestDrilldownShortLinks(t *testing.T) {
+	link := func(params string) string { return "a/grafana-lokiexplore-app/explore/service/checkout/logs?" + params }
+	res := readDocs(t, map[string]any{
+		"/api/datasources": []any{lokiDS, promDS},
+		"/apis/shorturl.grafana.app/v1beta1/namespaces/default/shorturls": map[string]any{"items": []any{
+			map[string]any{"metadata": map[string]any{"name": "s1"}, "spec": map[string]any{"path": link("var-ds=loki&var-filters=" +
+				url.QueryEscape("service_name|=|checkout") + "&var-filters=" + url.QueryEscape("namespace|!=|dev") +
+				"&var-lineFilters=" + url.QueryEscape("caseSensitive,0|__gfp__=|order placed"))}},
+			map[string]any{"metadata": map[string]any{"name": "s2"}, "spec": map[string]any{"path": "/" + link("var-filters="+url.QueryEscape(`app|=|a "quoted" \ value`))}},
+			map[string]any{"metadata": map[string]any{"name": "s3"}, "spec": map[string]any{"path": link("var-ds=loki&var-filters=" + url.QueryEscape("service_name|=~|check.*"))}},
+		}},
+	})
+	qs, gaps := queriesAndGaps(res)
+	if qs["shorturl:s1"] != `loki {service_name="checkout"}` || qs["shorturl:s2"] != AnyLoki+` {app="a \"quoted\" \\ value"}` {
+		t.Errorf("queries %v", qs)
+	}
+	if m := mustParse(t, res, "shorturl:s2"); m.Name != "app" || m.Op != "=" || m.Value != `a "quoted" \ value` {
+		t.Errorf("the value was not written as a LogQL string: %+v", m)
+	}
+	if !strings.Contains(gaps["shorturl:s3"], "Drilldown") || qs["shorturl:s3"] != "" {
+		t.Errorf("a link without an equality stream filter: gap %q, query %q", gaps["shorturl:s3"], qs["shorturl:s3"])
+	}
+}
+
+// mustParse is the first stream matcher of the query read at origin.
+func mustParse(t *testing.T, res Result, origin string) logql.Matcher {
+	t.Helper()
+	for _, q := range res.Queries {
+		if q.Origin == origin {
+			parsed, err := logql.Parse(q.Expr)
+			if err != nil {
+				t.Fatalf("%s: %v", origin, err)
+			}
+			return parsed.Selections[0].Matchers[0]
+		}
+	}
+	t.Fatalf("no query at %s", origin)
+	return logql.Matcher{}
 }
