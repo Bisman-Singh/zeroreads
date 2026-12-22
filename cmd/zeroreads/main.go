@@ -72,10 +72,18 @@ func releaseVersion(set string, info *debug.BuildInfo, ok bool) string {
 }
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := interruptible(context.Background())
 	code := run(ctx, os.Args[1:], os.Stderr)
 	stop()
 	os.Exit(code)
+}
+
+// interruptible is parent until the first interrupt ends it. A second interrupt ends the process, so a
+// command that is slow to stop can still be stopped.
+func interruptible(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, stop := signal.NotifyContext(parent, os.Interrupt)
+	context.AfterFunc(ctx, stop)
+	return ctx, stop
 }
 
 // run runs one subcommand and returns the exit code.
