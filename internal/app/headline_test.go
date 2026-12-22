@@ -104,3 +104,19 @@ func TestReportJSONHoldsTheUpperBound(t *testing.T) {
 		}
 	}
 }
+
+// With nothing to count there is no figure: 0.00 would read as "unread logs cost nothing".
+func TestHeadlineWithoutAFigure(t *testing.T) {
+	head := opening(t, usd, blocked("a"), blocked("b"))
+	contains(t, head, "2 rules decided, 0 act. All 2 are blocked, so there is no figure to report. Each rule's section below says why.")
+	lacks(t, head, "0.00", "0.0 B", "USD", "Removes")
+	contains(t, opening(t, usd, blocked("a")), "1 rule decided, 0 act. It is blocked, so there is no figure to report.")
+	lacks(t, opening(t, usd), "0.00", "Removes", "blocked")
+	lacks(t, opening(t, pricing.Price{}, blocked("a"), blocked("b")), "0.0 B", "Removes")
+
+	head = opening(t, usd, acting("a", datedLanguage, 4e9), blocked("a"))
+	contains(t, head, "2 rules decided, 1 act. No acting rule removes lines that can be expected every day, so there is no figure to report.",
+		"Left out: 4.0 GB/day removed by 1 acting rule with a fixed date.")
+	lacks(t, head, "0.00", "USD")
+	contains(t, opening(t, usd, actingAs("aggregate", "a", 1000)), "less than 0.01 USD a month")
+}

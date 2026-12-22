@@ -9,15 +9,33 @@ import (
 )
 
 // headline is the report's opening: how many rules act, what they remove and what that
-// costs.
+// costs. It gives no figure when no acting rule removes lines that recur.
 func headline(rep *Report) string {
 	a := tally(rep.Recommendations)
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s decided, %d act.", count(len(rep.Recommendations), "rule"), a.acting)
-	b.WriteString(" " + removal(rep) + "\n\n" + bound(rep, a))
+	switch {
+	case rep.RemovedPerDay > 0:
+		b.WriteString(" " + removal(rep) + "\n\n")
+	case a.acting > 0:
+		b.WriteString(" No acting rule removes lines that can be expected every day, so there is no figure to report.\n\n")
+	case len(rep.Recommendations) == 1:
+		b.WriteString(" It is blocked, so there is no figure to report. The rule's section below says why.\n\n")
+	case len(rep.Recommendations) > 1:
+		fmt.Fprintf(&b, " All %d are blocked, so there is no figure to report. Each rule's section below says why.\n\n", len(rep.Recommendations))
+	default:
+		b.WriteString("\n\n")
+	}
+	if rep.RemovedPerDay > 0 {
+		b.WriteString(bound(rep, a))
+	}
 	if a.dated > 0 {
-		fmt.Fprintf(&b, "Left out of these figures: %s/day removed by %d acting %s with a fixed date. Such a rule matches only lines of that date and stops matching once it has passed.\n\n",
-			humanBytes(rep.DatedPerDay), a.dated, plural(a.dated, "rule"))
+		left := "Left out"
+		if rep.RemovedPerDay > 0 {
+			left += " of these figures"
+		}
+		fmt.Fprintf(&b, "%s: %s/day removed by %d acting %s with a fixed date. Such a rule matches only lines of that date and stops matching once it has passed.\n\n",
+			left, humanBytes(rep.DatedPerDay), a.dated, plural(a.dated, "rule"))
 	}
 	return b.String()
 }
