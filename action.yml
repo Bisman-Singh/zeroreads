@@ -1,5 +1,5 @@
 name: zeroreads verify
-description: Re-check experimental log reduction rules. Exit 3 when one is no longer safe, 1 when the check could not run.
+description: Re-check experimental log removal rules. Exit 3 when one is no longer safe, 1 when the check could not run in full.
 inputs:
   config:
     description: Path to zeroreads.yaml in the workspace

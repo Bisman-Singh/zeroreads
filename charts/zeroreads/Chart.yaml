@@ -1,6 +1,6 @@
 apiVersion: v2
 name: zeroreads
-description: Re-checks enforced log reduction rules against fresh usage evidence on a schedule.
+description: Re-checks log removal rules against fresh usage evidence on a schedule. Removing lines is experimental.
 type: application
 version: 0.1.3
 appVersion: "0.1.3"
