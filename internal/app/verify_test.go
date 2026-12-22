@@ -199,3 +199,35 @@ func TestVerifyFailsRuleOverQueryLogLines(t *testing.T) {
 		t.Fatalf("violations %v, keep %+v", v, res.Keep.Rules)
 	}
 }
+
+// A hole in the query log is a gap, wherever it is in the window: the log cannot say who read
+// the lines then. A quiet night is not.
+func TestQueryLogHoleIsAGap(t *testing.T) {
+	now := time.Now()
+	from := now.Add(-24 * time.Hour)
+	for _, c := range []struct {
+		hole time.Duration
+		gap  bool
+	}{{20 * time.Hour, true}, {7 * time.Hour, true}, {5 * time.Hour, false}} {
+		lines := append(queriesEvery(from, from.Add(time.Hour), 10*time.Minute), queriesEvery(from.Add(time.Hour+c.hole), now, 10*time.Minute)...)
+		srv := fakeOwnLogs(t, lines)
+		cfg := verifyConfig(t, srv.URL)
+		_, _, gaps := cfg.evidence(context.Background(), now, []string{"checkout"}, &Report{})
+		var silent []string
+		for _, g := range gaps {
+			if g.Key == "querylog-silent" {
+				silent = append(silent, g.Reason)
+			}
+		}
+		if (len(silent) == 1) != c.gap || len(silent) > 1 {
+			t.Fatalf("hole %s: querylog-silent gaps %v", c.hole, silent)
+		}
+		res, err := Verify(context.Background(), cfg, rulesFor(t, cfg, enforced("r-beat", "checkout", `\AINFO heartbeat ok\z`)), now, VerifyOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if failed := strings.Contains(violations(res)["r-beat"], "querylog-silent"); failed != c.gap {
+			t.Fatalf("hole %s: violations %v", c.hole, violations(res))
+		}
+	}
+}

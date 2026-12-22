@@ -660,11 +660,40 @@ func (c *Config) queryLogEvidence(ctx context.Context, from, now time.Time, rep 
 		gaps = append(gaps, queryLogGap("querylog-window",
 			fmt.Sprintf("the query log starts at %s, after the evidence window start %s", res.Oldest.UTC().Format(time.RFC3339), from.UTC().Format(time.RFC3339))))
 	}
+	if g, ok := silenceGap(res.Silences); ok {
+		gaps = append(gaps, g)
+	}
 	var qs []analyze.UsageQuery
 	for _, q := range res.Queries {
 		qs = append(qs, analyze.UsageQuery{Source: "loki-querylog", Origin: queryLogOrigin(q.Component), Expr: q.Query, Count: q.Count, Last: q.Last})
 	}
 	return qs, gaps
+}
+
+// maxQueryLogSilence is the longest stretch inside the evidence window that the query log may go
+// without a line. A Loki in use logs queries all day: dashboards, alert rules, the chart's verify
+// every 15 minutes. A longer silence means the log was not written or not collected, and a reader
+// that ran only then is unknown. Six hours lets a quiet night pass and catches a lost working day.
+const maxQueryLogSilence = 6 * time.Hour
+
+// silenceGap is the gap for the query log's silent stretches longer than maxQueryLogSilence.
+func silenceGap(silences []loki.Silence) (analyze.Gap, bool) {
+	var long []loki.Silence
+	for _, s := range silences {
+		if s.End.Sub(s.Start) > maxQueryLogSilence {
+			long = append(long, s)
+		}
+	}
+	if len(long) == 0 {
+		return analyze.Gap{}, false
+	}
+	longest := slices.MaxFunc(long, func(a, b loki.Silence) int { return cmp.Compare(a.End.Sub(a.Start), b.End.Sub(b.Start)) })
+	why := fmt.Sprintf("the query log has no line from %s to %s (%s)", longest.Start.Format(time.RFC3339), longest.End.Format(time.RFC3339),
+		longest.End.Sub(longest.Start).Round(time.Minute))
+	if len(long) > 1 {
+		why += fmt.Sprintf(", and %d more stretches longer than %s", len(long)-1, maxQueryLogSilence)
+	}
+	return queryLogGap("querylog-silent", why+": queries run then are unknown"), true
 }
 
 // proveQueryLog sends a marker query, tail and pattern request and waits for each in the query log.

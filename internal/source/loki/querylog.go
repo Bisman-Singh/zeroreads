@@ -56,6 +56,58 @@ type Result struct {
 	Metadata int
 	// Tails and Patterns count live tails and pattern requests (Logs Drilldown) read as usage.
 	Tails, Patterns int
+	// Silences are the stretches after Oldest, up to the end of the window, longer than an hour
+	// without any query-log line: the log cannot tell whether nobody queried or nothing was logged.
+	Silences []Silence
+}
+
+// Silence is a stretch of the window without any query-log line.
+type Silence struct{ Start, End time.Time }
+
+// silenceBucket is the resolution of the query log's coverage: a stretch longer than it is found
+// exactly, from the first and last line of each bucket.
+const silenceBucket = time.Hour
+
+// coverage is when query-log lines were seen: the first and last line of each bucket of the window.
+type coverage struct {
+	start, end  time.Time
+	first, last []int64 // unix nanoseconds; 0 when the bucket has no line
+}
+
+func newCoverage(start, end time.Time) coverage {
+	n := max(int(end.Sub(start)/silenceBucket)+1, 1)
+	return coverage{start: start, end: end, first: make([]int64, n), last: make([]int64, n)}
+}
+
+func (c *coverage) add(ts time.Time) {
+	i := min(max(int(ts.Sub(c.start)/silenceBucket), 0), len(c.first)-1)
+	ns := ts.UnixNano()
+	if c.first[i] == 0 || ns < c.first[i] {
+		c.first[i] = ns
+	}
+	if ns > c.last[i] {
+		c.last[i] = ns
+	}
+}
+
+// silences are the stretches longer than silenceBucket between consecutive lines, and from the
+// last line to the end of the window.
+func (c coverage) silences() []Silence {
+	var out []Silence
+	var prev int64
+	for i, f := range c.first {
+		if f == 0 {
+			continue
+		}
+		if prev != 0 && time.Duration(f-prev) > silenceBucket {
+			out = append(out, Silence{time.Unix(0, prev).UTC(), time.Unix(0, f).UTC()})
+		}
+		prev = c.last[i]
+	}
+	if prev != 0 && c.end.Sub(time.Unix(0, prev)) > silenceBucket {
+		out = append(out, Silence{time.Unix(0, prev).UTC(), c.end.UTC()})
+	}
+	return out
 }
 
 // queryLogLines selects the three kinds of query-log line: metrics.go lines are range and instant
@@ -72,7 +124,7 @@ func (q *QueryLog) EvidenceExpr() string { return q.Selector + queryLogLines }
 // with Tag) are excluded.
 func (q *QueryLog) Read(ctx context.Context, start, end time.Time) (Result, error) {
 	// Executions are folded per component as they stream in: a query log can hold millions of lines.
-	r := &logReader{byComponent: map[string]executions{}, other: executions{}}
+	r := &logReader{byComponent: map[string]executions{}, other: executions{}, seenAt: newCoverage(start, end)}
 	if err := q.Logs.EachWindow(ctx, q.Selector+queryLogLines, start, end, 5000, r.line); err != nil {
 		return Result{}, err
 	}
@@ -108,6 +160,7 @@ type logReader struct {
 	res         Result
 	byComponent map[string]executions // range and instant queries, by the component that logged them
 	other       executions            // tails and pattern requests: logged once each, by one component
+	seenAt      coverage
 }
 
 func (r *logReader) line(e Entry) error {
@@ -137,11 +190,12 @@ func (r *logReader) line(e Entry) error {
 	return nil
 }
 
-// seen extends how far back the query log is known to reach.
+// seen extends how far back the query log is known to reach, and when it was written.
 func (r *logReader) seen(ts time.Time) {
 	if r.res.Oldest.IsZero() || ts.Before(r.res.Oldest) {
 		r.res.Oldest = ts
 	}
+	r.seenAt.add(ts)
 }
 
 // query records one range or instant query line.
@@ -190,6 +244,7 @@ func indexOnly(m map[string]string) bool {
 // frontend is still a query.
 func (r *logReader) result() Result {
 	res := r.res
+	res.Silences = r.seenAt.silences()
 	res.Component = "querier"
 	distinct := map[string]*ExecutedQuery{} // by canonical form
 	merge := func(x executions) {

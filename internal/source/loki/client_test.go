@@ -230,6 +230,40 @@ func TestQueryLogSkipsVolumeRequests(t *testing.T) {
 	}
 }
 
+// A stretch without any query-log line is reported exactly, also at the end of the window; the
+// stretch before the oldest line is the window check's, and short ones are not reported.
+func TestQueryLogFindsSilentStretches(t *testing.T) {
+	start := time.Now().Add(-10 * time.Hour).Truncate(time.Second)
+	line := `level=info caller=metrics.go:285 component=frontend org_id=fake query_type=filter query="{a=\"b\"} |= \"x\""`
+	at := func(d time.Duration) int64 { return start.Add(d).UnixNano() }
+	lines := []fakeLine{
+		{"loki", at(30 * time.Minute), line}, {"loki", at(50 * time.Minute), line}, // 20 minutes: not reported
+		{"loki", at(3 * time.Hour), line}, {"loki", at(3*time.Hour + time.Minute), line},
+		{"loki", at(7 * time.Hour), line},
+	}
+	calls := 0
+	srv := fakeLoki(t, lines, &calls)
+	defer srv.Close()
+	end := start.Add(10 * time.Hour)
+	res, err := (&QueryLog{Logs: &Client{Base: srv.URL}, Selector: `{s="loki"}`}).Read(context.Background(), start, end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Silence{
+		{start.Add(50 * time.Minute).UTC(), start.Add(3 * time.Hour).UTC()},
+		{start.Add(3*time.Hour + time.Minute).UTC(), start.Add(7 * time.Hour).UTC()},
+		{start.Add(7 * time.Hour).UTC(), end.UTC()},
+	}
+	if len(res.Silences) != len(want) {
+		t.Fatalf("silences %v, want %v", res.Silences, want)
+	}
+	for i, w := range want {
+		if !res.Silences[i].Start.Equal(w.Start) || !res.Silences[i].End.Equal(w.End) {
+			t.Fatalf("silence %d: %v, want %v", i, res.Silences[i], w)
+		}
+	}
+}
+
 func TestQueryLogWithoutFrontend(t *testing.T) {
 	base := time.Now().Add(-time.Minute).UnixNano()
 	lines := []fakeLine{
