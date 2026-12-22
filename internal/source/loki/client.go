@@ -353,7 +353,7 @@ func (c *Client) page(ctx context.Context, query string, start, end time.Time, l
 	return c.pageFrom(ctx, query, start, end, limit, "forward")
 }
 
-// pageFrom reads one page from the start of the range (forward) or from its end (backward).
+// pageFrom reads one page forward from the start of the range, or backward from its end.
 func (c *Client) pageFrom(ctx context.Context, query string, start, end time.Time, limit int, direction string) ([]Entry, int, error) {
 	q := url.Values{}
 	q.Set("query", query)
@@ -467,8 +467,8 @@ func maxTime(a, b time.Time) time.Time {
 }
 
 // Steps cuts time into steps of a fixed length since the Unix epoch, as Loki aligns metric queries
-// when asked to: step k is (Start+k*Step, Start+(k+1)*Step], the range count_over_time counts at
-// the step's end.
+// when asked to. Step k holds the times after Start+k*Step up to and including Start+(k+1)*Step:
+// what count_over_time counts at the step's end.
 type Steps struct {
 	Start time.Time
 	Step  time.Duration

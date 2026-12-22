@@ -245,8 +245,8 @@ func SinkKind(exporterID string) string {
 // attributes that are missing or empty, and drain only adds log attributes.
 var collectorPassThrough = map[string]bool{"batch": true, "memory_limiter": true, "k8sattributes": true, "drain": true}
 
-// Rewrites returns the processors that can change a record after processor index after of pipeline
-// (-1: straight after the receivers), there and in every pipeline of the same signal the records
+// Rewrites returns the processors that can change a record after processor index after of pipeline,
+// -1 meaning straight after the receivers, there and in every pipeline of the same signal the records
 // reach through connectors: what they pass on is not the record the rules matched, so the evidence,
 // which describes what is stored, may not describe it. scope is the resource attribute rules are
 // scoped by. resource and resourcedetection change only resource attributes, so they pass when they

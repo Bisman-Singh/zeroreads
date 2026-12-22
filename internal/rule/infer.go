@@ -269,8 +269,8 @@ func classFor(values []string) string {
 
 // maxSpan is the widest count range one repetition is written with. Loki rewrites x{m,n} into n-m
 // nested optional copies of x before compiling a line filter, and Go's regexp parser refuses nesting
-// deeper than 1000, so one [^ ]{7,573} made Loki refuse every query over the rule ("expression nests
-// too deeply"). A wider range is written as consecutive repetitions of the same one-character class,
+// deeper than 1000, so one [^ ]{7,573} made Loki refuse every query over the rule: expression nests
+// too deeply. A wider range is written as consecutive repetitions of the same one-character class,
 // which match exactly the same text.
 const maxSpan = 200
 
