@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Bisman-Singh/zeroreads/internal/fetch"
+	"github.com/Bisman-Singh/zeroreads/internal/logql"
 )
 
 // Client reads one Grafana.
@@ -229,6 +230,9 @@ type orgReader struct {
 	// dsVars are the datasource variables of the dashboard being read: name -> the plugin type whose
 	// datasources it lists. Such a variable only ever holds a datasource of that type.
 	dsVars map[string]string
+	// unknownSeen are the dashboard queries on a datasource these credentials cannot see that already
+	// have a gap.
+	unknownSeen map[string]bool
 
 	requests int // made so far for this org
 	budget   int // the most requests for this org; 0 means maxRequests
@@ -264,15 +268,55 @@ func (r *orgReader) note(origin, format string, a ...any) {
 	r.res.Notes = append(r.res.Notes, Gap{Org: r.org, Origin: origin, Reason: fmt.Sprintf(format, a...)})
 }
 
-// addOrGap adds a query that names its datasource by UID alone. When the UID is not one the
-// credentials can list, its type is unknown and it may be a Loki datasource they cannot see: that is
-// a gap, never a query that reads nothing.
-func (r *orgReader) addOrGap(origin, uid string, ds []string, expr string) {
-	if len(ds) == 0 && strings.TrimSpace(expr) != "" && uid != "" && !r.listed[uid] && !isVariable(uid) {
-		r.gap(origin, "runs on datasource %q, which these credentials cannot see, so whether it reads Loki is unknown", uid)
-		return
+// addQuery adds a query that runs on the datasource ref names, resolved to the Loki UIDs ds. A ref by a
+// UID or name these credentials cannot list has an unknown type, so the query decides, the same way
+// wherever it is stored: LogQL that selects streams may read any Loki, LogQL without a selector reads
+// no line on any datasource, and a query that is not LogQL may still be a Loki query zeroreads cannot
+// read, which is a gap. It is never a query that reads nothing.
+func (r *orgReader) addQuery(origin string, ref any, ds []string, expr string, hidden bool) {
+	if name, unknown := r.unknownDatasource(ref); unknown && len(ds) == 0 && strings.TrimSpace(expr) != "" {
+		q, err := logql.Parse(expr)
+		switch {
+		case err != nil:
+			r.unknownGap(origin, name, expr)
+			return
+		case len(q.Selections) > 0:
+			ds = []string{AnyLoki}
+		}
 	}
-	r.add(origin, ds, expr, false)
+	r.add(origin, ds, expr, hidden)
+}
+
+// unknownGap is the gap for a query on a datasource these credentials cannot see. Grafana serves a
+// dashboard in both schema versions, so the same query on the same datasource is one gap per dashboard.
+func (r *orgReader) unknownGap(origin, name, expr string) {
+	if dash, ok := strings.CutPrefix(origin, "dashboard:"); ok {
+		dash, _, _ = strings.Cut(dash, "/")
+		k := dash + "\x00" + name + "\x00" + expr
+		if r.unknownSeen[k] {
+			return
+		}
+		if r.unknownSeen == nil {
+			r.unknownSeen = map[string]bool{}
+		}
+		r.unknownSeen[k] = true
+	}
+	r.gap(origin, "runs on datasource %q, which these credentials cannot see, and its query is not LogQL, so whether it reads Loki is unknown", name)
+}
+
+// unknownDatasource is the name ref gives a datasource when that is only a UID or name the credentials
+// cannot list, so its type is unknown. Grafana's built-in datasources, named "-- Grafana --" and the
+// like, are never listed and never Loki.
+func (r *orgReader) unknownDatasource(ref any) (string, bool) {
+	var name, typ string
+	switch v := ref.(type) {
+	case string:
+		name = v
+	case map[string]any:
+		name, _ = v["uid"].(string)
+		typ, _ = v["type"].(string)
+	}
+	return name, name != "" && typ == "" && !isVariable(name) && !r.listed[name] && !strings.HasPrefix(name, "-- ")
 }
 
 func (r *orgReader) add(origin string, ds []string, expr string, hidden bool) {

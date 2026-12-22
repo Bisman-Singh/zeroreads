@@ -90,7 +90,7 @@ func (r *orgReader) alertRules(ctx context.Context) {
 			}
 			uids, _ := r.resolve(ref)
 			expr, _ := d.Model["expr"].(string)
-			r.addOrGap(fmt.Sprintf("%s:%s/%d", kind, rule.UID, i), d.DatasourceUID, uids, expr)
+			r.addQuery(fmt.Sprintf("%s:%s/%d", kind, rule.UID, i), ref, uids, expr, false)
 		}
 	}
 }
@@ -198,20 +198,22 @@ type explorePane struct {
 
 // explorePane adds a pane's queries and reports whether it had any.
 func (r *orgReader) explorePane(origin string, pane explorePane) bool {
-	paneDS, _ := r.resolve(pane.Datasource)
 	for i, q := range pane.Queries {
-		r.exploreQuery(fmt.Sprintf("%s/%d", origin, i), paneDS, q)
+		r.exploreQuery(fmt.Sprintf("%s/%d", origin, i), pane.Datasource, q)
 	}
 	return len(pane.Queries) > 0
 }
 
-func (r *orgReader) exploreQuery(origin string, paneDS []string, q map[string]any) {
-	ds, inherit := r.resolve(q["datasource"])
+// exploreQuery adds one query of an Explore pane or history entry whose own datasource is paneRef.
+func (r *orgReader) exploreQuery(origin string, paneRef any, q map[string]any) {
+	ref := q["datasource"]
+	ds, inherit := r.resolve(ref)
 	if inherit {
-		ds = paneDS
+		ref = paneRef
+		ds, _ = r.resolve(ref)
 	}
 	expr, _ := q["expr"].(string)
-	r.add(origin, ds, expr, false)
+	r.addQuery(origin, ref, ds, expr, false)
 }
 
 // queryHistory reads the Explore history visible to the credentials' user. Other users' history is
@@ -233,9 +235,8 @@ func (r *orgReader) queryHistory(ctx context.Context) {
 			return
 		}
 		for _, h := range resp.Result.QueryHistory {
-			paneDS, _ := r.resolve(h.DatasourceUID)
 			for i, q := range h.Queries {
-				r.exploreQuery(fmt.Sprintf("queryhistory:%s/%d", h.UID, i), paneDS, q)
+				r.exploreQuery(fmt.Sprintf("queryhistory:%s/%d", h.UID, i), h.DatasourceUID, q)
 			}
 		}
 		if len(resp.Result.QueryHistory) == 0 || page*100 >= resp.Result.TotalCount {
@@ -269,7 +270,7 @@ func (r *orgReader) correlations(ctx context.Context) {
 			}
 			ds, _ := r.resolve(c.TargetUID)
 			expr, _ := c.Config.Target["expr"].(string)
-			r.addOrGap("correlation:"+c.UID, c.TargetUID, ds, expr)
+			r.addQuery("correlation:"+c.UID, c.TargetUID, ds, expr, false)
 		}
 		if len(resp.Correlations) == 0 || page*100 >= resp.TotalCount {
 			return

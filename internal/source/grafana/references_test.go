@@ -60,8 +60,9 @@ var (
 )
 
 // An alert or a correlation on a datasource these credentials cannot list may read Loki: a typed Loki
-// reference may run against any Loki, and an untyped one is a gap, as for a panel in the same spot.
-// Neither is dropped without a gap or a note.
+// reference may run against any Loki. An untyped one is resolved as a panel's is: LogQL that selects
+// streams may read any Loki, and a query that is not LogQL is a gap. None is
+// dropped without a reader, a gap or a note.
 func TestReferencesToUnseenDatasources(t *testing.T) {
 	expr := `sum(count_over_time({service_name="auth"} |= "login" [5m]))`
 	res := readDocs(t, map[string]any{
@@ -70,20 +71,24 @@ func TestReferencesToUnseenDatasources(t *testing.T) {
 			map[string]any{"uid": "typed", "data": []any{map[string]any{"datasourceUid": "restricted-loki",
 				"model": map[string]any{"datasource": map[string]any{"type": "loki", "uid": "restricted-loki"}, "expr": expr}}}},
 			map[string]any{"uid": "untyped", "data": []any{map[string]any{"datasourceUid": "restricted", "model": map[string]any{"expr": expr}}}},
+			map[string]any{"uid": "untyped-promql", "data": []any{map[string]any{"datasourceUid": "restricted", "model": map[string]any{"expr": "rate(http_requests_total[5m])"}}}},
 			map[string]any{"uid": "prometheus", "data": []any{map[string]any{"datasourceUid": "prom", "model": map[string]any{"expr": "up"}}}},
 			map[string]any{"uid": "sql", "data": []any{map[string]any{"datasourceUid": "restricted", "model": map[string]any{"rawSql": "select 1"}}}},
 		},
-		"/api/datasources/correlations": map[string]any{"totalCount": 2, "correlations": []any{
+		"/api/datasources/correlations": map[string]any{"totalCount": 3, "correlations": []any{
 			map[string]any{"uid": "c1", "targetUID": "restricted-loki", "type": "query", "config": map[string]any{"target": map[string]any{"expr": `{service_name="checkout"}`}}},
+			map[string]any{"uid": "c3", "targetUID": "restricted", "type": "query", "config": map[string]any{"target": map[string]any{"expr": "up"}}},
 			map[string]any{"uid": "c2", "targetUID": "prom", "type": "query", "config": map[string]any{"target": map[string]any{"expr": "up"}}},
 		}},
 	})
 	qs, gaps := queriesAndGaps(res)
-	if qs["alertrule:typed/0"] != AnyLoki+" "+expr {
-		t.Errorf("typed Loki alert: %q", qs["alertrule:typed/0"])
+	for origin, want := range map[string]string{"alertrule:typed/0": expr, "alertrule:untyped/0": expr, "correlation:c1": `{service_name="checkout"}`} {
+		if qs[origin] != AnyLoki+" "+want {
+			t.Errorf("%s: %q, want a reader of any Loki", origin, qs[origin])
+		}
 	}
-	for _, origin := range []string{"alertrule:untyped/0", "correlation:c1"} {
-		if !strings.Contains(gaps[origin], "cannot see") {
+	for _, origin := range []string{"alertrule:untyped-promql/0", "correlation:c3"} {
+		if !strings.Contains(gaps[origin], "cannot see") || qs[origin] != "" {
 			t.Errorf("%s: gap %q", origin, gaps[origin])
 		}
 	}
@@ -173,7 +178,8 @@ func TestDashboardVariablesStayInTheirDashboard(t *testing.T) {
 }
 
 // A classic panel on a datasource named only by a UID or name these credentials cannot list has an
-// unknown type. It reads Loki when its query is LogQL that selects streams, and is not Loki otherwise.
+// unknown type. It reads Loki when its query is LogQL that selects streams; a query that is not LogQL is
+// a gap, since it may be a Loki query zeroreads cannot read.
 func TestUntypedUnknownDatasourceRunningLogQL(t *testing.T) {
 	panel := func(id int, ds any, expr string) map[string]any {
 		return map[string]any{"id": id, "datasource": ds, "targets": []any{map[string]any{"refId": "A", "expr": expr}}}
@@ -190,12 +196,110 @@ func TestUntypedUnknownDatasourceRunningLogQL(t *testing.T) {
 				panel(6, map[string]any{"uid": "-- Grafana --"}, `{app="pay"}`),
 			}}}}},
 	})
-	qs, _ := queriesAndGaps(res)
+	qs, gaps := queriesAndGaps(res)
 	for id, want := range map[string]string{
 		"1": `* {app="pay"} |= "declined"`, "2": `* sum(count_over_time({app="pay"}[5m]))`, "3": "", "4": "", "5": "", "6": "",
 	} {
 		if got := qs["dashboard:d/panel:"+id+"/A"]; got != want {
 			t.Errorf("panel %s: %q, want %q", id, got, want)
 		}
+		if gap := gaps["dashboard:d/panel:"+id+"/A"]; (id == "3") != (gap != "") {
+			t.Errorf("panel %s: gap %q", id, gap)
+		}
+	}
+}
+
+// A query on a datasource these credentials cannot list, named only by its UID, is resolved the same
+// way wherever Grafana stores it: LogQL that selects streams reads any Loki, a query that is not LogQL
+// is a gap, and LogQL without a selector reads nothing. None is dropped without a reader or a gap.
+func TestUnseenDatasourceIsResolvedOneWayEverywhere(t *testing.T) {
+	logs := func(site string) string { return `{app="pay"} |= "` + site + `"` }
+	notLogQL := func(site string) string { return "rate(" + strings.ReplaceAll(site, " ", "_") + "_total[5m])" }
+	const noSelector = "vector(1)"
+	hidden := map[string]any{"uid": "hidden"}
+	target := func(ref, expr string) map[string]any { return map[string]any{"refId": ref, "expr": expr} }
+	classic := func(id int, expr string) map[string]any {
+		return map[string]any{"id": id, "datasource": hidden, "targets": []any{target("A", expr)}}
+	}
+	annotation := func(expr string) map[string]any {
+		return map[string]any{"datasource": "hidden", "expr": expr, "enable": true}
+	}
+	v2 := func(expr string) map[string]any {
+		return map[string]any{"spec": map[string]any{"query": map[string]any{"datasource": map[string]any{"name": "hidden"}, "spec": map[string]any{"expr": expr}}}}
+	}
+	panes, _ := json.Marshal(map[string]any{"a": map[string]any{"datasource": "hidden",
+		"queries": []any{target("A", logs("short link")), target("B", notLogQL("short link")), target("C", noSelector)}}})
+	left, _ := json.Marshal(map[string]any{"datasource": "hidden", "queries": []any{target("A", notLogQL("legacy link"))}})
+	alert := func(uid, expr string) map[string]any {
+		return map[string]any{"uid": uid, "data": []any{map[string]any{"datasourceUid": "hidden", "model": map[string]any{"expr": expr}}}}
+	}
+	correlation := func(uid, expr string) map[string]any {
+		return map[string]any{"uid": uid, "targetUID": "hidden", "type": "query", "config": map[string]any{"target": map[string]any{"expr": expr}}}
+	}
+	res := readDocs(t, map[string]any{
+		"/api/datasources": []any{promDS},
+		"/apis/dashboard.grafana.app/v1/namespaces/default/dashboards": map[string]any{"items": []any{map[string]any{
+			"metadata": map[string]any{"name": "d"}, "spec": map[string]any{
+				"panels":      []any{classic(1, logs("panel")), classic(2, notLogQL("panel")), classic(3, noSelector)},
+				"annotations": map[string]any{"list": []any{annotation(logs("annotation")), annotation(notLogQL("annotation")), annotation(noSelector)}},
+			}}}},
+		"/apis/dashboard.grafana.app/v2/namespaces/default/dashboards": map[string]any{"items": []any{map[string]any{
+			"metadata": map[string]any{"name": "v"}, "spec": map[string]any{
+				"elements": map[string]any{"p": map[string]any{"kind": "Panel", "spec": map[string]any{"data": map[string]any{"spec": map[string]any{
+					"queries": []any{v2(logs("v2 panel")), v2(notLogQL("v2 panel")), v2(noSelector)}}}}}},
+				"annotations": []any{v2(notLogQL("v2 annotation"))},
+			}}}},
+		"/api/library-elements": map[string]any{"result": map[string]any{"totalCount": 1, "elements": []any{
+			map[string]any{"uid": "lib", "model": map[string]any{"id": 9, "datasource": "hidden", "targets": []any{target("A", notLogQL("library panel"))}}}}}},
+		"/apis/shorturl.grafana.app/v1beta1/namespaces/default/shorturls": map[string]any{"items": []any{
+			map[string]any{"metadata": map[string]any{"name": "s1"}, "spec": map[string]any{"path": "explore?panes=" + url.QueryEscape(string(panes))}},
+			map[string]any{"metadata": map[string]any{"name": "s2"}, "spec": map[string]any{"path": "explore?left=" + url.QueryEscape(string(left))}},
+		}},
+		"/api/query-history": map[string]any{"result": map[string]any{"totalCount": 1, "queryHistory": []any{map[string]any{"uid": "h1", "datasourceUid": "hidden",
+			"queries": []any{target("A", logs("history")), target("B", notLogQL("history")), target("C", noSelector)}}}}},
+		"/api/v1/provisioning/alert-rules": []any{alert("a1", logs("alert")), alert("a2", notLogQL("alert")), alert("a3", noSelector)},
+		"/api/datasources/correlations": map[string]any{"totalCount": 3, "correlations": []any{
+			correlation("c1", logs("correlation")), correlation("c2", notLogQL("correlation")), correlation("c3", noSelector)}},
+	})
+	qs, gaps := queriesAndGaps(res)
+	reads := map[string]string{"dashboard:d/panel:1/A": "panel", "dashboard:d/annotation:0": "annotation", "dashboard:v/p/0": "v2 panel",
+		"shorturl:s1/a/0": "short link", "queryhistory:h1/0": "history", "alertrule:a1/0": "alert", "correlation:c1": "correlation"}
+	gapped := []string{"dashboard:d/panel:2/A", "dashboard:d/annotation:1", "dashboard:v/p/1", "dashboard:v/annotation:0", "librarypanel:lib/panel:9/A",
+		"shorturl:s1/a/1", "shorturl:s2/left/0", "queryhistory:h1/1", "alertrule:a2/0", "correlation:c2"}
+	nothing := []string{"dashboard:d/panel:3/A", "dashboard:d/annotation:2", "dashboard:v/p/2", "shorturl:s1/a/2", "queryhistory:h1/2", "alertrule:a3/0", "correlation:c3"}
+	for origin, site := range reads {
+		if qs[origin] != AnyLoki+" "+logs(site) || gaps[origin] != "" {
+			t.Errorf("%s: query %q gap %q, want a reader of any Loki", origin, qs[origin], gaps[origin])
+		}
+	}
+	for _, origin := range gapped {
+		if !strings.Contains(gaps[origin], `"hidden", which these credentials cannot see`) || qs[origin] != "" || strings.Contains(gaps[origin], "_total") {
+			t.Errorf("%s: query %q gap %q, want a gap that does not quote the query", origin, qs[origin], gaps[origin])
+		}
+	}
+	for _, origin := range nothing {
+		if qs[origin] != "" || gaps[origin] != "" {
+			t.Errorf("%s: query %q gap %q, want nothing: it selects no line", origin, qs[origin], gaps[origin])
+		}
+	}
+}
+
+// Grafana serves every dashboard in both schema versions, so one query on a datasource these
+// credentials cannot see is one gap for the dashboard, not one per version.
+func TestUnseenDatasourceGapOncePerDashboard(t *testing.T) {
+	expr := "rate(http_requests_total[5m])"
+	res := readDocs(t, map[string]any{
+		"/api/datasources": []any{promDS},
+		"/apis/dashboard.grafana.app/v1/namespaces/default/dashboards": map[string]any{"items": []any{map[string]any{
+			"metadata": map[string]any{"name": "d"}, "spec": map[string]any{"panels": []any{
+				map[string]any{"id": 1, "datasource": "hidden", "targets": []any{map[string]any{"refId": "A", "expr": expr}}}}}}}},
+		"/apis/dashboard.grafana.app/v2/namespaces/default/dashboards": map[string]any{"items": []any{map[string]any{
+			"metadata": map[string]any{"name": "d"}, "spec": map[string]any{"elements": map[string]any{"panel-1": map[string]any{"kind": "Panel",
+				"spec": map[string]any{"data": map[string]any{"spec": map[string]any{"queries": []any{map[string]any{"spec": map[string]any{
+					"query": map[string]any{"datasource": map[string]any{"name": "hidden"}, "spec": map[string]any{"expr": expr}}}}}}}}}}}}}},
+	})
+	_, gaps := queriesAndGaps(res)
+	if len(gaps) != 2 || gaps["dashboard:d/panel:1/A"] == "" || gaps["queryhistory"] == "" {
+		t.Errorf("gaps %v, want the panel's once and the query history's", gaps)
 	}
 }

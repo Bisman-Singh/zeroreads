@@ -7,11 +7,9 @@ import (
 	"net/url"
 	"slices"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/Bisman-Singh/zeroreads/internal/fetch"
-	"github.com/Bisman-Singh/zeroreads/internal/logql"
 )
 
 type k8sDashboard struct {
@@ -195,7 +193,7 @@ func (r *orgReader) classicDashboard(uid string, spec map[string]any) {
 				}
 			}
 			enabled, hasEnable := am["enable"].(bool)
-			r.add(fmt.Sprintf("%s/annotation:%d", origin, i), ds, expr, hasEnable && !enabled)
+			r.addQuery(fmt.Sprintf("%s/annotation:%d", origin, i), am["datasource"], ds, expr, hasEnable && !enabled)
 		}
 	}
 	panels, _ := spec["panels"].([]any)
@@ -235,35 +233,10 @@ func (r *orgReader) classicPanels(origin string, panels []any) {
 			if inherit {
 				ds, ref = panelDS, pm["datasource"]
 			}
-			if len(ds) == 0 && r.untypedUnknown(ref) && readsStreams(expr) {
-				ds = []string{AnyLoki} // a datasource of unknown type running LogQL may be a Loki these credentials cannot see
-			}
 			hidden, _ := tm["hide"].(bool)
-			r.add(fmt.Sprintf("%s/panel:%s/%v", origin, id, tm["refId"]), ds, expr, hidden)
+			r.addQuery(fmt.Sprintf("%s/panel:%s/%v", origin, id, tm["refId"]), ref, ds, expr, hidden)
 		}
 	}
-}
-
-// untypedUnknown reports whether ref names a datasource only by a UID or name the credentials cannot
-// list, so its type is unknown. Grafana's built-in datasources, named "-- Grafana --" and the like,
-// are never listed and never Loki.
-func (r *orgReader) untypedUnknown(ref any) bool {
-	var name, typ string
-	switch v := ref.(type) {
-	case string:
-		name = v
-	case map[string]any:
-		name, _ = v["uid"].(string)
-		typ, _ = v["type"].(string)
-	}
-	return name != "" && typ == "" && !isVariable(name) && !r.listed[name] && !strings.HasPrefix(name, "-- ")
-}
-
-// readsStreams reports whether expr is a LogQL query that selects streams. PromQL and the other query
-// languages either do not parse as LogQL or select no stream.
-func readsStreams(expr string) bool {
-	q, err := logql.Parse(expr)
-	return err == nil && len(q.Selections) > 0
 }
 
 // v2Dashboard walks the v2 schema: elements, and annotations.
@@ -287,9 +260,9 @@ func (r *orgReader) v2Dashboard(uid string, spec map[string]any) {
 				continue
 			}
 			q, _ := s["query"].(map[string]any)
-			ds, expr := r.v2Query(q)
+			ref, ds, expr := r.v2Query(q)
 			enabled, hasEnable := s["enable"].(bool)
-			r.add(fmt.Sprintf("%s/annotation:%d", origin, i), ds, expr, hasEnable && !enabled)
+			r.addQuery(fmt.Sprintf("%s/annotation:%d", origin, i), ref, ds, expr, hasEnable && !enabled)
 		}
 	}
 	elements, _ := spec["elements"].(map[string]any)
@@ -312,9 +285,9 @@ func (r *orgReader) v2Dashboard(uid string, spec map[string]any) {
 				qm, _ := q.(map[string]any)
 				qs, _ := qm["spec"].(map[string]any)
 				inner, _ := qs["query"].(map[string]any)
-				uids, expr := r.v2Query(inner)
+				ref, uids, expr := r.v2Query(inner)
 				hidden, _ := qs["hidden"].(bool)
-				r.add(fmt.Sprintf("%s/%s/%d", origin, key, i), uids, expr, hidden)
+				r.addQuery(fmt.Sprintf("%s/%s/%d", origin, key, i), ref, uids, expr, hidden)
 			}
 		default:
 			r.gap(origin+"/"+key, "unknown element kind %q", kind)
@@ -322,10 +295,11 @@ func (r *orgReader) v2Dashboard(uid string, spec map[string]any) {
 	}
 }
 
-// v2Query resolves a v2 DataQuery: group is the datasource type, datasource.name the UID.
-func (r *orgReader) v2Query(q map[string]any) ([]string, string) {
+// v2Query resolves a v2 DataQuery: group is the datasource type, datasource.name the UID. ref is the
+// datasource reference when the group leaves its type unknown.
+func (r *orgReader) v2Query(q map[string]any) (ref any, uids []string, expr string) {
 	if q == nil {
-		return nil, ""
+		return nil, nil, ""
 	}
 	group, _ := q["group"].(string)
 	var uid string
@@ -333,19 +307,19 @@ func (r *orgReader) v2Query(q map[string]any) ([]string, string) {
 		uid, _ = ds["name"].(string)
 	}
 	spec, _ := q["spec"].(map[string]any)
-	expr, _ := spec["expr"].(string)
+	expr, _ = spec["expr"].(string)
 	switch {
 	case group == "loki" || isVariable(group):
-		uids, _ := r.resolve(map[string]any{"uid": uid, "type": "loki"})
-		return uids, expr
+		uids, _ = r.resolve(map[string]any{"uid": uid, "type": "loki"})
+		return nil, uids, expr
 	case group == "":
 		// Grafana leaves the group empty when converting a panel that names its datasource by a
 		// variable or a name. It is resolved as a classic panel's datasource is: a declared variable
 		// by its plugin type, a name by the org's datasources, nothing by the default datasource.
 		if uids, inherit := r.resolve(uid); !inherit {
-			return uids, expr
+			return uid, uids, expr
 		}
-		return r.defaultLoki(), expr
+		return nil, r.defaultLoki(), expr
 	}
-	return nil, ""
+	return nil, nil, ""
 }
