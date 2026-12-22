@@ -176,6 +176,11 @@ func runFluentBitEnv(t *testing.T, cfg []byte, recs []record, env []string) ([]f
 					if _, leaked := fields["zeroreads_rule"]; leaked {
 						t.Fatalf("zeroreads_rule leaked downstream: %v", fields)
 					}
+					for k := range fields {
+						if strings.HasPrefix(k, levelText) {
+							t.Fatalf("%s leaked downstream: %v", k, fields)
+						}
+					}
 					res = append(res, r)
 				}
 			}
@@ -341,6 +346,12 @@ func TestFluentBitSeverityGuard(t *testing.T) {
 		{map[string]any{"level": "info"}, false, true},
 		{map[string]any{"lvl": "Fatal"}, false, false},
 		{map[string]any{"body.level": "crit"}, true, false},
+		{map[string]any{"level": 50}, false, false},
+		{map[string]any{"severity": 3}, false, false},
+		{map[string]any{"level": 40.5}, false, false},
+		{map[string]any{"level": 30}, false, true},
+		{map[string]any{"body.level": 60}, true, false},
+		{map[string]any{"body.level": 20}, true, true},
 		{nil, true, true},
 	}
 	var recs []record

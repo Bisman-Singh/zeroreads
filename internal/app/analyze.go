@@ -367,7 +367,8 @@ func (c *Config) templatedTexts(entries []loki.Entry, field string) templatedLin
 }
 
 // levelOf reads a line's level from Loki's labels and structured metadata (dots become underscores
-// there) and, for structured records, from the record's own fields.
+// there) and, for structured records, from the record's own fields, where a number such as pino's 50
+// is read as its decimal text.
 func (c *Config) levelOf(e loki.Entry, record map[string]any) string {
 	for _, k := range c.Scope.SeverityKeys {
 		if v := e.Labels[k]; v != "" {
@@ -376,8 +377,13 @@ func (c *Config) levelOf(e loki.Entry, record map[string]any) string {
 		if v := e.Labels[strings.ReplaceAll(k, ".", "_")]; v != "" {
 			return v
 		}
-		if v, ok := record[k].(string); ok && v != "" {
-			return v
+		switch v := record[k].(type) {
+		case string:
+			if v != "" {
+				return v
+			}
+		case float64:
+			return strconv.FormatFloat(v, 'f', -1, 64)
 		}
 	}
 	return ""

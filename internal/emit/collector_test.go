@@ -648,9 +648,12 @@ func TestSeverityGuard(t *testing.T) {
 		{"level attribute", "checkout", plain(func(lr plog.LogRecord) { lr.Attributes().PutStr("level", "WARNING") }), false},
 		{"severity attribute", "checkout", plain(func(lr plog.LogRecord) { lr.Attributes().PutStr("severity", " critical") }), false},
 		{"debug attribute", "checkout", plain(func(lr plog.LogRecord) { lr.Attributes().PutStr("level", "debug") }), true},
-		{"numeric attribute", "checkout", plain(func(lr plog.LogRecord) { lr.Attributes().PutInt("level", 50) }), true},
+		{"numeric attribute", "checkout", plain(func(lr plog.LogRecord) { lr.Attributes().PutInt("level", 50) }), false},
+		{"numeric info attribute", "checkout", plain(func(lr plog.LogRecord) { lr.Attributes().PutInt("level", 30) }), true},
 		{"body level", "orders", field(func(bm pcommon.Map) { bm.PutStr("level", "error") }), false},
 		{"body info", "orders", field(func(bm pcommon.Map) { bm.PutStr("level", "info") }), true},
+		{"body number", "orders", field(func(bm pcommon.Map) { bm.PutInt("level", 60) }), false},
+		{"body info number", "orders", field(func(bm pcommon.Map) { bm.PutInt("level", 30) }), true},
 		{"body without level", "orders", field(func(pcommon.Map) {}), true},
 	}
 	ld := plog.NewLogs()

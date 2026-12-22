@@ -381,19 +381,25 @@ func TestSampledShortLevelsAreSevere(t *testing.T) {
 const lineLevels = `(?i)\A[^\n]{0,64}?(?:(?:\b|_)(?:warn|warning|wrn|err|error|eror|erro|fatal|fata|ftl|crit|critical|` +
 	`panic|pani|pnc|dpanic|severe|alert|emerg|emergency|fail)(?:\b|_)|\b[wef]\d{4} \d\d:\d\d:\d\d|\b[we]! )`
 
+// jsonLevels is a JSON level field holding a number of warning or above, anywhere in a line.
+const jsonLevels = `(?i)"(?:level|lvl|severity|loglevel|log\.level)"\s*:\s*"?(?:[0-4]|[4-9][0-9]|[1-9][0-9]{2,})\b`
+
 // The runtime guard's line check only adds to the default analysis: no rule the default policy lets
-// act carries a line the guard would keep, so enforcement removes what shadow mode measured. And the
-// line guard knows every level the default pattern does, within its window, so neither can lose one.
+// act carries a line the guard would keep, so enforcement removes what shadow mode measured. And both
+// know every level below, so neither can lose one.
 func TestDefaultPatternCoversTheLineGuard(t *testing.T) {
-	ok, w, err := automaton.Subset(automaton.MustCompile(emit.SevereLinePattern), automaton.MustCompile(DefaultErrorPattern), 0)
+	const limit = 5 * automaton.DefaultLimit // the whole-pattern proof needs more states than one rule's check gets
+	ok, w, err := automaton.Subset(automaton.MustCompile(emit.SevereLinePattern), automaton.MustCompile(DefaultErrorPattern), limit)
 	if err != nil || !ok {
 		t.Fatalf("subset %v, err %v: %q matches the line guard and not the default error pattern", ok, err, w)
 	}
-	levels := automaton.MustCompile(lineLevels)
-	if ok, w, err := automaton.Subset(levels, automaton.MustCompile(emit.SevereLinePattern), 0); err != nil || !ok {
-		t.Fatalf("subset %v, err %v: %q names a level in its first 64 characters and the line guard keeps it removable", ok, err, w)
-	}
-	if ok, w, err := automaton.Subset(levels, automaton.MustCompile(DefaultErrorPattern), 0); err != nil || !ok {
-		t.Fatalf("subset %v, err %v: %q names a level and the default error pattern misses it", ok, err, w)
+	for _, expr := range []string{lineLevels, jsonLevels} {
+		levels := automaton.MustCompile(expr)
+		if ok, w, err := automaton.Subset(levels, automaton.MustCompile(emit.SevereLinePattern), limit); err != nil || !ok {
+			t.Fatalf("subset %v, err %v: %q names a level and the line guard keeps it removable", ok, err, w)
+		}
+		if ok, w, err := automaton.Subset(levels, automaton.MustCompile(DefaultErrorPattern), limit); err != nil || !ok {
+			t.Fatalf("subset %v, err %v: %q names a level and the default error pattern misses it", ok, err, w)
+		}
 	}
 }
