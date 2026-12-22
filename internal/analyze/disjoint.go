@@ -14,7 +14,8 @@ import (
 // can match the same line, the one removing more stays and the other is blocked with the reason, so
 // their volumes add up and emit, which refuses such a pair, takes the rest. A pair not proven apart
 // before ctx ends counts as overlapping. A rule that holds a fixed date at now gives way to one that
-// does not, since its volume does not recur.
+// does not, since its volume does not recur, and one that removes at most its volume gives way to one
+// whose volume is certain.
 func KeepDisjoint(ctx context.Context, recs []Recommendation, now time.Time) error {
 	type scope struct{ service, field string }
 	acting := map[scope][]int{}
@@ -59,6 +60,9 @@ func keepDisjoint(ctx context.Context, recs []Recommendation, idx []int, now tim
 		x, y := idx[a], idx[b]
 		if dated[x] != dated[y] {
 			return dated[y]
+		}
+		if recs[x].UpperBound != recs[y].UpperBound {
+			return recs[y].UpperBound
 		}
 		if recs[x].RemovedBytesPerDay != recs[y].RemovedBytesPerDay {
 			return recs[x].RemovedBytesPerDay > recs[y].RemovedBytesPerDay

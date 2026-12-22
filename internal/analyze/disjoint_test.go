@@ -57,6 +57,38 @@ func TestKeepDisjointPrefersARecurringRule(t *testing.T) {
 	}
 }
 
+// Dedupe may remove next to nothing of its volume, so it must not push out a rule that is certain to
+// remove a little less. Recurring still comes first.
+func TestKeepDisjointPrefersACertainRule(t *testing.T) {
+	literal, wide := actingCand("s", `\Abf segment flushed\z`, 9500), actingCand("s", `\A[0-9a-f]{2} segment flushed\z`, 10000)
+	literal.Constant = true
+	pol := DefaultPolicy()
+	pol.Actions = []string{"dedupe", "sample"}
+	recs, err := Decide([]Candidate{literal, wide}, nil, nil, nil, pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := KeepDisjoint(context.Background(), recs, decidedAt); err != nil {
+		t.Fatal(err)
+	}
+	m := byTemplate(recs)
+	if m[wide.Template].Action != "sample" || m[literal.Template].Action != "none" || m[literal.Template].Overlaps != wide.ID() {
+		t.Fatalf("%+v", m)
+	}
+
+	dated, bounded := actingCand("s", `\Ajob 2026-12-22 (?:sync|copy) done\z`, 9000), actingCand("s", `\Ajob [0-9-]{10} sync done\z`, 3000)
+	recs = []Recommendation{
+		{ID: dated.ID(), Candidate: dated, Action: "drop", RemovedBytesPerDay: 9000},
+		{ID: bounded.ID(), Candidate: bounded, Action: "dedupe", RemovedBytesPerDay: 3000, UpperBound: true},
+	}
+	if err := KeepDisjoint(context.Background(), recs, decidedAt); err != nil {
+		t.Fatal(err)
+	}
+	if m := byTemplate(recs); m[bounded.Template].Action != "dedupe" || m[dated.Template].Action != "none" {
+		t.Fatalf("%+v", m)
+	}
+}
+
 // Rules of two services never share a line, and a pair that cannot be proven apart counts as shared.
 func TestKeepDisjointScopeAndDeadline(t *testing.T) {
 	x, y := actingCand("a", `\Aidle\z`, 2), actingCand("b", `\Aidle\z`, 1)
