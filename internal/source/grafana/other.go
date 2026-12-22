@@ -114,7 +114,7 @@ func (r *orgReader) shortURLs(ctx context.Context) {
 			} `json:"spec"`
 		}
 		if err := fetch.Decode(raw, &s); err != nil {
-			r.gap("shorturls", "a listed short link: %v", err)
+			r.gap("shorturls-undecodable", "a listed short link: %v", err)
 			continue
 		}
 		origin := "shorturl:" + s.Metadata.Name
@@ -162,7 +162,8 @@ func (r *orgReader) queryHistory(ctx context.Context) {
 			} `json:"result"`
 		}
 		if err := r.do(ctx, fmt.Sprintf("/api/query-history?limit=100&page=%d", page), &resp); err != nil {
-			r.unread("queryhistory", err, "list: %v", err)
+			// A key of its own: the limit below is acknowledged for good, and must not cover an outage.
+			r.unread("queryhistory-unreadable", err, "list: %v", err)
 			return
 		}
 		for _, h := range resp.Result.QueryHistory {

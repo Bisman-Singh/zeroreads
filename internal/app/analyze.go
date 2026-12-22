@@ -946,7 +946,8 @@ func (c *Config) readGrafana(ctx context.Context, g GrafanaConfig, rep *Report) 
 // that object, with its Grafana and org. A gap about a whole kind in one org (every alert rule, the
 // dashboards) names the kind, the Grafana and the org. The two that are limits of the credentials or the
 // API for a whole Grafana, organisations that cannot be listed and other users' query history, name the
-// kind and the Grafana.
+// kind and the Grafana. A kind says one condition: what is acknowledged for good, such as other users'
+// query history or a listed object that does not decode, never covers a request that failed.
 func grafanaGapKey(grafanaURL string, g grafana.Gap) string {
 	kind, _, object := strings.Cut(g.Origin, ":")
 	kind, _, _ = strings.Cut(kind, "/")

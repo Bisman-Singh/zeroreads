@@ -275,7 +275,7 @@ func (r *Reader) checkSearchPipelines(ctx context.Context, res *Result) {
 	case notFound(err, ""):
 		return // none defined
 	case err != nil:
-		res.Gaps = append(res.Gaps, Gap{Key: "opensearch-search-pipelines", Origin: "search pipelines", Reason: "search pipelines could not be listed: " + err.Error(), Quiet: "search pipelines could not be listed: " + fetch.Quiet(err),
+		res.Gaps = append(res.Gaps, Gap{Key: "opensearch-search-pipelines-unreadable", Origin: "search pipelines", Reason: "search pipelines could not be listed: " + err.Error(), Quiet: "search pipelines could not be listed: " + fetch.Quiet(err),
 			Outage: fetch.Unanswered(err)})
 	case len(out) > 0:
 		var names []string

@@ -270,11 +270,15 @@ func TestAuditGaps(t *testing.T) {
 		{`{"config":{"enabled":true,"audit":{"enable_rest":true,"disabled_rest_categories":["AUTHENTICATED","GRANTED_PRIVILEGES"]}}}`, nil, []string{"opensearch-audit-disabled"}},
 		{`{"config":{"enabled":true,"audit":{"enable_rest":true,"ignore_users":["kibanaserver"],"ignore_requests":["SearchRequest"],"ignore_headers":["x-a"]}}}`, nil,
 			[]string{"opensearch-audit-ignored-users", "opensearch-audit-ignored-requests", "opensearch-audit-ignored-headers"}},
+		{fullAudit + "BROKENPIPELINES", nil, []string{"opensearch-search-pipelines-unreadable"}},
 		{fullAudit + "PIPELINES", nil, []string{"opensearch-search-pipelines"}},
 	} {
 		f := &fake{auditCfg: strings.TrimSuffix(c.cfg, "PIPELINES"), firstTS: c.ts}
 		if strings.HasSuffix(c.cfg, "PIPELINES") {
 			f.pipelines = `{"rewrite":{"request_processors":[]}}`
+		}
+		if strings.HasSuffix(c.cfg, "BROKENPIPELINES") {
+			f.auditCfg, f.pipelines = strings.TrimSuffix(c.cfg, "BROKENPIPELINES"), `[]`
 		}
 		srv := httptest.NewServer(f)
 		r := &Reader{Client: &Client{Base: srv.URL}, AuditIndex: "security-auditlog-*", DashboardsIndex: ".kibana*"}
