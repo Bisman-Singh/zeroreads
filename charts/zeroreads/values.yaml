@@ -4,8 +4,9 @@ image:
   digest: ""       # sha256:... runs exactly the image a release published and signed, whatever the tag
   pullPolicy: IfNotPresent
 
-# How often enforced rules are re-checked. A failed Job (exit code 3) means a rule is no longer safe;
-# its logs list the reason and the revert.
+# How often enforced rules are re-checked. Removal is experimental. A failed Job with exit code 3 means
+# a rule is no longer safe, and its logs list the reason and the revert. Exit code 1 means the check
+# could not run, for example a source was unreachable; nothing needs reverting.
 schedule: "*/15 * * * *"
 concurrencyPolicy: Forbid
 successfulJobsHistoryLimit: 3

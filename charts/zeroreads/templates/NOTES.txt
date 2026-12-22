@@ -1,7 +1,9 @@
-zeroreads re-checks the enforced rules on schedule {{ .Values.schedule | quote }}.
+zeroreads re-checks the enforced rules on schedule {{ .Values.schedule | quote }}. Removal is
+experimental.
 
-A failed Job means an enforced rule is no longer safe. Its logs list every reason and print the rules
-that remain safe as JSON: emit and deploy those to revert. Run it now with:
+A failed Job with exit code 3 means an enforced rule is no longer safe. Its logs list every reason and
+print the rules that remain safe as JSON: emit and deploy those to revert. Exit code 1 means the check
+could not run, for example a source was unreachable, and nothing needs reverting. Run it now with:
 
   kubectl create job --from=cronjob/{{ include "zeroreads.fullname" . }}-verify {{ include "zeroreads.fullname" . }}-verify-now -n {{ .Release.Namespace }}
 {{- if not .Values.image.digest }}

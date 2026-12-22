@@ -1,5 +1,5 @@
 name: zeroreads verify
-description: Fail the job when an enforced log reduction rule is no longer safe, and say why.
+description: Re-check experimental log reduction rules. Exit 3 when one is no longer safe, 1 when the check could not run.
 inputs:
   config:
     description: Path to zeroreads.yaml in the workspace
