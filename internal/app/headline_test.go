@@ -126,7 +126,7 @@ func TestHeadlineWithoutAFigure(t *testing.T) {
 // The report is passed on without the documentation, so a cost says what it rests on.
 func TestHeadlineSaysWhatACostRestsOn(t *testing.T) {
 	head := opening(t, usd, actingAs("aggregate", "a", 2e9))
-	contains(t, head, "The cost is 30 times the daily volume, worked out from the last 24h0m0s of logs. A GB is 10^9 bytes of log lines.",
+	contains(t, head, "The cost is 30 times the daily volume, worked out from the last 24h of logs. A GB is 10^9 bytes of log lines.",
 		"this is not your billed volume, and it is not a promised saving.", "The cost of the metrics that replace aggregated lines is not subtracted.")
 	lacks(t, head, "archive")
 
@@ -155,10 +155,10 @@ func TestHeadlineNamesServicesWithLittleOfTheWindow(t *testing.T) {
 	full := actingAs("aggregate", "steady", 1e9)
 	full.Candidate.Logged = 24 * time.Hour
 	head := opening(t, usd, full, short("newborn"), short("newborn"))
-	contains(t, head, "Some services logged in less than half of the last 24h0m0s: `newborn`. The figure is right for a job that runs every 24h0m0s, too low for a new service and too high for a one-off.")
+	contains(t, head, "Some services logged in less than half of the last 24h: `newborn`. The figure is right for a job that runs every 24h, too low for a new service and too high for a one-off.")
 	lacks(t, head, "steady")
 	lacks(t, opening(t, usd, full), "less than half")
-	contains(t, opening(t, pricing.Price{}, full, short("newborn")), "Some services logged in less than half of the last 24h0m0s: `newborn`.")
+	contains(t, opening(t, pricing.Price{}, full, short("newborn")), "Some services logged in less than half of the last 24h: `newborn`.")
 	lacks(t, opening(t, usd, blocked("a")), "less than half")
 
 	var many []analyze.Recommendation
@@ -177,5 +177,28 @@ func TestLoggedSpansTheSlicesWithLines(t *testing.T) {
 	counts[10], counts[14] = 1, 3
 	if got := logged(w, counts); got != 150*time.Minute {
 		t.Fatalf("slices 10 to 14 of 30 minutes: %s", got)
+	}
+}
+
+// Windows read as they are set, and report.json keeps its form.
+func TestReportShowsShortWindows(t *testing.T) {
+	r := actingAs("aggregate", "a", 1e9)
+	rep := &Report{GeneratedAt: madeAt, Window: "24h0m0s", EvidenceWindow: "720h0m0s", Pricing: usd, Recommendations: []analyze.Recommendation{r}}
+	rep.total(madeAt)
+	md := Markdown(rep)
+	contains(t, md, "Discovery window 24h, evidence window 30d,", "from the last 24h of logs", " over 24h\n")
+	lacks(t, md, "0m0s")
+	b, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, string(b), `"window":"24h0m0s"`, `"evidence_window":"720h0m0s"`)
+	for d, want := range map[time.Duration]string{
+		30 * time.Minute: "30m", time.Hour: "1h", 90 * time.Minute: "1h30m", 10 * time.Hour: "10h", 24 * time.Hour: "24h", 36 * time.Hour: "36h",
+		48 * time.Hour: "2d", 240 * time.Hour: "10d", 45 * time.Second: "45s", time.Hour + 10*time.Second: "1h0m10s", 50*time.Hour + 20*time.Minute: "50h20m",
+	} {
+		if got := shortDuration(d); got != want {
+			t.Errorf("%s prints as %s, want %s", d, got, want)
+		}
 	}
 }

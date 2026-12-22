@@ -80,7 +80,7 @@ func OldRules(c *Config, rf *RulesFile, now time.Time) string {
 	}
 	if age := now.Sub(rf.GeneratedAt); age > c.Evidence.Window.Duration {
 		return fmt.Sprintf("warning: these rules were decided on %s, longer ago than the evidence window of %s, so a reader added since is unknown to them%s",
-			rf.GeneratedAt.UTC().Format(time.DateOnly), c.Evidence.Window, check)
+			rf.GeneratedAt.UTC().Format(time.DateOnly), shortDuration(c.Evidence.Window.Duration), check)
 	}
 	return ""
 }

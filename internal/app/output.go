@@ -155,7 +155,7 @@ func humanBytes(b float64) string {
 func Markdown(rep *Report) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# zeroreads report\n\nGenerated %s. Discovery window %s, evidence window %s, drain %s.\n\n",
-		rep.GeneratedAt.Format(time.RFC3339), rep.Window, rep.EvidenceWindow, rep.DrainVersion)
+		rep.GeneratedAt.Format(time.RFC3339), windowText(rep.Window), windowText(rep.EvidenceWindow), rep.DrainVersion)
 	b.WriteString(headline(rep))
 	b.WriteString("## Evidence\n\n")
 	fmt.Fprintf(&b, "- Query log: %s; %d distinct queries from %d lines, oldest %s\n", Code(rep.Evidence.QueryLogLive), rep.Evidence.QueryLogQueries, rep.Evidence.QueryLogLines, rep.Evidence.QueryLogOldest.Format(time.RFC3339))
@@ -208,7 +208,7 @@ func markdownRule(b *strings.Builder, r analyze.Recommendation) {
 	if r.Action == "sample" {
 		fmt.Fprintf(b, " (keep %d%%)", r.Keep)
 	}
-	fmt.Fprintf(b, "\n- Language: %s\n- Volume: %.0f lines, %s over %s\n", Code(r.Candidate.Language), r.Candidate.Lines, humanBytes(r.Candidate.Bytes), r.Candidate.Window)
+	fmt.Fprintf(b, "\n- Language: %s\n- Volume: %.0f lines, %s over %s\n", Code(r.Candidate.Language), r.Candidate.Lines, humanBytes(r.Candidate.Bytes), shortDuration(r.Candidate.Window))
 	if r.RemovedBytesPerDay > 0 {
 		bound := ""
 		if r.UpperBound {

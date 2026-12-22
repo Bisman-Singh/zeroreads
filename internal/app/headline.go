@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Bisman-Singh/zeroreads/internal/analyze"
 )
@@ -111,7 +112,7 @@ func basis(rep *Report, a acts) string {
 		return ""
 	}
 	var s []string
-	s = append(s, fmt.Sprintf("The cost is 30 times the daily volume, worked out from the last %s of logs.", rep.Window))
+	s = append(s, fmt.Sprintf("The cost is 30 times the daily volume, worked out from the last %s of logs.", windowText(rep.Window)))
 	if p.PerGB > 0 {
 		s = append(s, "A GB is 10^9 bytes of log lines.")
 	}
@@ -146,7 +147,7 @@ func partial(rep *Report, a acts) string {
 		more = fmt.Sprintf(" and %d more", n-shownServices)
 	}
 	return fmt.Sprintf("Some services logged in less than half of the last %s: %s%s. The figure is right for a job that runs every %s, too low for a new service and too high for a one-off.\n\n",
-		rep.Window, strings.Join(names, ", "), more, rep.Window)
+		windowText(rep.Window), strings.Join(names, ", "), more, windowText(rep.Window))
 }
 
 // money is an amount with its currency. One that would round to nothing says so.
@@ -159,6 +160,31 @@ func money(about string, amount float64, currency string) string {
 
 // decimal is a price as its owner writes it, never with an exponent.
 func decimal(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+
+// windowText is a window as report.json holds it, for people: 24h for 24h0m0s and 30d for 720h0m0s.
+func windowText(s string) string {
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return s
+	}
+	return shortDuration(d)
+}
+
+// shortDuration is d without the units that are zero, in days from two days on.
+func shortDuration(d time.Duration) string {
+	const day = 24 * time.Hour
+	if d >= 2*day && d%day == 0 {
+		return fmt.Sprintf("%dd", d/day)
+	}
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
+}
 
 func count(n int, noun string) string { return fmt.Sprintf("%d %s", n, plural(n, noun)) }
 
