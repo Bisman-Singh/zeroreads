@@ -894,32 +894,57 @@ func (a analysedLoki) reads(org int64, uid string) bool { return a.listed[uid] |
 // exactly loki.url, or listed in datasources. A Loki datasource that is neither, nor declared other,
 // counts too, and is a gap until the config says which Loki it is: a forgotten entry must never hide
 // readers. other_datasources names UIDs without an org, so it never outweighs a datasource whose URL
-// is exactly loki.url.
+// is exactly loki.url, and a UID it names declares one datasource only: when the orgs that have it, at
+// another URL than loki.url, have it at different URLs, which one is meant is unknown, and each counts.
 func (c *Config) analysedDatasources(g GrafanaConfig, byOrg map[int64]map[string]string) (analysedLoki, []analyze.Gap) {
 	a := analysedLoki{listed: map[string]bool{grafana.AnyLoki: true}, byOrg: map[int64]map[string]bool{}}
 	for _, d := range g.Datasources {
 		a.listed[d] = true
 	}
-	var unmapped []string
+	analysed := strings.TrimRight(c.Loki.URL, "/")
+	otherURL, ambiguous := map[string]string{}, map[string]bool{}
+	for _, dss := range byOrg {
+		for uid, u := range dss {
+			if u = strings.TrimRight(u, "/"); u == analysed || !slices.Contains(g.OtherDatasources, uid) {
+				continue
+			}
+			if seen, ok := otherURL[uid]; ok && seen != u {
+				ambiguous[uid] = true
+			}
+			otherURL[uid] = u
+		}
+	}
+	var unmapped, unsure []string
 	for org, dss := range byOrg {
 		a.byOrg[org] = map[string]bool{}
 		for uid, u := range dss {
 			switch {
-			case strings.TrimRight(u, "/") == strings.TrimRight(c.Loki.URL, "/"):
+			case strings.TrimRight(u, "/") == analysed:
 				a.byOrg[org][uid] = true
-			case a.listed[uid] || slices.Contains(g.OtherDatasources, uid):
+			case a.listed[uid]:
+			case ambiguous[uid]:
+				a.byOrg[org][uid] = true
+				unsure = append(unsure, fmt.Sprintf("%s (org %d, %s)", uid, org, u))
+			case slices.Contains(g.OtherDatasources, uid):
 			default:
 				a.byOrg[org][uid] = true
 				unmapped = append(unmapped, fmt.Sprintf("%s (org %d, %s)", uid, org, u))
 			}
 		}
 	}
-	if len(unmapped) == 0 {
+	var why []string
+	if len(unmapped) > 0 {
+		sort.Strings(unmapped)
+		why = append(why, "these Loki datasources are in neither datasources nor other_datasources, so their queries count as reading the analysed Loki: "+strings.Join(unmapped, ", "))
+	}
+	if len(unsure) > 0 {
+		sort.Strings(unsure)
+		why = append(why, "these other_datasources UIDs name datasources at different URLs in different orgs, so which one is meant is unknown and their queries count as reading the analysed Loki: "+strings.Join(unsure, ", "))
+	}
+	if len(why) == 0 {
 		return a, nil
 	}
-	sort.Strings(unmapped)
-	return a, []analyze.Gap{{Source: "grafana", Origin: g.URL, Key: "grafana-datasource-unmapped",
-		Reason: "these Loki datasources are in neither datasources nor other_datasources, so their queries count as reading the analysed Loki: " + strings.Join(unmapped, ", ")}}
+	return a, []analyze.Gap{{Source: "grafana", Origin: g.URL, Key: "grafana-datasource-unmapped", Reason: strings.Join(why, "; ")}}
 }
 
 // topologyGaps checks every destination downstream of the enforcement point.
