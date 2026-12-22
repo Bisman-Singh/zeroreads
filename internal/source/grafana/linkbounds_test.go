@@ -139,3 +139,27 @@ func TestLinkWithTooManyParameters(t *testing.T) {
 		t.Errorf("gaps %+v", r.res.Gaps)
 	}
 }
+
+// Nor does a panel repeat a long id or name for each of its queries, in either schema version.
+func TestPanelNamesAreNotRepeated(t *testing.T) {
+	long := strings.Repeat("n", 100_000)
+	var targets, queries []any
+	for i := range 500 {
+		expr := fmt.Sprintf(`{a="b"} | %d`, i) // does not parse, and no two are alike
+		targets = append(targets, map[string]any{"expr": expr})
+		queries = append(queries, map[string]any{"spec": map[string]any{"query": map[string]any{"group": "loki", "spec": map[string]any{"expr": expr}}}})
+	}
+	r := &orgReader{c: &Client{}, res: &Result{}, lokiByUID: map[string]bool{"loki": true}}
+	r.classicPanels("dashboard:d", []any{map[string]any{"id": long, "datasource": "loki", "targets": targets}, map[string]any{"id": 2, "datasource": long, "targets": targets}})
+	r.v2Dashboard("d", map[string]any{"elements": map[string]any{long: map[string]any{"kind": "Panel", "spec": map[string]any{"data": map[string]any{"spec": map[string]any{"queries": queries}}}}}})
+	size := 0
+	for _, q := range r.res.Queries {
+		size += len(q.Origin)
+	}
+	for _, g := range r.res.Gaps {
+		size += len(g.Origin) + len(g.Reason)
+	}
+	if len(r.res.Queries) != 1500 || size > 200_000 {
+		t.Errorf("%d queries, %d bytes of names", len(r.res.Queries), size)
+	}
+}
