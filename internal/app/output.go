@@ -348,7 +348,7 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 			return nil, err
 		}
 		// The error pattern in force now decides, whatever pattern the rule was analysed under.
-		why, err := errorLikeRule(r, errorLike)
+		why, err := errorLikeRule(r, errorLike, text)
 		if err != nil {
 			return nil, err
 		}
@@ -368,12 +368,12 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 }
 
 // errorLikeRule is why rule r's lines can be error-like, or "" when none can.
-func errorLikeRule(r EnforcedRule, errorLike *automaton.Pattern) (string, error) {
+func errorLikeRule(r EnforcedRule, errorLike *automaton.Pattern, text *disclosure) (string, error) {
 	lang, err := automaton.Compile(r.Language)
 	if err != nil {
 		return "", fmt.Errorf("rule %s: %w", r.ID, err)
 	}
-	return analyze.ErrorLike(lang, errorLike), nil
+	return text.errorLike(analyze.ErrorLikeExample(lang, errorLike)), nil
 }
 
 // services are the rules' services, in first-seen order.

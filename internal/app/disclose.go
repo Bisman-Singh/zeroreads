@@ -44,6 +44,18 @@ func (d *disclosure) rollupReason(source, origin, expr string) string {
 	return source + " " + origin + " would count or show this rule's rollup records"
 }
 
+// errorLike is why a rule's lines can be error-like, with the example line only when lines are shown.
+func (d *disclosure) errorLike(why, example string, ok bool) string {
+	switch {
+	case !ok:
+		return why
+	case d.show:
+		return fmt.Sprintf("%s, e.g. %q", why, example)
+	}
+	d.hidden = true
+	return why
+}
+
 // drift leaves out the stored lines drift quotes, unless they are shown.
 func (d *disclosure) drift(ds []RuleDrift) {
 	if d.show {

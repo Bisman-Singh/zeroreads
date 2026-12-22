@@ -472,3 +472,23 @@ func TestVerifyGrafanaObjectOutageRevertsNothing(t *testing.T) {
 		t.Fatalf("the dashboard must be named: %q", res.Unchecked)
 	}
 }
+
+// An error-like rule's reason leaves out the example line, as every other reason does, unless lines
+// are shown: verify's output goes to CI logs and step summaries.
+func TestVerifyErrorLikeExampleOnlyWhenShown(t *testing.T) {
+	now := time.Now()
+	srv := fakeOwnLogs(t, queriesEvery(now.Add(-24*time.Hour), now, 30*time.Minute))
+	for _, show := range []bool{false, true} {
+		c := verifyConfig(t, srv.URL)
+		c.Output.ShowText = show
+		rf := rulesFor(t, c, enforced("r-klog", "kubelet", `\AW1221 10:02:11\.123456 +1 controller\.go:123\] Retrying sync of default/web\z`))
+		res, err := Verify(context.Background(), c, rf, now, VerifyOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		why := violations(res)["r-klog"]
+		if !strings.Contains(why, "error-like") || strings.Contains(why, "Retrying sync") != show || res.TextHidden == show {
+			t.Fatalf("show_text %v: %q, text hidden %v", show, why, res.TextHidden)
+		}
+	}
+}
