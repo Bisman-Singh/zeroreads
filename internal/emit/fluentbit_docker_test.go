@@ -93,7 +93,8 @@ func runFluentBitEnv(t *testing.T, cfg []byte, recs []record, env []string) ([]f
 	// Fluent Bit exits at stdin EOF without draining rewrite_tag's emitter, so part of the raw copy
 	// would be lost (reproduced with the user config alone). stdin stays open until the whole raw
 	// copy is out, then closes so the rest flushes.
-	args := []string{"run", "-i", "--rm", "-v", dir + ":/w"}
+	name := fmt.Sprintf("zeroreads-fluentbit-%d", time.Now().UnixNano())
+	args := []string{"run", "-i", "--rm", "--name", name, "-v", dir + ":/w"}
 	for _, e := range env {
 		args = append(args, "-e", e)
 	}
@@ -109,7 +110,8 @@ func runFluentBitEnv(t *testing.T, cfg []byte, recs []record, env []string) ([]f
 	var outBuf strings.Builder
 	rawSeen := 0
 	closed := false
-	timer := time.AfterFunc(90*time.Second, func() { stdin.Close(); cmd.Process.Kill() })
+	// Killing the docker CLI would leave the container running, so the container is killed by name.
+	timer := time.AfterFunc(90*time.Second, func() { stdin.Close(); exec.Command("docker", "kill", name).Run(); cmd.Process.Kill() })
 	defer timer.Stop()
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 1<<20), 64<<20)
