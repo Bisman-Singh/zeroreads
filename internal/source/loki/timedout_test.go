@@ -14,16 +14,6 @@ import (
 // A query that ran too long, for the client or for Loki, timed out. A failed query and a server that
 // cannot be reached did not.
 func TestTimedOut(t *testing.T) {
-	status := http.StatusOK
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if status == http.StatusOK {
-			<-r.Context().Done()
-			return
-		}
-		w.Header().Set("Retry-After", "0")
-		http.Error(w, "x", status)
-	}))
-	defer srv.Close()
 	for name, c := range map[string]struct {
 		status int
 		want   bool
@@ -33,13 +23,21 @@ func TestTimedOut(t *testing.T) {
 		"an error":                     {http.StatusInternalServerError, false},
 		"refused":                      {http.StatusBadRequest, false},
 	} {
-		status = c.status
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if c.status == http.StatusOK {
+				<-r.Context().Done()
+				return
+			}
+			w.Header().Set("Retry-After", "0")
+			http.Error(w, "x", c.status)
+		}))
 		cl := &Client{Base: srv.URL, HTTP: &http.Client{Timeout: 300 * time.Millisecond}}
 		if _, err := cl.Instant(context.Background(), "x", time.Now()); err == nil || TimedOut(err) != c.want {
 			t.Errorf("%s: timed out %v, want %v: %v", name, TimedOut(err), c.want, err)
 		}
+		srv.Close()
 	}
-	unreachable := &url.Error{Op: "Get", URL: srv.URL, Err: &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}}
+	unreachable := &url.Error{Op: "Get", URL: "http://loki:3100", Err: &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}}
 	if !unreachable.Timeout() || TimedOut(unreachable) {
 		t.Error("a connection that was never made is no slow query")
 	}
