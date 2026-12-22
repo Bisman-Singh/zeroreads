@@ -73,8 +73,10 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 	if out == nil {
 		return nil
 	}
-	if err := partial(res.Body); err != nil {
-		return fmt.Errorf("opensearch: %s %s: %w", method, path, err)
+	if searched(path) {
+		if err := partial(res.Body); err != nil {
+			return fmt.Errorf("opensearch: %s %s: %w", method, path, err)
+		}
 	}
 	if err := fetch.Decode(res.Body, out); err != nil {
 		return fmt.Errorf("opensearch: %s %s: %w", method, path, err)
@@ -82,38 +84,55 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 	return nil
 }
 
+// searched reports whether path is a search, scroll or count, whose answer says how many shards
+// answered. Other answers are keyed by index or pipeline names, which may be the same words.
+func searched(path string) bool {
+	p, _, _ := strings.Cut(path, "?")
+	return strings.HasSuffix(p, "/_search") || strings.HasSuffix(p, "/_count") || p == "/_search/scroll"
+}
+
 // partial is an error when a search or count answered with a success status from only some shards,
 // or timed out: the hits, counts and aggregations hold only what the shards that answered in time
-// found, so audit entries and documents in the others are unseen.
+// found, so audit entries and documents in the others are unseen. A shard count or timeout flag that
+// does not decode is an answer that could not be read.
 func partial(body []byte) error {
 	var a struct {
 		TimedOut bool `json:"timed_out"`
 		Shards   *struct {
-			Total    int `json:"total"`
-			Failed   int `json:"failed"`
-			Failures []struct {
+			Total      int  `json:"total"`
+			Successful *int `json:"successful"`
+			Skipped    int  `json:"skipped"`
+			Failed     int  `json:"failed"`
+			Failures   []struct {
 				Reason struct {
 					Type string `json:"type"`
 				} `json:"reason"`
 			} `json:"failures"`
 		} `json:"_shards"`
 	}
-	if json.Unmarshal(body, &a) != nil {
-		return nil // not an object with these fields; decoding the answer reports it
+	var syntax *json.SyntaxError
+	if err := json.Unmarshal(body, &a); errors.As(err, &syntax) {
+		return nil // not JSON; decoding the answer reports it
+	} else if err != nil {
+		return fetch.Undecodable(err)
 	}
 	var why []string
-	if a.Shards != nil && a.Shards.Failed > 0 {
+	switch sh := a.Shards; {
+	case sh == nil:
+	case sh.Failed > 0:
 		types := map[string]bool{}
-		for _, f := range a.Shards.Failures {
+		for _, f := range sh.Failures {
 			if f.Reason.Type != "" {
 				types[f.Reason.Type] = true
 			}
 		}
-		w := fmt.Sprintf("%d of %d shards failed", a.Shards.Failed, a.Shards.Total)
+		w := fmt.Sprintf("%d of %d shards failed", sh.Failed, sh.Total)
 		if len(types) > 0 {
 			w += " (" + strings.Join(slices.Sorted(maps.Keys(types)), ", ") + ")"
 		}
 		why = append(why, w)
+	case sh.Successful != nil && *sh.Successful+sh.Skipped < sh.Total:
+		why = append(why, fmt.Sprintf("only %d of %d shards answered", *sh.Successful+sh.Skipped, sh.Total))
 	}
 	if a.TimedOut {
 		why = append(why, "the search timed out")

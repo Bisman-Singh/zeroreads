@@ -3,12 +3,15 @@ package opensearch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Bisman-Singh/zeroreads/internal/fetch"
 )
 
 // OpenSearch answers a search or a count with 200 from the shards that worked and counts the others in
@@ -89,4 +92,60 @@ func partialServer(t *testing.T) *httptest.Server {
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// One failed shard is already a partial answer, without a timeout beside it.
+func TestOneFailedShardIsPartial(t *testing.T) {
+	if err := partial([]byte(`{"timed_out":false,"_shards":{"total":5,"successful":4,"skipped":0,"failed":1},"hits":{"hits":[]}}`)); err == nil ||
+		!strings.Contains(err.Error(), "1 of 5 shards failed") {
+		t.Fatalf("got %v", err)
+	}
+	if err := partial([]byte(`{"timed_out":false,"_shards":{"total":5,"successful":5,"skipped":0,"failed":0},"hits":{"hits":[]}}`)); err != nil {
+		t.Fatalf("a whole answer: %v", err)
+	}
+}
+
+// Shards that neither answered nor failed, as when a shard is still relocating, also make an answer
+// partial; skipped shards held nothing to find. A shard count or timeout flag of another kind is an
+// answer that could not be read, never a whole one.
+func TestOtherPartialShapes(t *testing.T) {
+	for _, c := range []struct {
+		body, want string
+		unreadable bool
+	}{
+		{`{"timed_out":false,"_shards":{"total":5,"successful":3,"skipped":0},"hits":{"hits":[]}}`, "only 3 of 5 shards answered", false},
+		{`{"timed_out":false,"_shards":{"total":5,"successful":2,"skipped":3,"failed":0},"hits":{"hits":[]}}`, "", false},
+		{`{"timed_out":false,"_shards":{"total":5,"successful":4,"skipped":0,"failed":0},"hits":{"hits":[]}}`, "only 4 of 5 shards answered", false},
+		{`{"timed_out":"true","_shards":{"total":5,"successful":5,"failed":0},"hits":{"hits":[]}}`, "a string at timed_out where true or false belongs", true},
+		{`{"timed_out":false,"_shards":{"total":5,"successful":5,"failed":"1"},"hits":{"hits":[]}}`, "a string at _shards.failed where a number belongs", true},
+		{`{"timed_out":false,"_shards":"5 of 5","hits":{"hits":[]}}`, "a string at _shards where an object belongs", true},
+		{`{"timed_out":false,"hits":{"hits":[]}}`, "", false},
+	} {
+		err := partial([]byte(c.body))
+		switch {
+		case c.want == "" && err != nil, c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+			t.Errorf("%s: %v, want %q", c.body, err, c.want)
+		case err != nil && errors.Is(err, fetch.ErrUndecodable) != c.unreadable:
+			t.Errorf("%s: %v could not be read %v, want %v", c.body, err, errors.Is(err, fetch.ErrUndecodable), c.unreadable)
+		}
+	}
+}
+
+// Only searches, scrolls and counts say how many shards answered. Another answer may be keyed by an
+// index named like a shard field, and still reads whole.
+func TestOnlySearchAnswersHaveShards(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"timed_out":{"mappings":{}},"_shards":{"mappings":{}}}`)
+	}))
+	defer srv.Close()
+	var out map[string]any
+	if err := (&Client{Base: srv.URL}).do(context.Background(), http.MethodGet, "/timed_out,_shards/_mapping/field/service.name", nil, &out); err != nil || len(out) != 2 {
+		t.Fatalf("%v, %v", err, out)
+	}
+	for path, want := range map[string]bool{"/logs-*/_search?size=0": true, "/a/_count": true, "/_search/scroll": true, "/_plugins/_alerting/monitors/_search": true,
+		"/_search/pipeline": false, "/a/_mapping/field/x": false, "/_resolve/index/*": false} {
+		if searched(path) != want {
+			t.Errorf("%s: searched %v", path, !want)
+		}
+	}
 }
