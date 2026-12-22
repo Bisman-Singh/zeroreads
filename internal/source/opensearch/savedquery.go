@@ -109,10 +109,15 @@ func kindOf(token string) tokenKind {
 	return word
 }
 
+// hidesNames reports whether what follows a token can name indices that are not read.
+func hidesNames(token string, kind tokenKind) bool {
+	return kind == open || kind == word && moreSources.MatchString(token)
+}
+
 func (r *sourceReader) token(start, end int) {
 	token := r.text[start:end]
 	kind := kindOf(token)
-	if kind == open || kind == word && moreSources.MatchString(token) || strings.HasPrefix(r.text[start:], "//") {
+	if hidesNames(token, kind) || strings.HasPrefix(r.text[start:], "//") {
 		r.unbounded = true // two slashes start a comment in PPL, which can hold a lone quote
 		return
 	}
