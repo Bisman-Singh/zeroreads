@@ -231,3 +231,122 @@ func TestQueryLogHoleIsAGap(t *testing.T) {
 		}
 	}
 }
+
+// verifySetup is a config reading the query log and ruler from lokiURL and the stored queries
+// from grafanaURL, and two enforced checkout rules made under it.
+func verifySetup(t *testing.T, lokiURL, grafanaURL string, proveLive bool) (*Config, *RulesFile) {
+	t.Helper()
+	dir := t.TempDir()
+	collector := "receivers: {otlp: {protocols: {grpc: {}}}}\nprocessors: {batch: {}}\nexporters:\n  otlp_http/loki: {endpoint: http://loki:3100/otlp}\n" +
+		"  otlp_http/metrics: {endpoint: http://prom:9090/api/v1/otlp}\nservice:\n  pipelines:\n    logs: {receivers: [otlp], processors: [batch], exporters: [otlp_http/loki]}\n"
+	cfg := "loki: {url: " + lokiURL + "}\nscope: {services: [checkout]}\nevidence:\n  window: 1h\n" +
+		"  query_log: {enabled: true, selector: '{service_name=\"loki\"}', prove_live: " + strconv.FormatBool(proveLive) + "}\n  ruler: true\n" +
+		"  grafana: [{url: " + grafanaURL + ", datasources: [loki]}]\n" +
+		"collector: {config_files: [" + filepath.Join(dir, "collector.yaml") + "], pipeline: logs, after: batch, measure_exporters: [otlp_http/metrics],\n" +
+		"  aggregate_exporters: [otlp_http/metrics], sinks: {otlp_http/loki: {loki: true}}}\npolicy: {acknowledge: [querylog-not-proven, querylog-window]}\n"
+	for name, body := range map[string]string{"collector.yaml": collector, "zeroreads.yaml": cfg} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := LoadConfig(filepath.Join(dir, "zeroreads.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain, err := templating.DrainVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := func(id, lang string) EnforcedRule {
+		return EnforcedRule{Rule: emit.Rule{ID: id, ScopeAttr: "service.name", ScopeValue: "checkout", Language: lang, Action: "drop"}, Service: "checkout"}
+	}
+	return c, &RulesFile{DrainVersion: drain, DrainConfigHash: c.DrainConfigHash(), LokiLabel: "service_name",
+		Rules: []EnforcedRule{rule("hb", `\Aheartbeat ok\z`), rule("cache", `\Acache refresh done\z`)}}
+}
+
+// queryLogLoki is a Loki with no ruler rules whose query log holds the given user queries.
+func queryLogLoki(t *testing.T, queries ...string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/loki/api/v1/rules":
+			http.Error(w, "no rule groups found", http.StatusNotFound)
+		case "/loki/api/v1/query_range":
+			var values [][]string
+			ts := time.Now().Add(-time.Minute)
+			start, _ := strconv.ParseInt(r.URL.Query().Get("start"), 10, 64)
+			end, _ := strconv.ParseInt(r.URL.Query().Get("end"), 10, 64)
+			for i, q := range queries {
+				if at := ts.Add(time.Duration(i)).UnixNano(); at >= start && at < end && strings.Contains(r.URL.Query().Get("query"), "!~") {
+					values = append(values, []string{strconv.FormatInt(at, 10), `level=info caller=metrics.go:285 component=frontend org_id=fake query_type=filter query=` + strconv.Quote(q)})
+				}
+			}
+			json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "streams", "result": []any{
+				map[string]any{"stream": map[string]string{"service_name": "loki"}, "values": values}}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func down(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream connect error", http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// Found by the 0.1.2 reviews: with Grafana unreachable, verify said "8 of 8 rules must be reverted";
+// following it mid-incident sends every removed line back. An outage is a check that failed.
+func TestVerifyGrafanaOutageRevertsNothing(t *testing.T) {
+	c, rf := verifySetup(t, queryLogLoki(t).URL, down(t).URL, false)
+	res, err := Verify(context.Background(), c, rf, time.Now(), VerifyOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Violations) != 0 || len(res.Keep.Rules) != 2 {
+		t.Fatalf("an outage is not a reason to revert: %+v", res.Violations)
+	}
+	if len(res.Unchecked) != 1 || !strings.Contains(res.Unchecked[0], "grafana-unreadable") || !strings.Contains(res.Unchecked[0], "HTTP 500") {
+		t.Fatalf("the cause must be named: %q", res.Unchecked)
+	}
+	if s := StepSummary(res, 2); !strings.Contains(s, "Could not check the 2 enforced rules") || strings.Contains(s, "no longer safe") {
+		t.Fatalf("summary:\n%s", s)
+	}
+}
+
+// Loki itself down: the proofs, the query log and the ruler all fail to answer.
+func TestVerifyLokiOutageRevertsNothing(t *testing.T) {
+	c, rf := verifySetup(t, down(t).URL, queryLogLoki(t).URL, true)
+	res, err := Verify(context.Background(), c, rf, time.Now(), VerifyOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Violations) != 0 {
+		t.Fatalf("an outage is not a reason to revert: %+v", res.Violations)
+	}
+	for _, key := range []string{"querylog-not-live", "querylog-tail-not-visible", "querylog-patterns-not-visible", "querylog-unreadable", "ruler-unreadable"} {
+		if !strings.Contains(strings.Join(res.Unchecked, "\n"), `"`+key+`"`) {
+			t.Fatalf("%s missing from %q", key, res.Unchecked)
+		}
+	}
+}
+
+// A reader found in the evidence that could be read still fails its rule, and only that rule.
+func TestVerifyOutageKeepsProvenReaders(t *testing.T) {
+	c, rf := verifySetup(t, queryLogLoki(t, `{service_name="checkout"} |= "heartbeat"`).URL, down(t).URL, false)
+	res, err := Verify(context.Background(), c, rf, time.Now(), VerifyOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Violations) != 1 || res.Violations[0].RuleID != "hb" || len(res.Violations[0].Reasons) != 1 || !strings.Contains(res.Violations[0].Reasons[0], "reads these lines") {
+		t.Fatalf("violations: %+v", res.Violations)
+	}
+	if len(res.Keep.Rules) != 1 || len(res.Unchecked) != 1 {
+		t.Fatalf("keep %d, unchecked %q", len(res.Keep.Rules), res.Unchecked)
+	}
+}

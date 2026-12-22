@@ -74,11 +74,11 @@ func (o OpenSearchConfig) evidence(ctx context.Context, from, now time.Time, ser
 	}
 	cl, err := o.client()
 	if err != nil {
-		return nil, []analyze.Gap{{Source: src, Origin: o.URL, Key: "opensearch-unreadable", Reason: err.Error()}}
+		return nil, []analyze.Gap{{Source: src, Origin: o.URL, Key: "opensearch-unreadable", Reason: err.Error(), Outage: true}}
 	}
 	cat, err := cl.Catalog(ctx)
 	if err != nil {
-		return nil, []analyze.Gap{{Source: src, Origin: o.URL, Key: "opensearch-unreadable", Reason: err.Error()}}
+		return nil, []analyze.Gap{{Source: src, Origin: o.URL, Key: "opensearch-unreadable", Reason: err.Error(), Outage: true}}
 	}
 	res := (&opensearch.Reader{Client: cl, AuditIndex: o.AuditIndex, DashboardsIndex: o.DashboardsIndex, ProveLive: o.ProveLive}).Read(ctx, from, now)
 	rep.Evidence.OpenSearchUses += len(res.Uses)

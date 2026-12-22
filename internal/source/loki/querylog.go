@@ -421,7 +421,7 @@ func (q *QueryLog) ProveLive(ctx context.Context, target *Client, timeout time.D
 	probe.untagged = true
 	sent := time.Now().Add(-time.Second)
 	if _, err := probe.QueryRange(ctx, `{zeroreads_probe="`+marker+`"}`, sent.Add(-time.Minute), sent.Add(time.Minute), 1); err != nil {
-		return fmt.Errorf("sending marker query: %w", err)
+		return unanswered{fmt.Errorf("sending marker query: %w", err)}
 	}
 	return q.waitFor(ctx, marker, timeout, func(m map[string]string) bool {
 		return strings.HasPrefix(m["caller"], "metrics.go") && strings.Contains(m["query"], marker)
@@ -430,6 +430,17 @@ func (q *QueryLog) ProveLive(ctx context.Context, target *Client, timeout time.D
 
 // ErrNotServed means the target does not serve the endpoint at all, so nobody can use it.
 var ErrNotServed = fmt.Errorf("loki: endpoint not served")
+
+// ErrUnanswered marks a proof that could not run because a request to Loki failed, unlike one that
+// ran and did not find its marker.
+var ErrUnanswered = errors.New("loki: a request of the proof failed")
+
+// unanswered is a failed request of a proof, with its own message.
+type unanswered struct{ err error }
+
+func (u unanswered) Error() string        { return u.err.Error() }
+func (u unanswered) Unwrap() error        { return u.err }
+func (u unanswered) Is(target error) bool { return target == ErrUnanswered }
 
 // ProveTail opens a live tail with a unique marker and waits until the query log records it.
 // ErrNotServed means the target refuses tails.
@@ -441,7 +452,10 @@ func (q *QueryLog) ProveTail(ctx context.Context, target *Client, timeout time.D
 	probe := *target
 	probe.untagged = true
 	if err := probe.OpenTail(ctx, `{zeroreads_probe="`+marker+`"}`); err != nil {
-		return err
+		if errors.Is(err, ErrNotServed) {
+			return err
+		}
+		return unanswered{err}
 	}
 	return q.waitFor(ctx, marker, timeout, func(m map[string]string) bool {
 		return m["msg"] == "starting to tail logs" && strings.Contains(m["selectors"], marker)
@@ -466,7 +480,7 @@ func (q *QueryLog) ProvePatterns(ctx context.Context, target *Client, timeout ti
 		if errors.As(err, &he) && (he.Status == 404 || he.Status == 501) {
 			return ErrNotServed
 		}
-		return fmt.Errorf("sending marker pattern request: %w", err)
+		return unanswered{fmt.Errorf("sending marker pattern request: %w", err)}
 	}
 	return q.waitFor(ctx, marker, timeout, func(m map[string]string) bool {
 		return m["path"] == "/loki/api/v1/patterns" && strings.Contains(m["param_query"], marker)
@@ -487,7 +501,7 @@ func (q *QueryLog) waitFor(ctx context.Context, marker string, timeout time.Dura
 	for {
 		entries, err := q.Logs.QueryRange(ctx, q.Selector+` |= "`+marker+`"`, sent, time.Now().Add(time.Minute), 100)
 		if err != nil {
-			return fmt.Errorf("reading the query log: %w", err)
+			return unanswered{fmt.Errorf("reading the query log: %w", err)}
 		}
 		for _, e := range entries {
 			if m, err := logfmt.Parse(e.Line); err == nil && match(m) {

@@ -78,6 +78,9 @@ type Gap struct {
 	Source, Origin, Reason string
 	// Key identifies the kind of gap so a policy can acknowledge it deliberately.
 	Key string
+	// Outage means the source could not be read at all: nothing is known about its readers, which
+	// blocks a new rule, while for an enforced one it is a check that failed, not a reason to revert.
+	Outage bool `json:",omitempty"`
 }
 
 // Policy is the operator's settings.

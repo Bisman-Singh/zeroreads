@@ -642,6 +642,20 @@ func queryLogGap(key, reason string) analyze.Gap {
 	return analyze.Gap{Source: "loki", Origin: "query-log", Key: key, Reason: reason}
 }
 
+// queryLogOutage is a query-log gap because Loki could not be read.
+func queryLogOutage(key string, err error) analyze.Gap {
+	g := queryLogGap(key, err.Error())
+	g.Outage = true
+	return g
+}
+
+// proofGap is a failed proof of the query log: an outage when it could not run at all.
+func proofGap(key string, err error) analyze.Gap {
+	g := queryLogGap(key, err.Error())
+	g.Outage = errors.Is(err, loki.ErrUnanswered)
+	return g
+}
+
 // markerTimeout is how long a marker query, tail or pattern request may take to reach the query
 // log: Loki's own logs pass through the collection pipeline first.
 const markerTimeout = 2 * time.Minute
@@ -653,17 +667,17 @@ func (c *Config) queryLogEvidence(ctx context.Context, from, now time.Time, rep 
 	}
 	logs, err := c.queryLogClient()
 	if err != nil {
-		return nil, []analyze.Gap{queryLogGap("querylog-unreadable", err.Error())}
+		return nil, []analyze.Gap{queryLogOutage("querylog-unreadable", err)}
 	}
 	target, err := c.lokiClient()
 	if err != nil {
-		return nil, []analyze.Gap{queryLogGap("querylog-unreadable", err.Error())}
+		return nil, []analyze.Gap{queryLogOutage("querylog-unreadable", err)}
 	}
 	ql := &loki.QueryLog{Logs: logs, Selector: c.Evidence.QueryLog.Selector}
 	gaps := c.proveQueryLog(ctx, ql, target, rep)
 	res, err := ql.Read(ctx, from, now)
 	if err != nil {
-		return nil, append(gaps, queryLogGap("querylog-unreadable", err.Error()))
+		return nil, append(gaps, queryLogOutage("querylog-unreadable", err))
 	}
 	rep.Evidence.QueryLogQueries = len(res.Queries)
 	rep.Evidence.QueryLogLines = res.Lines
@@ -726,7 +740,7 @@ func (c *Config) proveQueryLog(ctx context.Context, ql *loki.QueryLog, target *l
 	var gaps []analyze.Gap
 	if err := ql.ProveLive(ctx, target, markerTimeout); err != nil {
 		rep.Evidence.QueryLogLive = err.Error()
-		gaps = append(gaps, queryLogGap("querylog-not-live", err.Error()))
+		gaps = append(gaps, proofGap("querylog-not-live", err))
 	} else {
 		rep.Evidence.QueryLogLive = "proven with a marker query"
 	}
@@ -742,7 +756,7 @@ func (c *Config) proveQueryLog(ctx context.Context, ql *loki.QueryLog, target *l
 		case errors.Is(err, loki.ErrNotServed):
 			rep.Notes = append(rep.Notes, "Loki does not serve "+p.what+", so none can read the lines")
 		case err != nil:
-			gaps = append(gaps, queryLogGap(p.key, err.Error()))
+			gaps = append(gaps, proofGap(p.key, err))
 		}
 	}
 	return gaps
@@ -750,19 +764,19 @@ func (c *Config) proveQueryLog(ctx context.Context, ql *loki.QueryLog, target *l
 
 // rulerEvidence reads the Loki ruler's alerting and recording rules.
 func (c *Config) rulerEvidence(ctx context.Context, rep *Report) ([]analyze.UsageQuery, []analyze.Gap) {
-	gap := func(key, reason string) []analyze.Gap {
-		return []analyze.Gap{{Source: "loki", Origin: "ruler", Key: key, Reason: reason}}
-	}
 	if !c.Evidence.Ruler {
-		return nil, gap("ruler-not-checked", "Loki ruler rules are not read")
+		return nil, []analyze.Gap{{Source: "loki", Origin: "ruler", Key: "ruler-not-checked", Reason: "Loki ruler rules are not read"}}
+	}
+	unreadable := func(err error) []analyze.Gap {
+		return []analyze.Gap{{Source: "loki", Origin: "ruler", Key: "ruler-unreadable", Reason: err.Error(), Outage: true}}
 	}
 	lc, err := c.lokiClient()
 	if err != nil {
-		return nil, gap("ruler-unreadable", err.Error())
+		return nil, unreadable(err)
 	}
 	rules, err := lc.Rules(ctx)
 	if err != nil {
-		return nil, gap("ruler-unreadable", err.Error())
+		return nil, unreadable(err)
 	}
 	rep.Evidence.RulerRules = len(rules)
 	var qs []analyze.UsageQuery
@@ -789,7 +803,7 @@ func (c *Config) grafanaEvidence(ctx context.Context, rep *Report) ([]analyze.Us
 
 func (c *Config) readGrafana(ctx context.Context, g GrafanaConfig, rep *Report) ([]analyze.UsageQuery, []analyze.Gap) {
 	unreadable := func(err error) []analyze.Gap {
-		return []analyze.Gap{{Source: "grafana", Origin: g.URL, Key: "grafana-unreadable:" + grafanaHost(g.URL), Reason: err.Error()}}
+		return []analyze.Gap{{Source: "grafana", Origin: g.URL, Key: "grafana-unreadable:" + grafanaHost(g.URL), Reason: err.Error(), Outage: true}}
 	}
 	gc, err := g.client()
 	if err != nil {

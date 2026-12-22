@@ -281,6 +281,9 @@ type VerifyResult struct {
 	// DeployedMode and DeployedDiffs compare the deployed pipeline config with the emitted one.
 	DeployedMode  string   `json:"deployed_mode,omitempty"`
 	DeployedDiffs []string `json:"deployed_diffs,omitempty"`
+	// Unchecked is why some evidence could not be read: an outage. It proves no rule unsafe, so it
+	// fails the check without adding a violation; reverting on it would send every removed line back.
+	Unchecked []string `json:"unchecked,omitempty"`
 }
 
 // VerifyOptions adds optional checks to Verify.
@@ -301,7 +304,16 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 	res := &VerifyResult{CheckedAt: now.UTC(),
 		Keep: &RulesFile{GeneratedAt: rf.GeneratedAt, DrainVersion: rf.DrainVersion, DrainConfigHash: rf.DrainConfigHash, LokiLabel: rf.LokiLabel,
 			RewritesAppliedAt: rf.RewritesAppliedAt}}
-	forEveryRule := c.unacknowledged(append(gaps, topoGaps...))
+	var outages, missing []analyze.Gap
+	for _, g := range append(gaps, topoGaps...) {
+		if g.Outage {
+			outages = append(outages, g)
+		} else {
+			missing = append(missing, g)
+		}
+	}
+	res.Unchecked = c.unacknowledged(outages)
+	forEveryRule := c.unacknowledged(missing)
 	forEveryRule = append(forEveryRule, c.drainChanges(rf)...)
 	if opt.Deployed != nil {
 		if res.DeployedMode, res.DeployedDiffs, err = DeployedDiff(c, rf, opt.Deployed); err != nil {
@@ -312,8 +324,9 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 		}
 	}
 	if opt.Drift {
+		// Drift never fails a rule, and Loki being unreachable must not hide the readers found elsewhere.
 		if res.Drift, err = c.Drift(ctx, rf, now); err != nil {
-			return nil, err
+			res.Unchecked = append(res.Unchecked, "drift could not be measured: "+err.Error())
 		}
 	}
 	parsed := parseQueries(queries)
@@ -503,15 +516,28 @@ func EmitFluentBit(c *Config, rf *RulesFile, mode emit.Mode) ([]byte, error) {
 // span, so a query or origin cannot add headings, links, comments or HTML to the page.
 func StepSummary(res *VerifyResult, total int) string {
 	var b strings.Builder
-	if len(res.Violations) == 0 {
-		fmt.Fprintf(&b, "### zeroreads verify\n\nAll %d enforced rules are still safe.\n", total)
+	b.WriteString("### zeroreads verify\n\n")
+	switch {
+	case len(res.Violations) > 0:
+		fmt.Fprintf(&b, "%d of %d enforced rules are no longer safe.\n\n", len(res.Violations), total)
+	case len(res.Unchecked) > 0:
+		fmt.Fprintf(&b, "Could not check the %d enforced rules. None is proven unsafe, so there is nothing to revert.\n\n", total)
+	default:
+		fmt.Fprintf(&b, "All %d enforced rules are still safe.\n", total)
 		return b.String()
 	}
-	fmt.Fprintf(&b, "### zeroreads verify\n\n%d of %d enforced rules are no longer safe.\n\n", len(res.Violations), total)
 	for _, v := range res.Violations {
 		fmt.Fprintf(&b, "- %s\n", Code(v.RuleID))
 		for _, r := range v.Reasons {
 			fmt.Fprintf(&b, "  - %s\n", Code(r))
+		}
+	}
+	if len(res.Unchecked) > 0 {
+		if len(res.Violations) > 0 {
+			b.WriteString("\nThe other rules could not be fully checked:\n\n")
+		}
+		for _, u := range res.Unchecked {
+			fmt.Fprintf(&b, "- %s\n", Code(u))
 		}
 	}
 	return b.String()
