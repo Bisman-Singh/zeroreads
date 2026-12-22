@@ -383,7 +383,7 @@ func matchLabel(m logql.Matcher, val string) (ok, known bool) {
 }
 
 // variableRe matches Grafana template syntax: $name, ${name...}, [[name]].
-var variableRe = regexp.MustCompile(`\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\[\[[^\]]*\]\]`)
+var variableRe = regexp.MustCompile(`\$\{[^}]*\}|\$\w+|\[\[[^\]]*\]\]`)
 
 // hasVariable reports whether s holds a Grafana template variable, whose value is unknown here.
 func hasVariable(s string) bool { return variableRe.MatchString(s) }
