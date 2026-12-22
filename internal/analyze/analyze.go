@@ -34,6 +34,8 @@ type Candidate struct {
 	Lines  float64
 	Bytes  float64
 	Window time.Duration
+	// Logged is the time from the first to the last part of Window in which the service logged.
+	Logged time.Duration
 	// Severities seen on sampled lines (from the pipeline or backend metadata).
 	Severities []string
 	// StreamLabels are the index label names of the service's streams in the backend; a counting

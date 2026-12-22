@@ -262,15 +262,16 @@ const subWindows = 20
 
 // sample reads up to SampleLinesPerService lines of a service spread over the window: it counts
 // the lines in each slice first, gives each slice a share of the budget proportional to its count,
-// and reads each slice's share spread over sub-windows, so bursts neither waste nor exhaust it.
-func (c *Config) sample(ctx context.Context, lc *loki.Client, svc string, start, end time.Time) ([]loki.Entry, error) {
+// and reads each slice's share spread over sub-windows, so bursts neither waste nor exhaust it. It
+// also returns the time from the first to the last slice that holds a line.
+func (c *Config) sample(ctx context.Context, lc *loki.Client, svc string, start, end time.Time) ([]loki.Entry, time.Duration, error) {
 	slices := split(start, end, c.Discovery.Slices)
 	counts := make([]int, len(slices))
 	total := 0
 	for i, w := range slices {
 		v, err := c.scalar(ctx, lc, c.volumeQuery("count_over_time", svc, "", "", w.End.Sub(w.Start)), w.End)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		counts[i] = int(v)
 		total += int(v)
@@ -284,7 +285,7 @@ func (c *Config) sample(ctx context.Context, lc *loki.Client, svc string, start,
 		if share >= counts[i] {
 			all, err := lc.QueryRange(ctx, c.selector(svc), w.Start, w.End, loki.MaxLines)
 			if err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			out = append(out, all...)
 			continue
@@ -293,12 +294,30 @@ func (c *Config) sample(ctx context.Context, lc *loki.Client, svc string, start,
 		for _, sw := range split(w.Start, w.End, parts) {
 			part, err := lc.Sample(ctx, c.selector(svc), sw.Start, sw.End, (share+parts-1)/parts)
 			if err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			out = append(out, part...)
 		}
 	}
-	return out, nil
+	return out, logged(slices, counts), nil
+}
+
+// logged is the time from the start of the first window with a line to the end of the last.
+func logged(windows []Window, counts []int) time.Duration {
+	first, last := -1, -1
+	for i, n := range counts {
+		if n == 0 {
+			continue
+		}
+		if first < 0 {
+			first = i
+		}
+		last = i
+	}
+	if first < 0 {
+		return 0
+	}
+	return windows[last].End.Sub(windows[first].Start)
 }
 
 // split divides [start, end) into n consecutive windows; the last one ends exactly at end.
@@ -315,7 +334,7 @@ func split(start, end time.Time, n int) []Window {
 // discover samples one service, templates it, infers languages and measures each exactly.
 func (c *Config) discover(ctx context.Context, lc *loki.Client, svc string, start, end time.Time) ([]analyze.Candidate, []Skipped, []string, error) {
 	field := c.Scope.Structured[svc]
-	entries, err := c.sample(ctx, lc, svc, start, end)
+	entries, span, err := c.sample(ctx, lc, svc, start, end)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("sampling: %w", err)
 	}
@@ -350,7 +369,7 @@ func (c *Config) discover(ctx context.Context, lc *loki.Client, svc string, star
 			levelsBy[t][lines.levels[i]] = true
 		}
 	}
-	m := measure{lc: lc, svc: svc, field: field, window: end.Sub(start), end: end, streamLabels: streamLabels}
+	m := measure{lc: lc, svc: svc, field: field, window: end.Sub(start), logged: span, end: end, streamLabels: streamLabels}
 	var cands []analyze.Candidate
 	var skipped []Skipped
 	for _, tpl := range slices.Sorted(maps.Keys(groups)) {
@@ -451,6 +470,7 @@ type measure struct {
 	lc           *loki.Client
 	svc, field   string
 	window       time.Duration
+	logged       time.Duration
 	end          time.Time
 	streamLabels map[string]bool
 }
@@ -486,7 +506,7 @@ func (c *Config) candidate(ctx context.Context, m measure, tpl string, samples, 
 	return analyze.Candidate{
 		Service: m.svc, Scope: map[string]string{c.Scope.LokiLabel: m.svc}, Template: tpl, Language: lang.Regex,
 		Structured: m.field != "", Field: m.field, Constant: constant, Samples: lang.Samples,
-		Lines: lines, Bytes: bytes, Window: m.window, Severities: levels, StreamLabels: m.streamLabels,
+		Lines: lines, Bytes: bytes, Window: m.window, Logged: m.logged, Severities: levels, StreamLabels: m.streamLabels,
 	}, nil, nil
 }
 

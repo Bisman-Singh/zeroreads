@@ -2,9 +2,11 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Bisman-Singh/zeroreads/internal/analyze"
 	"github.com/Bisman-Singh/zeroreads/internal/pricing"
@@ -119,4 +121,59 @@ func TestHeadlineWithoutAFigure(t *testing.T) {
 		"Left out: 4.0 GB/day removed by 1 acting rule with a fixed date.")
 	lacks(t, head, "0.00", "USD")
 	contains(t, opening(t, usd, actingAs("aggregate", "a", 1000)), "less than 0.01 USD a month")
+}
+
+// The report is passed on without the documentation, so a cost says what it rests on.
+func TestHeadlineSaysWhatACostRestsOn(t *testing.T) {
+	head := opening(t, usd, actingAs("aggregate", "a", 2e9))
+	contains(t, head, "The cost is 30 times the daily volume, worked out from the last 24h0m0s of logs. A GB is 10^9 bytes of log lines.",
+		"this is not your billed volume, and it is not a promised saving.", "The cost of the metrics that replace aggregated lines is not subtracted.")
+	lacks(t, head, "archive")
+
+	head = opening(t, usd, actingAs("archive", "a", 2e9))
+	contains(t, head, "The cost of storing archived lines is not subtracted.")
+	lacks(t, head, "metrics")
+	contains(t, opening(t, usd, actingAs("archive", "a", 2e9), actingAs("aggregate", "b", 2e9)),
+		"The cost of storing archived lines, and of the metrics that replace aggregated ones, is not subtracted.")
+	lacks(t, opening(t, usd, actingAs("drop", "a", 2e9)), "subtracted")
+	lacks(t, opening(t, pricing.Price{PerMillionLines: 1, Currency: "USD"}, actingAs("drop", "a", 2e9)), "10^9")
+
+	for name, head := range map[string]string{"no price": opening(t, pricing.Price{}, actingAs("archive", "a", 2e9)), "no acting rule": opening(t, usd, blocked("a"))} {
+		if strings.Contains(head, "30 times") || strings.Contains(head, "archive") {
+			t.Errorf("%s: a basis for no cost:\n%s", name, head)
+		}
+	}
+}
+
+// A service that logged for part of the window is new or ran once, and 30 times its day misleads.
+func TestHeadlineNamesServicesWithLittleOfTheWindow(t *testing.T) {
+	short := func(service string) analyze.Recommendation {
+		r := actingAs("aggregate", service, 1e9)
+		r.Candidate.Logged = 90 * time.Minute
+		return r
+	}
+	full := actingAs("aggregate", "steady", 1e9)
+	full.Candidate.Logged = 24 * time.Hour
+	head := opening(t, usd, full, short("newborn"), short("newborn"))
+	contains(t, head, "Some services logged in less than half of that time: `newborn`. The figure is too low for a service that is new, and too high for one that ran once.")
+	lacks(t, head, "steady")
+	lacks(t, opening(t, usd, full), "less than half")
+
+	var many []analyze.Recommendation
+	for i := range 7 {
+		many = append(many, short(fmt.Sprintf("s%d", i)))
+	}
+	contains(t, opening(t, usd, many...), "`s4` and 2 more.")
+}
+
+func TestLoggedSpansTheSlicesWithLines(t *testing.T) {
+	w := split(madeAt.Add(-24*time.Hour), madeAt, 48)
+	counts := make([]int, 48)
+	if got := logged(w, counts); got != 0 {
+		t.Fatalf("no lines: %s", got)
+	}
+	counts[10], counts[14] = 1, 3
+	if got := logged(w, counts); got != 150*time.Minute {
+		t.Fatalf("slices 10 to 14 of 30 minutes: %s", got)
+	}
 }

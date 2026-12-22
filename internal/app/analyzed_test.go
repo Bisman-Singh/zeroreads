@@ -165,3 +165,16 @@ func TestAnalyzeCountsALineOfTwoRulesOnce(t *testing.T) {
 		t.Fatalf("%d rules act", len(rf.Rules))
 	}
 }
+
+// analyze reads from Loki that a service logged for an hour of the day, and the report says so.
+func TestAnalyzeNamesAServiceThatLoggedForAnHour(t *testing.T) {
+	var lines []storedLine
+	for i, at := range spread(1000, madeAt.Add(-time.Hour), madeAt.Add(-time.Minute)) {
+		lines = append(lines, storedLine{at, fmt.Sprintf("poll queue size %d", i)})
+		if i%100 == 0 {
+			lines = append(lines, storedLine{at.Add(time.Second), "ERROR kept"})
+		}
+	}
+	rep, _ := analysed(t, "aggregate", lines)
+	contains(t, Markdown(rep), "Some services logged in less than half of that time: `s`.")
+}

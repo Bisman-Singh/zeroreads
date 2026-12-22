@@ -2,14 +2,15 @@ package app
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/Bisman-Singh/zeroreads/internal/analyze"
 )
 
-// headline is the report's opening: how many rules act, what they remove and what that
-// costs. It gives no figure when no acting rule removes lines that recur.
+// headline is the report's opening: how many rules act, what they remove, what that costs, and what
+// the figures rest on. It gives no figure when no acting rule removes lines that recur.
 func headline(rep *Report) string {
 	a := tally(rep.Recommendations)
 	var b strings.Builder
@@ -27,7 +28,7 @@ func headline(rep *Report) string {
 		b.WriteString("\n\n")
 	}
 	if rep.RemovedPerDay > 0 {
-		b.WriteString(bound(rep, a))
+		b.WriteString(bound(rep, a) + basis(rep, a))
 	}
 	if a.dated > 0 {
 		left := "Left out"
@@ -44,6 +45,8 @@ func headline(rep *Report) string {
 // with a fixed date, as the figures do.
 type acts struct {
 	acting, dated, bounded int
+	archived, aggregated   bool
+	partial                []string // services that logged in less than half of the window
 }
 
 func tally(recs []analyze.Recommendation) acts {
@@ -60,7 +63,14 @@ func tally(recs []analyze.Recommendation) acts {
 		if r.UpperBound {
 			a.bounded++
 		}
+		a.archived = a.archived || r.Action == "archive"
+		a.aggregated = a.aggregated || r.Action == "aggregate"
+		c := r.Candidate
+		if c.Logged > 0 && c.Logged < c.Window/2 && !slices.Contains(a.partial, c.Service) {
+			a.partial = append(a.partial, c.Service)
+		}
 	}
+	slices.Sort(a.partial)
 	return a
 }
 
@@ -92,6 +102,45 @@ func bound(rep *Report, a acts) string {
 	}
 	return fmt.Sprintf("%s is the most %s could remove. Dedupe and rollup keep one line per interval, so they remove less than this, and almost nothing when a line comes less often than the interval.\n\n",
 		s, count(a.bounded, "dedupe or rollup rule"))
+}
+
+// shownServices is how many services the headline names.
+const shownServices = 5
+
+// basis says what a cost figure rests on and leaves out.
+func basis(rep *Report, a acts) string {
+	p := rep.Pricing
+	if !p.Set() {
+		return ""
+	}
+	var s []string
+	s = append(s, fmt.Sprintf("The cost is 30 times the daily volume, worked out from the last %s of logs.", rep.Window))
+	if p.PerGB > 0 {
+		s = append(s, "A GB is 10^9 bytes of log lines.")
+	}
+	s = append(s, "Your log service may count differently, so this is not your billed volume, and it is not a promised saving.")
+	switch {
+	case a.archived && a.aggregated:
+		s = append(s, "The cost of storing archived lines, and of the metrics that replace aggregated ones, is not subtracted.")
+	case a.archived:
+		s = append(s, "The cost of storing archived lines is not subtracted.")
+	case a.aggregated:
+		s = append(s, "The cost of the metrics that replace aggregated lines is not subtracted.")
+	}
+	out := strings.Join(s, " ") + "\n\n"
+	if n := len(a.partial); n > 0 {
+		var names []string
+		for _, svc := range a.partial[:min(n, shownServices)] {
+			names = append(names, Code(svc))
+		}
+		more := ""
+		if n > shownServices {
+			more = fmt.Sprintf(" and %d more", n-shownServices)
+		}
+		out += fmt.Sprintf("Some services logged in less than half of that time: %s%s. The figure is too low for a service that is new, and too high for one that ran once.\n\n",
+			strings.Join(names, ", "), more)
+	}
+	return out
 }
 
 // money is an amount with its currency. One that would round to nothing says so.
