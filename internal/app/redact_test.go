@@ -22,3 +22,18 @@ func TestRewriteErrorsHideAnEchoedToken(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// A Grafana answer that does not decode is named in words, not in Go's type names, and no value of it
+// is quoted.
+func TestRewriteDecodeErrorsAreWords(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`["secret panel title"]`))
+	}))
+	defer srv.Close()
+	c := &Config{Evidence: EvidenceConfig{Grafana: []GrafanaConfig{{URL: srv.URL, Datasources: []string{"loki"}}}}}
+	var obj map[string]any
+	err := c.grafanaDo(context.Background(), srv.URL, 1, http.MethodGet, "/api/dashboards/uid/d", nil, &obj)
+	if err == nil || err.Error() != "grafana GET /api/dashboards/uid/d: the answer could not be read: it holds a list at the top level where an object belongs" {
+		t.Fatalf("%v", err)
+	}
+}

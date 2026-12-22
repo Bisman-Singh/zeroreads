@@ -221,7 +221,9 @@ func (c *Config) grafanaDo(ctx context.Context, base string, org int64, method, 
 		return fmt.Errorf("grafana %s %s: HTTP %d: %s", method, path, res.Status, res.Excerpt())
 	}
 	if out != nil {
-		return json.Unmarshal(res.Body, out)
+		if err := fetch.Decode(res.Body, out); err != nil {
+			return fmt.Errorf("grafana %s %s: %w", method, path, err)
+		}
 	}
 	return nil
 }
