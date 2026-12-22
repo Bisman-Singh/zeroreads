@@ -669,10 +669,14 @@ func queryLogUnread(key string, err error) analyze.Gap {
 	return unreadGap("loki", "query-log", key, err)
 }
 
-// proofGap is a failed proof of the query log: an outage when a request of it brought nothing back.
+// proofGap is a failed proof of the query log. It is an outage when the proof did not finish looking:
+// a request of it brought nothing back, or the run was stopped or ran out of time while it waited. Only
+// a proof that waited its full time without seeing its marker shows the log is not written.
 func proofGap(key string, err error) analyze.Gap {
 	g := queryLogGap(key, err.Error())
-	g.Quiet, g.Outage = fetch.Quiet(err), errors.Is(err, loki.ErrUnanswered) && fetch.Unanswered(err)
+	stopped := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	g.Quiet = fetch.Quiet(err)
+	g.Outage = fetch.Unanswered(err) && (errors.Is(err, loki.ErrUnanswered) || stopped)
 	return g
 }
 
