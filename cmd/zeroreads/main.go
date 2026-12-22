@@ -38,7 +38,7 @@ const usage = `usage:
 
 analyze only reads. emit, rewrite, verify and reconcile serve removal, which is experimental.
 
-exit codes: 0 success, 1 error, or verify could not read some evidence and found no rule unsafe,
+exit codes: 0 success, 1 error, or verify could not check everything and found no rule unsafe,
 2 usage, 3 verify found a rule no longer safe or the deployed configuration differs, 4 reconcile
 found a mismatch, 5 rewrite could not rewrite every object
 `
