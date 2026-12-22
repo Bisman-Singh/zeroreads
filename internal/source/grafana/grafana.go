@@ -213,6 +213,7 @@ type orgReader struct {
 
 	lokiByUID  map[string]bool
 	lokiByName map[string]string // name -> uid
+	listed     map[string]bool   // the UID and name of every datasource the credentials can list
 	defaultDS  struct{ uid, typ string }
 	libraries  map[string]bool // library panel UIDs that exist
 	// dsVars are the datasource variables of the dashboard being read: name -> the plugin type whose
@@ -247,6 +248,17 @@ func (r *orgReader) note(origin, format string, a ...any) {
 	r.res.Notes = append(r.res.Notes, Gap{Org: r.org, Origin: origin, Reason: fmt.Sprintf(format, a...)})
 }
 
+// addOrGap adds a query that names its datasource by UID alone. When the UID is not one the
+// credentials can list, its type is unknown and it may be a Loki datasource they cannot see: that is
+// a gap, never a query that reads nothing.
+func (r *orgReader) addOrGap(origin, uid string, ds []string, expr string) {
+	if len(ds) == 0 && strings.TrimSpace(expr) != "" && uid != "" && !r.listed[uid] && !isVariable(uid) {
+		r.gap(origin, "runs on datasource %q, which these credentials cannot see, so whether it reads Loki is unknown", uid)
+		return
+	}
+	r.add(origin, ds, expr, false)
+}
+
 func (r *orgReader) add(origin string, ds []string, expr string, hidden bool) {
 	if strings.TrimSpace(expr) == "" || len(ds) == 0 {
 		return
@@ -267,8 +279,10 @@ func (r *orgReader) datasources(ctx context.Context) error {
 	}
 	r.lokiByUID = map[string]bool{}
 	r.lokiByName = map[string]string{}
+	r.listed = map[string]bool{}
 	r.res.LokiDatasources[r.org] = map[string]string{}
 	for _, d := range list {
+		r.listed[d.UID], r.listed[d.Name] = true, true
 		if d.IsDefault {
 			r.defaultDS.uid, r.defaultDS.typ = d.UID, d.Type
 		}

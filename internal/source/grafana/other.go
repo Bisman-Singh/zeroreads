@@ -79,9 +79,15 @@ func (r *orgReader) alertRules(ctx context.Context) {
 			if d.DatasourceUID == "__expr__" || d.DatasourceUID == "-100" {
 				continue // server-side expressions do not read logs
 			}
-			uids, _ := r.resolve(map[string]any{"uid": d.DatasourceUID})
+			// The model's datasource carries the type, which tells a Loki datasource the credentials
+			// cannot list from one of another kind.
+			ref := map[string]any{"uid": d.DatasourceUID}
+			if m, ok := d.Model["datasource"].(map[string]any); ok {
+				ref["type"] = m["type"]
+			}
+			uids, _ := r.resolve(ref)
 			expr, _ := d.Model["expr"].(string)
-			r.add(fmt.Sprintf("%s:%s/%d", kind, rule.UID, i), uids, expr, false)
+			r.addOrGap(fmt.Sprintf("%s:%s/%d", kind, rule.UID, i), d.DatasourceUID, uids, expr)
 		}
 	}
 }
@@ -224,7 +230,7 @@ func (r *orgReader) correlations(ctx context.Context) {
 			}
 			ds, _ := r.resolve(c.TargetUID)
 			expr, _ := c.Config.Target["expr"].(string)
-			r.add("correlation:"+c.UID, ds, expr, false)
+			r.addOrGap("correlation:"+c.UID, c.TargetUID, ds, expr)
 		}
 		if len(resp.Correlations) == 0 || page*100 >= resp.TotalCount {
 			return
