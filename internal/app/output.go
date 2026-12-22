@@ -338,9 +338,9 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 	for _, r := range rf.Rules {
 		languages[r.ID] = r.Language
 	}
-	errorLike, err := automaton.Compile(cmp.Or(c.Policy.ErrorPattern, analyze.DefaultErrorPattern))
+	errorLike, err := c.errorLike()
 	if err != nil {
-		return nil, fmt.Errorf("policy.error_pattern: %w", err)
+		return nil, err
 	}
 	for _, r := range rf.Rules {
 		reasons, err := rf.readersOf(r, parsed, scoped, languages, text)
@@ -365,6 +365,20 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 	}
 	res.TextHidden = text.hidden
 	return res, nil
+}
+
+// errorPattern is policy.error_pattern, or the default when it is unset.
+func (c *Config) errorPattern() string {
+	return cmp.Or(c.Policy.ErrorPattern, analyze.DefaultErrorPattern)
+}
+
+// errorLike is the error pattern in force, compiled.
+func (c *Config) errorLike() (*automaton.Pattern, error) {
+	p, err := automaton.Compile(c.errorPattern())
+	if err != nil {
+		return nil, fmt.Errorf("policy.error_pattern: %w", err)
+	}
+	return p, nil
 }
 
 // errorLikeRule is why rule r's lines can be error-like, or "" when none can.

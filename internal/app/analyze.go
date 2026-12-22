@@ -169,10 +169,7 @@ func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
 	rep.Gaps = gaps
 
 	pol := analyze.Policy{Actions: c.Policy.Actions, SamplePercent: c.Policy.SamplePercent, Acknowledged: c.Policy.Acknowledge,
-		Exempt: c.Policy.Exempt, ErrorPattern: c.Policy.ErrorPattern, MinDailyBytes: c.Policy.MinDailyBytes}
-	if pol.ErrorPattern == "" {
-		pol.ErrorPattern = analyze.DefaultErrorPattern
-	}
+		Exempt: c.Policy.Exempt, ErrorPattern: c.errorPattern(), MinDailyBytes: c.Policy.MinDailyBytes}
 	if c.Runtime != "collector" {
 		var acts []string
 		for _, a := range pol.Actions {

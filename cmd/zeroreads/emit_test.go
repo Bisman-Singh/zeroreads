@@ -38,6 +38,7 @@ func TestEmitRefusesWhatTheConfigurationNoLongerAllows(t *testing.T) {
 	for name, c := range map[string]struct{ args []string }{
 		"vector under runtime collector": {[]string{"-c", cfg("vector", ""), "-format", "vector"}},
 		"exempt after analysis":          {[]string{"-c", cfg("exempt", "policy: {exempt: ["+id+"]}\n")}},
+		"error pattern after analysis":   {[]string{"-c", cfg("errors", "policy: {error_pattern: placed}\n")}},
 	} {
 		if err := runEmit(append(c.args, "-rules", rules, "-o", filepath.Join(d, "out.yaml"))); err == nil || !strings.Contains(err.Error(), "run analyze again") {
 			t.Errorf("%s: %v", name, err)

@@ -68,3 +68,47 @@ func TestEmitChecksTheCurrentConfiguration(t *testing.T) {
 		t.Fatalf("without rules emit changes nothing: %v", err)
 	}
 }
+
+// emit checks each rule against the error pattern in force, as verify does, so a rule saved under
+// another pattern is never enforced over lines the pattern in force protects.
+func TestEmitRefusesErrorLikeRules(t *testing.T) {
+	config := func(pattern string, show bool) *Config {
+		c := &Config{Runtime: "collector"}
+		c.Policy.Actions = []string{"dedupe"}
+		c.Policy.ErrorPattern = pattern
+		c.Output.ShowText = show
+		return c
+	}
+	rules := func(lang string) *RulesFile {
+		rf := oneRule()
+		rf.Rules[0].Language = lang
+		rf.Rules[0].ID = analyze.Candidate{Service: "a", Language: lang}.ID()
+		return rf
+	}
+	warn, info := `\A\{"level":50,"msg":"tick [0-9]+"\}\z`, `\A\{"level":30,"msg":"tick [0-9]+"\}\z`
+	for name, c := range map[string]struct {
+		cfg  *Config
+		rf   *RulesFile
+		want string
+	}{
+		"default pattern, plain line":       {config("", false), oneRule(), ""},
+		"default pattern, info number":      {config("", false), rules(info), ""},
+		"default pattern, error number":     {config("", false), rules(warn), "under the error pattern in force, lines can be error-like; run analyze again"},
+		"narrower pattern, error number":    {config(`fatal`, false), rules(warn), ""},
+		"wider pattern, plain line":         {config(`placed`, false), oneRule(), "under the error pattern in force, lines can be error-like; run analyze again"},
+		"wider pattern, shown example":      {config(`placed`, true), oneRule(), `lines can be error-like, e.g. "order placed id=`},
+		"pattern that does not compile":     {config(`(`, false), oneRule(), "policy.error_pattern"},
+		"default pattern, no rules at all":  {config("", false), &RulesFile{}, ""},
+		"wrong pattern, no rules to refuse": {config(`(`, false), &RulesFile{}, ""},
+	} {
+		err := CheckEmit(c.cfg, c.rf, "policy")
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("%s: %v", name, err)
+		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+			t.Errorf("%s: got %v, want %q", name, err, c.want)
+		case c.want != "" && !c.cfg.Output.ShowText && strings.Contains(err.Error(), "order placed"):
+			t.Errorf("%s: the line is quoted though output.show_text is off: %v", name, err)
+		}
+	}
+}
