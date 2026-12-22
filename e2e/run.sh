@@ -64,22 +64,23 @@ ${K} delete daemonset collector -n zeroreads-system --ignore-not-found --wait=tr
 ${K} wait --for=delete pod -l app=collector -n zeroreads-system --timeout=60s >/dev/null 2>&1 || true
 rm -f "${WORK}/out/"*.json
 
+# The node pulls each image on its first start, so every wait below allows for a slow registry.
 log "deploying loki"
 ${K} apply -f "${ROOT}/e2e/k8s/collector.yaml" >/dev/null # creates the namespace
 ${K} apply -f "${ROOT}/e2e/k8s/loki.yaml" >/dev/null
 ${K} rollout restart deployment/loki -n zeroreads-system >/dev/null
-${K} rollout status deployment/loki -n zeroreads-system --timeout=180s >/dev/null
+${K} rollout status deployment/loki -n zeroreads-system --timeout=900s >/dev/null
 
 log "deploying grafana"
 ${K} apply -f "${ROOT}/e2e/k8s/grafana.yaml" >/dev/null
 ${K} rollout restart deployment/grafana -n zeroreads-system >/dev/null
-${K} rollout status deployment/grafana -n zeroreads-system --timeout=240s >/dev/null
+${K} rollout status deployment/grafana -n zeroreads-system --timeout=900s >/dev/null
 
 log "deploying opensearch"
 ${K} apply -f "${ROOT}/e2e/k8s/opensearch.yaml" >/dev/null
 # A fresh cluster every run: audit indices and scale data from earlier runs would otherwise pile up.
 ${K} rollout restart deployment/opensearch deployment/opensearch-dashboards -n zeroreads-system >/dev/null
-${K} rollout status deployment/opensearch -n zeroreads-system --timeout=600s >/dev/null
+${K} rollout status deployment/opensearch -n zeroreads-system --timeout=900s >/dev/null
 ${K} rollout status deployment/opensearch-dashboards -n zeroreads-system --timeout=900s >/dev/null
 
 log "deploying vector and fluent bit"
@@ -87,8 +88,8 @@ ${K} -n zeroreads-system create configmap vector-config --from-file=vector.yaml=
 ${K} -n zeroreads-system create configmap fluent-bit-config --from-file=fluent-bit.yaml="${ROOT}/e2e/runtimes/fluent-bit.yaml" --dry-run=client -o yaml | ${K} apply -f - >/dev/null
 ${K} apply -f "${ROOT}/e2e/k8s/vector.yaml" -f "${ROOT}/e2e/k8s/fluent-bit.yaml" >/dev/null
 ${K} rollout restart daemonset/vector daemonset/fluent-bit -n zeroreads-system >/dev/null
-${K} rollout status daemonset/vector -n zeroreads-system --timeout=300s >/dev/null
-${K} rollout status daemonset/fluent-bit -n zeroreads-system --timeout=300s >/dev/null
+${K} rollout status daemonset/vector -n zeroreads-system --timeout=900s >/dev/null
+${K} rollout status daemonset/fluent-bit -n zeroreads-system --timeout=900s >/dev/null
 
 log "deploying collector"
 # Only the current Loki pod's logs: kubelet keeps earlier pods' log files, and their query-log
@@ -101,7 +102,7 @@ ${K} create namespace "${RUN_NS}" >/dev/null
 ${K} create configmap collector-config -n zeroreads-system --from-file=config.yaml="${WORK}/config.yaml" \
   --dry-run=client -o yaml | ${K} apply -f - >/dev/null
 ${K} rollout restart daemonset/collector -n zeroreads-system >/dev/null
-${K} rollout status daemonset/collector -n zeroreads-system --timeout=120s >/dev/null
+${K} rollout status daemonset/collector -n zeroreads-system --timeout=900s >/dev/null
 
 log "running generators (seed=${SEED}, count=${COUNT} per service)"
 for s in "${SERVICES[@]}"; do

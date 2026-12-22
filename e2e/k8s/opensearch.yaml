@@ -4,6 +4,7 @@ metadata:
   name: opensearch
   namespace: zeroreads-system
 spec:
+  progressDeadlineSeconds: 900 # as long as run.sh waits for it
   replicas: 1
   strategy: {type: Recreate} # never two of these at once on the one e2e node
   selector:
@@ -72,6 +73,7 @@ metadata:
   name: opensearch-dashboards
   namespace: zeroreads-system
 spec:
+  progressDeadlineSeconds: 900 # as long as run.sh waits for it
   replicas: 1
   strategy: {type: Recreate} # never two of these at once on the one e2e node
   selector:
