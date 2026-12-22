@@ -204,11 +204,25 @@ func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
 	if err := c.keepStreams(ctx, lc, recs, start, now); err != nil {
 		return nil, err
 	}
+	if err := c.keepDisjoint(ctx, recs, now); err != nil {
+		return nil, err
+	}
 	rep.Recommendations = recs
 	rep.Readers = summarizeReaders(recs)
 	rep.Pricing = pricing.Price{PerGB: c.Pricing.PerGB, PerMillionLines: c.Pricing.PerMillionLines, Currency: c.Pricing.Currency}
 	rep.total(now)
 	return rep, nil
+}
+
+// keepDisjoint blocks acting rules that can match the same lines as another. It has a deadline of its
+// own: one spent waiting for Loki would leave every pair unproven and block nearly all rules.
+func (c *Config) keepDisjoint(ctx context.Context, recs []analyze.Recommendation, now time.Time) error {
+	pairs, cancel := c.decisions(ctx, time.Now())
+	defer cancel()
+	if err := analyze.KeepDisjoint(pairs, recs, now); err != nil {
+		return err
+	}
+	return ctx.Err() // stopped: unproven pairs would mean nothing
 }
 
 // total adds up what the acting rules remove per day and month. A rule whose language holds a fixed
