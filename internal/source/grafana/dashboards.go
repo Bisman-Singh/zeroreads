@@ -180,7 +180,10 @@ func (r *orgReader) classicDashboard(uid string, spec map[string]any) {
 			if am == nil {
 				continue
 			}
-			ds, _ := r.resolve(am["datasource"])
+			ds, inherit := r.resolve(am["datasource"])
+			if inherit && len(ds) == 0 {
+				ds = r.defaultLoki() // an annotation without a datasource runs on the default one
+			}
 			expr, _ := am["expr"].(string)
 			if t, ok := am["target"].(map[string]any); ok {
 				if e, ok := t["expr"].(string); ok && e != "" {

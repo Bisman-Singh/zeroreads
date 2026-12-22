@@ -121,6 +121,23 @@ func TestDrilldownShortLinks(t *testing.T) {
 	}
 }
 
+// A classic annotation without a datasource runs on the default datasource, as a panel does. Found
+// by the bug hunt: it was dropped.
+func TestAnnotationOnTheDefaultDatasource(t *testing.T) {
+	res := readDocs(t, map[string]any{
+		"/api/datasources": []any{lokiDS},
+		"/apis/dashboard.grafana.app/v1/namespaces/default/dashboards": map[string]any{"items": []any{map[string]any{"metadata": map[string]any{"name": "d"},
+			"spec": map[string]any{"annotations": map[string]any{"list": []any{
+				map[string]any{"datasource": nil, "expr": `{service_name="checkout"} |= "deploy"`, "enable": true},
+				map[string]any{"datasource": map[string]any{"type": "grafana", "uid": "-- Grafana --"}, "enable": true},
+			}}}}}},
+	})
+	qs, _ := queriesAndGaps(res)
+	if qs["dashboard:d/annotation:0"] != `loki {service_name="checkout"} |= "deploy"` || len(qs) != 1 {
+		t.Errorf("queries %v", qs)
+	}
+}
+
 // mustParse is the first stream matcher of the query read at origin.
 func mustParse(t *testing.T, res Result, origin string) logql.Matcher {
 	t.Helper()
