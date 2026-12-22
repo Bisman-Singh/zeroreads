@@ -343,6 +343,9 @@ func runVerify(ctx context.Context, args []string) (int, error) {
 	for _, u := range res.Unchecked {
 		fmt.Printf("verify: could not check: %s\n", app.Printable(u))
 	}
+	if res.TextHidden {
+		defer fmt.Printf("verify: %s\n", app.HiddenTextNote)
+	}
 	if len(res.Violations) == 0 {
 		if len(res.Unchecked) > 0 {
 			fmt.Printf("verify: could not check the %d enforced rules; none is proven unsafe, so there is nothing to revert\n", len(rf.Rules))

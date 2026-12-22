@@ -32,6 +32,14 @@ type Config struct {
 	FluentBit FluentBitConfig `yaml:"fluentbit"`
 	Policy    PolicyConfig    `yaml:"policy"`
 	Pricing   PricingConfig   `yaml:"pricing"`
+	Output    OutputConfig    `yaml:"output"`
+}
+
+// OutputConfig says what verify prints.
+type OutputConfig struct {
+	// ShowText prints the log lines and query text verify's reasons and drift quote. They are left out
+	// by default: verify's output goes to CI logs and step summaries, which may be public.
+	ShowText bool `yaml:"show_text"`
 }
 
 // LokiConfig is the Loki that stores the logs being analysed.
