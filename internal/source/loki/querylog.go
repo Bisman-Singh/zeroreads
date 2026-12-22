@@ -125,7 +125,7 @@ func (q *QueryLog) EvidenceExpr() string { return q.Selector + queryLogLines }
 func (q *QueryLog) Read(ctx context.Context, start, end time.Time) (Result, error) {
 	// Executions are folded per component as they stream in: a query log can hold millions of lines.
 	r := &logReader{byComponent: map[string]executions{}, other: executions{}, seenAt: newCoverage(start, end)}
-	if err := q.Logs.EachWindow(ctx, q.Selector+queryLogLines, start, end, 5000, r.line); err != nil {
+	if err := q.Logs.EachWindow(ctx, q.Selector+queryLogLines, start, end, MaxLines, r.line); err != nil {
 		return Result{}, err
 	}
 	return r.result(), nil

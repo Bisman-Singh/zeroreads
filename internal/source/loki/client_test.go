@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -540,5 +541,154 @@ func TestQueryLogSkipsOnlyMarkerQueries(t *testing.T) {
 	}
 	if len(res.Queries) != 2 || res.Tails != 1 {
 		t.Fatalf("want the filtered query and the filtered tail as readers, got tails %d, queries %+v", res.Tails, res.Queries)
+	}
+}
+
+// grpcLimit is Loki's default gRPC message limit.
+const grpcLimit = 4 << 20
+
+// limitedLoki answers like fakeLoki, except that an answer larger than maxBody is refused by
+// refuse, as a querier fails to hand an answer above the gRPC message limit to the frontend.
+func limitedLoki(t *testing.T, lines []fakeLine, maxBody int, refuse func(http.ResponseWriter, *http.Request, int)) (*httptest.Server, *[]int) {
+	t.Helper()
+	inner := fakeLoki(t, lines, new(int))
+	t.Cleanup(inner.Close)
+	var asked []int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		asked = append(asked, limit)
+		req, _ := http.NewRequest(http.MethodGet, inner.URL+r.URL.RequestURI(), nil)
+		req.Header = r.Header
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		if len(body) > maxBody {
+			refuse(w, r, len(body))
+			return
+		}
+		w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &asked
+}
+
+// exhausted answers as a querier does when the gRPC hand-over fails outright.
+func exhausted(w http.ResponseWriter, _ *http.Request, n int) {
+	http.Error(w, fmt.Sprintf("rpc error: code = ResourceExhausted desc = grpc: received message larger than max (%d vs. %d)", n, grpcLimit), http.StatusInternalServerError)
+}
+
+// longLines are short lines, then a burst of long ones, then short ones again, many sharing a
+// timestamp, so pages shrink and grow across the read.
+func longLines() []fakeLine {
+	r := rand.New(rand.NewPCG(7, 8))
+	var lines []fakeLine
+	for i := 0; i < 9000; i++ {
+		size := 80
+		if i >= 3000 && i < 6000 {
+			size = 1200 + r.IntN(4000)
+		}
+		ts := int64(1000 + i/3) // three lines a timestamp
+		lines = append(lines, fakeLine{stream: []string{"a", "b"}[r.IntN(2)], ts: ts, line: fmt.Sprintf("%d %s", i, strings.Repeat("x", size))})
+	}
+	return lines
+}
+
+func wantExactly(t *testing.T, got []Entry, lines []fakeLine) {
+	t.Helper()
+	if len(got) != len(lines) {
+		t.Fatalf("got %d lines, want %d", len(got), len(lines))
+	}
+	g := multiset(got)
+	for _, l := range lines {
+		if k := fmt.Sprintf("%s|%d|%s", l.stream, l.ts, l.line); g[k] != 1 {
+			t.Fatalf("%.40s read %d times", k, g[k])
+		}
+	}
+	for i := 1; i < len(got); i++ {
+		if got[i].TS.Before(got[i-1].TS) {
+			t.Fatal("not oldest first")
+		}
+	}
+}
+
+// Found by the 0.1.2 reviews: pages of 5,000 lines are larger than Loki's default gRPC limit once
+// lines average about 840 bytes, and every such read failed.
+func TestPagesFitLokisMessageLimit(t *testing.T) {
+	lines := longLines()
+	srv, asked := limitedLoki(t, lines, grpcLimit, exhausted)
+	got, err := (&Client{Base: srv.URL}).QueryRange(context.Background(), `{s=~".+"}`, time.Unix(0, 0), time.Unix(0, 1<<40), 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantExactly(t, got, lines)
+	if slices.Max(*asked) <= (*asked)[0] {
+		t.Fatalf("pages never grew past the first: %v", *asked)
+	}
+}
+
+// Loki itself does not report the size: the querier's answer never reaches the frontend and the
+// request times out. A page that times out is asked again with half the lines.
+func TestPagesShrinkWhenAnAnswerTimesOut(t *testing.T) {
+	lines := longLines()
+	srv, asked := limitedLoki(t, lines, grpcLimit/4, func(w http.ResponseWriter, r *http.Request, _ int) { <-r.Context().Done() })
+	c := &Client{Base: srv.URL, HTTP: &http.Client{Timeout: 500 * time.Millisecond}}
+	var got []Entry
+	err := c.EachWindow(context.Background(), `{s=~".+"}`, time.Unix(0, 0), time.Unix(0, 1<<40), 5000, func(e Entry) error { got = append(got, e); return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantExactly(t, got, lines)
+	halved := false
+	for i := 1; i < len(*asked); i++ {
+		halved = halved || (*asked)[i] == (*asked)[i-1]/2
+	}
+	if !halved {
+		t.Fatalf("no page was halved: %v", *asked)
+	}
+}
+
+func TestSampleFitsLokisMessageLimit(t *testing.T) {
+	lines := longLines()[3000:6000]
+	srv, _ := limitedLoki(t, lines, grpcLimit, exhausted)
+	got, err := (&Client{Base: srv.URL}).Sample(context.Background(), `{s=~".+"}`, time.Unix(0, 0), time.Unix(0, 1<<40), 2000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2000 || len(multiset(got)) != 2000 {
+		t.Fatalf("got %d lines, %d distinct, want 2000", len(got), len(multiset(got)))
+	}
+}
+
+// When even one line is refused, the error names the cause and the Loki settings to change.
+func TestPageRefusedAtEverySizeNamesTheLimit(t *testing.T) {
+	srv, asked := limitedLoki(t, longLines(), 0, exhausted)
+	_, err := (&Client{Base: srv.URL}).QueryRange(context.Background(), `{s=~".+"}`, time.Unix(0, 0), time.Unix(0, 1<<40), 5000)
+	if err == nil || !strings.Contains(err.Error(), "grpc_server_max_recv_msg_size") || !strings.Contains(err.Error(), "larger than max") {
+		t.Fatalf("got %v", err)
+	}
+	if last := (*asked)[len(*asked)-1]; last != 1 {
+		t.Fatalf("gave up at %d lines, want 1: %v", last, *asked)
+	}
+}
+
+// The query log is read the same way: busy query logs hold long lines.
+func TestQueryLogFitsLokisMessageLimit(t *testing.T) {
+	base := time.Now().Add(-time.Hour).UnixNano()
+	var lines []fakeLine
+	for i := 0; i < 3000; i++ {
+		q := fmt.Sprintf(`sum(count_over_time({service_name=\"svc%d\"} |= \"%s\" [5m]))`, i%40, strings.Repeat("y", 1500))
+		lines = append(lines, fakeLine{"loki", base + int64(i)*1000, `level=info caller=metrics.go:340 component=frontend org_id=fake query_type=metric query="` + q + `"`})
+	}
+	srv, _ := limitedLoki(t, lines, grpcLimit, exhausted)
+	res, err := (&QueryLog{Logs: &Client{Base: srv.URL}, Selector: `{s="loki"}`}).Read(context.Background(), time.Unix(0, base-1), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Lines != 3000 || len(res.Queries) != 40 {
+		t.Fatalf("lines %d, queries %d", res.Lines, len(res.Queries))
 	}
 }

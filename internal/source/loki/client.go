@@ -134,6 +134,24 @@ func (e *HTTPError) Error() string { return fmt.Sprintf("loki: HTTP %d: %s", e.S
 // be read.
 var ErrTruncated = errors.New("loki: more lines share one timestamp than the largest page allowed")
 
+// MaxLines is the most lines one page asks for: Loki's limits_config.max_entries_limit_per_query
+// refuses more by default.
+const MaxLines = 5000
+
+// Pages are sized by bytes as well as lines. A querier whose answer is larger than Loki's gRPC
+// message limit, 4 MB by default, cannot hand it to the frontend, and the request times out instead
+// of failing. firstPage is the first page of a read, before any line has been seen; later pages aim
+// for pageBytes, a quarter of that limit, measured on the lines read so far.
+const (
+	firstPage = 500
+	pageBytes = 1 << 20
+)
+
+// sizeHint names the Loki settings behind a page that fails at every size.
+const sizeHint = "Loki answers a page larger than its gRPC message limit with a timeout: raise " +
+	"server.grpc_server_max_recv_msg_size and server.grpc_server_max_send_msg_size, 4 MB by default, " +
+	"if lines are that long; otherwise the query takes longer than limits_config.query_timeout"
+
 // QueryWindow reads [start, end) in consecutive chunks of at most c.Chunk.
 func (c *Client) QueryWindow(ctx context.Context, query string, start, end time.Time, pageSize int) ([]Entry, error) {
 	var out []Entry
@@ -144,12 +162,13 @@ func (c *Client) QueryWindow(ctx context.Context, query string, start, end time.
 // EachWindow calls fn for every line of [start, end), oldest first, in chunks of at most c.Chunk,
 // without holding more than one page in memory.
 func (c *Client) EachWindow(ctx context.Context, query string, start, end time.Time, pageSize int, fn func(Entry) error) error {
+	p := c.pager(query, pageSize)
 	for s := start; s.Before(end); s = s.Add(c.chunk()) {
 		e := s.Add(c.chunk())
 		if e.After(end) {
 			e = end
 		}
-		if err := c.Each(ctx, query, s, e, pageSize, fn); err != nil {
+		if err := p.each(ctx, s, e, fn); err != nil {
 			return fmt.Errorf("window %s..%s: %w", s.Format(time.RFC3339), e.Format(time.RFC3339), err)
 		}
 	}
@@ -165,14 +184,30 @@ func (c *Client) QueryRange(ctx context.Context, query string, start, end time.T
 	return out, nil
 }
 
-// Each calls fn for every line of a log query in [start, end), oldest first, paging forward by
-// time. A page never splits the lines of one timestamp: the last timestamp of a full page is re-read
-// by the next page, and a timestamp holding more lines than a page is read on its own with a larger
-// limit.
+// Each calls fn for every line of a log query in [start, end), oldest first, in pages of at most
+// pageSize lines, MaxLines when it is 0, that shrink when lines are long. A page never splits the lines
+// of one timestamp: the last timestamp of a full page is re-read by the next page, and a timestamp
+// holding more lines than a page is read on its own with a larger limit.
 func (c *Client) Each(ctx context.Context, query string, start, end time.Time, pageSize int, fn func(Entry) error) error {
+	return c.pager(query, pageSize).each(ctx, start, end, fn)
+}
+
+// pager reads one query page by page, sizing each page from the lines read before it.
+type pager struct {
+	c     *Client
+	query string
+	max   int // the most lines one page may ask for
+	limit int // lines the next page asks for
+}
+
+func (c *Client) pager(query string, pageSize int) *pager {
 	if pageSize <= 0 {
-		pageSize = 5000
+		pageSize = MaxLines
 	}
+	return &pager{c: c, query: query, max: pageSize, limit: min(firstPage, pageSize)}
+}
+
+func (p *pager) each(ctx context.Context, start, end time.Time, fn func(Entry) error) error {
 	emit := func(es []Entry) error {
 		for _, e := range es {
 			if err := fn(e); err != nil {
@@ -183,11 +218,11 @@ func (c *Client) Each(ctx context.Context, query string, start, end time.Time, p
 	}
 	cursor := start
 	for cursor.Before(end) {
-		page, err := c.page(ctx, query, cursor, end, pageSize)
+		page, asked, err := p.next(ctx, cursor, end, p.max)
 		if err != nil {
 			return err
 		}
-		if len(page) < pageSize {
+		if len(page) < asked {
 			return emit(page)
 		}
 		last := page[len(page)-1].TS
@@ -204,28 +239,82 @@ func (c *Client) Each(ctx context.Context, query string, start, end time.Time, p
 			cursor = last
 			continue
 		}
-		// The whole page is one timestamp: read that nanosecond alone until it fits.
-		for limit := pageSize * 2; ; limit *= 2 {
-			if limit > c.maxPage() {
-				return ErrTruncated
-			}
-			all, err := c.page(ctx, query, last, last.Add(time.Nanosecond), limit)
-			if err != nil {
-				return err
-			}
-			if len(all) < limit {
-				if err := emit(all); err != nil {
-					return err
-				}
-				break
-			}
+		all, err := p.crowded(ctx, last, asked)
+		if err != nil {
+			return err
+		}
+		if err := emit(all); err != nil {
+			return err
 		}
 		cursor = last.Add(time.Nanosecond)
 	}
 	return nil
 }
 
-func (c *Client) page(ctx context.Context, query string, start, end time.Time, limit int) ([]Entry, error) {
+// crowded reads every line of one nanosecond, which holds at least asked lines, alone with a
+// doubling limit until they fit. They must come in one answer, so a size failure is final.
+func (p *pager) crowded(ctx context.Context, ts time.Time, asked int) ([]Entry, error) {
+	for limit := asked * 2; ; limit *= 2 {
+		if limit > p.c.maxPage() {
+			return nil, ErrTruncated
+		}
+		all, _, err := p.c.page(ctx, p.query, ts, ts.Add(time.Nanosecond), limit)
+		if mayBeTooLarge(ctx, err) {
+			return nil, fmt.Errorf("loki: %d or more lines share the timestamp %s and cannot be read in one answer: %w; %s", limit/2, ts.Format(time.RFC3339Nano), err, sizeHint)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if len(all) < limit {
+			return all, nil
+		}
+	}
+}
+
+// next reads one page of at most want lines from start. A page that may have failed for its size is
+// asked again with half the lines, and no later page asks for as many. It returns the lines and how
+// many were asked for, so a short page shows the range is exhausted.
+func (p *pager) next(ctx context.Context, start, end time.Time, want int) ([]Entry, int, error) {
+	for {
+		asked := min(p.limit, want)
+		page, size, err := p.c.page(ctx, p.query, start, end, asked)
+		if err == nil {
+			if len(page) > 0 {
+				p.limit = min(max(pageBytes*len(page)/max(size, 1), 1), p.max)
+			}
+			return page, asked, nil
+		}
+		if !mayBeTooLarge(ctx, err) {
+			return nil, 0, err
+		}
+		if asked == 1 {
+			return nil, 0, fmt.Errorf("loki: a page failed even at one line: %w; %s", err, sizeHint)
+		}
+		p.max = asked / 2
+		p.limit = p.max
+	}
+}
+
+// mayBeTooLarge reports whether a failed page may have been refused for its size. Loki rarely says
+// so: the querier cannot hand over an answer above the gRPC message limit and the request times out.
+func mayBeTooLarge(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	var ne net.Error
+	if (errors.As(err, &ne) && ne.Timeout()) || errors.Is(err, fetch.ErrTooLarge) {
+		return true
+	}
+	var he *HTTPError
+	if !errors.As(err, &he) {
+		return false
+	}
+	return he.Status == http.StatusGatewayTimeout ||
+		he.Status >= 500 && (strings.Contains(he.Body, "larger than max") || strings.Contains(he.Body, "ResourceExhausted"))
+}
+
+// page reads one page and returns its lines and the size of the answer.
+func (c *Client) page(ctx context.Context, query string, start, end time.Time, limit int) ([]Entry, int, error) {
 	q := url.Values{}
 	q.Set("query", query)
 	q.Set("direction", "forward")
@@ -234,21 +323,21 @@ func (c *Client) page(ctx context.Context, query string, start, end time.Time, l
 	q.Set("end", strconv.FormatInt(end.UnixNano(), 10))
 	body, err := c.get(ctx, "/loki/api/v1/query_range", q)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	page, err := decodeStreams(body)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	// A line outside the requested range (a misbehaving proxy or cache) would move the paging cursor
 	// backwards and repeat pages forever, or count lines twice.
 	for _, e := range page {
 		if e.TS.Before(start) || !e.TS.Before(end) {
-			return nil, fmt.Errorf("loki: a line at %s is outside the requested range %s..%s", e.TS.Format(time.RFC3339Nano), start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano))
+			return nil, 0, fmt.Errorf("loki: a line at %s is outside the requested range %s..%s", e.TS.Format(time.RFC3339Nano), start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano))
 		}
 	}
 	sort.SliceStable(page, func(i, j int) bool { return page[i].TS.Before(page[j].TS) })
-	return page, nil
+	return page, len(body), nil
 }
 
 func decodeStreams(body []byte) ([]Entry, error) {
@@ -376,10 +465,24 @@ func (c *Client) LabelNames(ctx context.Context, selector string, start, end tim
 	return resp.Data, nil
 }
 
-// Sample returns at most limit lines of a log query in [start, end), oldest first, in one request.
-// It is for bounded samples; use QueryRange to read everything.
+// Sample returns at most limit lines of a log query in [start, end), oldest first, in pages sized
+// like Each's. It is for bounded samples: lines sharing a timestamp with the end of a page may be
+// left out. Use QueryRange to read everything.
 func (c *Client) Sample(ctx context.Context, query string, start, end time.Time, limit int) ([]Entry, error) {
-	return c.page(ctx, query, start, end, limit)
+	p := c.pager(query, limit)
+	var out []Entry
+	for cursor := start; len(out) < limit && cursor.Before(end); {
+		page, asked, err := p.next(ctx, cursor, end, limit-len(out))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, page...)
+		if len(page) < asked {
+			break
+		}
+		cursor = page[len(page)-1].TS.Add(time.Nanosecond)
+	}
+	return out, nil
 }
 
 // authorize adds the tenant and credentials to req.
