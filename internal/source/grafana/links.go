@@ -68,10 +68,15 @@ func decodeState(raw string, out any) error {
 // exploreParams are the link parameters that hold Explore's queries: the current format and the older one.
 var exploreParams = []string{"panes", "left", "right"}
 
+var errRepeated = errors.New("the link holds it more than once")
+
 // exploreLink reads the queries of an Explore link. found reports whether it held any, and why lists what
 // could not be read.
 func (r *orgReader) exploreLink(origin string, q url.Values) (found bool, why []error) {
 	for _, param := range exploreParams {
+		if len(q[param]) > 1 {
+			why = append(why, fmt.Errorf("%s: %w", param, errRepeated))
+		}
 		raw := q.Get(param)
 		if raw == "" {
 			continue
@@ -146,10 +151,10 @@ func (r *orgReader) exploreQuery(origin string, paneRef any, q map[string]any) {
 // linkPage splits a link to Explore or to Logs Drilldown into the page and its parameters. What comes
 // before the page can be anything: a host, a sub-path or a template variable. The other apps have pages
 // named explore too, and those are none of these.
-var linkPage = regexp.MustCompile(`\A((?:[^?#]*?/)?)(a/grafana-lokiexplore-app(?:/[^?#]*)?|explore/?)\?([^#]*)`)
+var linkPage = regexp.MustCompile(`\A((?:[^?#]*?/)??)(a/grafana-lokiexplore-app(?:/[^?#]*)?|explore/?)\?([^#]*)`)
 
-// otherApp matches the path of an app page.
-var otherApp = regexp.MustCompile(`(?:\A|/)a/`)
+// otherApp matches the path of an app page, which has the app's ID after a/.
+var otherApp = regexp.MustCompile(`(?:\A|/)a/[^/]+/`)
 
 // maxLinks bounds the links read in one object. maxLinkCopies and spareLinkBytes bound the bytes of
 // links read in it, for text of its own size: links can overlap, since a link's parameters can hold
@@ -163,6 +168,7 @@ const (
 
 var (
 	errManyLinks = errors.New("it holds more links to Explore or Logs Drilldown than are read in one object, so what the rest of them read is unknown")
+	errUnread    = errors.New("a link in a form that is not read")
 	errRedirects = errors.New("a link to Explore or Logs Drilldown is encoded inside too many other links")
 )
 
@@ -171,6 +177,7 @@ type linkReader struct {
 	r       *orgReader
 	origin  string
 	n       int // the links read
+	pages   int // the links to a page that is known, another app's included
 	bytes   int // the bytes of links that may still be read
 	over    bool
 	why     []error
@@ -229,6 +236,7 @@ func (l *linkReader) page(link string) (ok bool) {
 	if m == nil {
 		return false
 	}
+	l.pages++
 	if otherApp.MatchString(m[1]) {
 		return true
 	}
@@ -241,7 +249,7 @@ func (l *linkReader) page(link string) (ok bool) {
 	case err != nil:
 		l.why = append(l.why, err)
 	case strings.HasPrefix(m[2], drilldownApp):
-		if filters := q["var-filters"]; len(filters) > 0 && filters[0] != "" && !l.r.drilldown(at, m[2], q) {
+		if filters := q["var-filters"]; strings.Join(filters, "") != "" && !l.r.drilldown(at, m[2], q) {
 			l.why = append(l.why, errDrilldown)
 		}
 	default:
@@ -286,6 +294,7 @@ func (l *linkReader) link(link string, redirects int) {
 // are each read to that end, so none is cut short.
 func (l *linkReader) text(text string) {
 	text = html.UnescapeString(text)
+	checked := 0
 	for _, at := range textLink.FindAllStringIndex(text, -1) {
 		end, open := at[1], 0
 		for end < len(text) && end-at[0] <= l.bytes && !strings.ContainsRune(" \t\r\n\"'<>", rune(text[end])) {
@@ -299,9 +308,22 @@ func (l *linkReader) text(text string) {
 			}
 			end++
 		}
+		pages := l.pages
 		if l.link(text[at[0]:end], 0); l.done() {
 			return
 		}
+		if l.pages > pages && end > checked {
+			l.unread(text[min(checked, at[0]):at[0]])
+			checked = end
+		}
+	}
+	l.unread(text[checked:])
+}
+
+// unread records text that holds a link with a query to either page when no page was read from it.
+func (l *linkReader) unread(text string) {
+	if !l.done() && unreadPage.MatchString(text) {
+		l.why = append(l.why, errUnread)
 	}
 }
 
@@ -336,12 +358,15 @@ func (l *linkReader) walk(v any, field string) {
 			l.walk(e, field)
 		}
 	case string:
-		if !strings.Contains(v, "explore") {
+		if !strings.Contains(strings.ToLower(v), "explore") {
 			return
 		}
 		l.bytes += maxLinkCopies * len(v)
 		if slices.Contains(urlFields, field) {
-			l.link(v, 0)
+			pages := l.pages
+			if l.link(v, 0); l.pages == pages {
+				l.unread(v)
+			}
 		} else {
 			l.text(v)
 		}
@@ -351,6 +376,10 @@ func (l *linkReader) walk(v any, field string) {
 // textLink finds where a link to either page starts in text, its question mark written as it is or
 // percent-encoded once or more. encodedPage finds the encoded form alone.
 var (
-	textLink    = regexp.MustCompile("[^\\s\"'<>()\\[\\]`?]*(?:explore(?:/|%(?:25)*2[Ff])?|a/grafana-lokiexplore-app[^\\s\"'<>()\\[\\]`?]*)(?:\\?|%(?:25)*3[Ff])")
+	textLink = regexp.MustCompile("[^\\s\"'<>()\\[\\]`?]*(?:explore(?:/|%(?:25)*2[Ff])?|a/grafana-lokiexplore-app[^\\s\"'<>()\\[\\]`?]*)(?:\\?|%(?:25)*3[Ff])")
+	// unreadPage finds a link to either page that carries a query, however it is written. The name of the
+	// Explore page stands alone, so a page such as how-to-explore is none.
+	unreadPage = regexp.MustCompile(`(?i)(?:(?:\A|[^a-z0-9_-]|%(?:25)*[0-9a-f]{2})explore(?:/|%(?:25)*2f)?|grafana-lokiexplore-app[^\s"'<>?]*?)(?:\?|%(?:25)*3f)` +
+		`(?:[^\s"'<>]*?(?:&|%(?:25)*26))?(?:panes|left|right|var-filters)(?:=|%(?:25)*3d)`)
 	encodedPage = regexp.MustCompile(`explore[^?&]*%(?:25)*3[Ff]`)
 )
