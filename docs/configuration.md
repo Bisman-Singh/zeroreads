@@ -9,6 +9,9 @@ is empty is a gap that names the setting. zeroreads never sends an empty credent
 zeroreads checks the names it writes into queries and pipeline programs. Label and field names are plain
 names, Vector paths are VRL paths and Fluent Bit keys are plain record keys.
 
+A pipeline config is required under `collector`, `vector` or `fluentbit`, even for the report. Promtail and
+Alloy are not supported.
+
 The values below are examples. A comment names the default where there is one, and every on or off setting
 is off unless you turn it on.
 
@@ -24,7 +27,7 @@ scope:
   otel_attribute: service.name   # default; resource attribute naming a rule's scope in the pipeline
   loki_label: service_name       # default; how Loki stores it. Collector rules and Telemetry Policies
                                  # remove lines by otel_attribute, and readers are judged by loki_label,
-                                 # so set both or neither. Vector and Fluent Bit remove by their own
+                                 # so change both or neither. Vector and Fluent Bit remove by their own
                                  # scope_path and scope_key, which must name the same thing as loki_label
   services: []                   # empty: every value of the label. When Loki's own logs are in the same
                                  # Loki, list your services here and leave Loki's own out. List each once
@@ -52,10 +55,12 @@ evidence:
   window: 30d                    # default
   max_silence: 6h                # default, at least 1m; the longest stretch the query log may go without
                                  # a line, or an OpenSearch audit log without a request. Raise it if
-                                 # nobody queries for longer, such as at night
+                                 # nobody queries for longer, such as at night. It does not cover the
+                                 # start of the window: a log whose first line comes too late there is
+                                 # the querylog-window gap, whatever is set here
   query_log:
-    enabled: true                # Loki's own logs, collected into a Loki; Loki 3.7.8 logs every range
-                                 # and instant query at info level with its default settings
+    enabled: true                # Loki's own logs, collected into a Loki; Loki 3.7.8 logs range and
+                                 # instant queries at info level with its default settings
     url: ""                      # a Loki that stores Loki's own logs (default: loki.url)
     selector: '{service_name="loki"}'
     prove_live: true             # send a marker query and wait until it shows up
@@ -160,9 +165,12 @@ policy:
   error_pattern: ""              # default: error-like words, levels of warning or above in their short
                                  # forms, coloured or as a prefix such as klog's, [E] or <3>, exception
                                  # and error class names, panics, crashes, numeric levels in a JSON body
-                                 # or as level=50, and a JSON level of W, E or F. A
-                                 # pattern here replaces it. verify and emit check every rule against
-                                 # the pattern in force. The runtime guard is unchanged
+                                 # or as level=50, and a JSON level of W, E or F. A variable part of
+                                 # mixed-case letters, such as a random ID, can spell an exception name,
+                                 # so it blocks too. A pattern here replaces the default, and one of
+                                 # whole words, such as (?i)\b(?:error|warn|fatal)\b, lets such IDs
+                                 # through. verify and emit check every rule against the pattern in
+                                 # force. The runtime guard is unchanged
   min_daily_bytes: 0
 
 output:
@@ -336,7 +344,8 @@ gap fails every rule with exit code 3.
   `Dated`. A rule that lists several dates names them there, such as `2026-11-30 or 2026-12-01`.
   `upper_bound_bytes_per_day` and `upper_bound_monthly_cost` are the parts of the two figures that come from
   dedupe and rollup rules, which may remove much less. Each such rule has `UpperBound`. A rule blocked
-  because it overlaps an acting one names it in `Overlaps`.
+  because it overlaps an acting one names it in `Overlaps`. An accepted gap has `Acknowledged`. `no_lines`
+  names the services without log lines, and `label_hint` the values of the scope label.
 - `rules.json` holds the acting rules, for `emit`, `verify`, `rewrite` and `reconcile`.
 
 `report.md`, `report.json` and `rules.json` quote log lines and queries. Treat them like the logs they
@@ -356,9 +365,12 @@ config, the rules file, the `-deployed` file, a file in `config_files` or a `ca_
 `emit` warns on stderr when the rules were decided longer ago than `evidence.window`, since a reader added
 since is unknown to them. Run `verify` on them first.
 
-The pipeline config grows with the rules. In a test, 50 Collector rules in enforce mode took about 560 kB.
-A Kubernetes ConfigMap holds 1 MiB, so about 90 such rules fit in one. The Helm chart for `verify` keeps
-the rules, the files and the `deployed` value in one ConfigMap, so there fewer fit.
+The pipeline config grows with the rules. In a test, a Collector rule in enforce mode took about 11 kB. A
+Kubernetes ConfigMap holds 1 MiB, so about 90 such rules fit in one. The Helm chart for `verify` keeps the
+config, the rules, the files and the `deployed` value in one ConfigMap, so there fewer fit. The chart
+refuses values that are too large. Then leave `deployed` empty and run `verify -deployed` where you deploy
+the pipeline config. The Collector's own ConfigMap has the same limit. If its config does not fit, enforce
+fewer rules.
 
 `analyze` sees only lines that are still stored. Lines an enforced rule removes are not in Loki, so a new
 analysis cannot find that rule again. Keep the `rules.json` you enforce.
@@ -366,8 +378,9 @@ analysis cannot find that rule again. Keep the `rules.json` you enforce.
 ## Verify output
 
 `verify` prints a reason for every rule that is no longer safe, what it could not check, and drift. It
-writes the same to the step summary when it runs in GitHub Actions, except drift, and to the file `-json`
-names.
+writes the same to the file `-json` names. In GitHub Actions it also writes a step summary, without drift.
+On GitHub's hosted runners the image's user cannot write that file. `verify` then says so on stderr, and
+the log and the exit code are the same.
 
 A reason names the reader, where it is stored and how many parts of its query are not modelled. Unless
 `output.show_text` is true, `verify` leaves out log lines, query text, what a source answered and the query
@@ -380,6 +393,9 @@ and then one of these:
 - the file they were written to, with `-o FILE`
 - that they are printed below as a rules file, with `-o -` and `output.show_text: true`
 - that no other rule is left, so the revert is your pipeline config without zeroreads rules
+
+When gaps alone fail the rules, the last line says that no reader was found. Fix each gap or acknowledge it,
+and run `verify` again before you revert anything.
 
 **Exit 3, the deployed config differs.** With `-deployed`, a pipeline config that is not the one `emit`
 writes fails the check. It is no reason to revert a rule. Emit and deploy again. If someone changed the
@@ -402,10 +418,11 @@ The `-json` file has these fields:
 | Field | Holds |
 |---|---|
 | `violations` | the rules that are no longer safe, with the reasons |
+| `gaps_only` | true when gaps alone fail the rules and no reader was found |
 | `keep` | the other rules, whole, only with `output.show_text: true`; otherwise null |
 | `keep_ids` | the IDs of the other rules, when `keep` is null; left out when there is none |
 | `deployed_mode`, `deployed_diffs` | how the deployed config differs from the emitted one, and in which mode they were compared; the mode is left out when the config is equally far from both |
 | `unchecked` | what could not be checked |
-| `drift`, `drift_unmeasured` | drift per rule, or why it could not be measured |
+| `drift`, `drift_unmeasured` | drift per rule, or why it could not be measured; its `template` is empty unless `output.show_text` is true |
 | `dated` | the rules that hold a fixed date and that `emit` leaves out by default |
 | `text_hidden` | true when log lines or query text were left out |

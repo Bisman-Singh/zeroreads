@@ -159,16 +159,18 @@ these holds:
 - A sampled line has a level of warning or above, in Loki's labels, structured metadata or record fields.
 - A sampled record has a value in its `error`, `err`, `exception`, `exception.type` or `exception.message`
   field. Values such as null, false, 0 or an empty string are no error.
-- Loki holds any line of the rule at a level of warning or above. All stored lines are counted, so a rare
-  error blocks its rule even when no sampled line shows it. Loki cannot tell the level of every line. Where
-  `detected_level` is missing or unknown, only the text, the sampled fields and the runtime guard protect it.
+- Loki holds a line of the rule at a level of warning or above in the discovery window. All its lines there
+  are counted, 24 hours by default, so one error blocks the rule even when no sampled line shows it. An
+  older error does not. Loki cannot tell the level of every line. Where `detected_level` is missing or
+  unknown, only the text, the sampled fields and the runtime guard protect it.
 
 Every Collector, Vector and Fluent Bit rule also carries a runtime guard, whatever the analysis saw. A
 record never matches a rule, so it is neither measured as removable nor removed, when:
 
 - a level field says warning or worse, or `severity_number` is WARN or above
 - one of the error fields above holds an error. On Fluent Bit an error field counts when it is text or an
-  object with a message
+  object with a message. A number or `true` there does not stop the rule, though the analysis counts it when
+  it samples one
 - its text has a level in the first 64 characters, or a coloured level, an exception name, a crash or a JSON
   body's severe level, as a number or a single letter, anywhere
 
@@ -182,7 +184,8 @@ Numeric levels count in both checks: 0 to 4, as syslog and GELF write warning an
 and bunyan do, and 300 or more, as Monolog and Google Cloud do. They count in a level field, and anywhere in
 the line as a JSON body's `level`, `lvl`, `severity`, `loglevel`, `log.level` or journald's `PRIORITY`. The
 letters W, E and F count there too, and in MongoDB's `s`. 5 to 39 do not count, so Python's levelno 30 is not
-recognised. 100 to 299 do not count either: they are debug, info and notice for Monolog and Google Cloud.
+recognised. 100 to 299 do not count either. They are debug and info for Monolog and Google Cloud, and notice
+for Monolog. Google Cloud's notice is 300, so it counts as a warning.
 
 A line that names no level, exception or crash is judged only by its readers. A bare stack frame such as
 `at com.example.Charge.run(Charge.java:42)` is one. If nobody reads it, a rule can remove it while the
@@ -201,8 +204,8 @@ with `-c` no longer allows: an action taken out of `policy.actions`, a rule exem
 lines can be error-like under the error pattern in force. For a runtime it also refuses a `-format` other
 than the configured `runtime`, whose destinations were never checked, and a pipeline that now has gaps the
 policy does not acknowledge. It refuses rules made for another scope label or attribute too, and a scope
-that names only one of the two where rules remove lines by the attribute. Rules with a fixed date are left
-out unless `-include-dated` is passed.
+that changes only one of the two from its default where rules remove lines by the attribute. Rules with a
+fixed date are left out unless `-include-dated` is passed.
 
 **Removal is exact and reproducible.** Every runtime's output is checked against that runtime's real
 engine: every event or record delivered, removed, sampled or collapsed is compared with the
@@ -254,11 +257,17 @@ A run stops deciding at `evaluation.deadline`. analyze then counts the undecided
   as a klog prefix or an ISO timestamp, so it stops matching once that date has passed. When the report
   recognises the date, it names it and leaves the rule out of the daily and monthly figures. `emit` leaves
   it out unless `-include-dated` is passed. A rule with rewrites is still emitted, so its rewritten queries
-  keep their numbers. Lines with a later date pass through untouched. These forms are not recognised, so
-  check large rules for them: `2026.12.22` or `20261222` as a plain word in a line, `20261222081422`,
-  hourly and monthly names such as `logs-2026.12.22.08` and `logs-2026.12`, a date in a path such as
-  `/2026.12.22/`, and month names in other languages. With a discovery window of 16 days or more, a rule
-  that holds dates may not be marked either.
+  keep their numbers. Lines with a later date pass through untouched. Some forms are not recognised, so
+  check large rules for a date. Among them are:
+  - two-digit years such as `26/12/22`, and dates without a year or a day such as `22/12` and `2026-12`
+  - epoch times in microseconds or nanoseconds, and week dates such as `2026W52`
+  - `2026.12.22` or `20261222` as a plain word in a line, and `20261222081422`
+  - hourly and monthly names such as `logs-2026.12.22.08` and `logs-2026.12`
+  - a date with dots in a path, such as `/2026.12.22/`
+  - month names in other languages
+
+  With a discovery window longer than a week, an index name with an older date, such as `logs-2026.12.12`,
+  may not be marked either. From 16 days on, nor may a rule that holds many dates.
 - **analyze sees only what is still stored.** Lines an enforced rule removes are not in Loki, so a new
   analysis cannot find that rule again. Keep the `rules.json` you enforce.
 - **Some stored queries cannot be seen.** Saved queries in Grafana Enterprise and Cloud, and searches Logs

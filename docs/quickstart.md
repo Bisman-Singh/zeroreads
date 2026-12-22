@@ -4,8 +4,9 @@ From nothing to a report of the log lines nobody reads. The report only reads. R
 it, and is experimental until a real cluster outside this project has run it.
 
 Expect every rule to be blocked at first. A new query log does not cover the 30-day evidence window yet.
-With Grafana configured, there is always the query history gap to acknowledge, and one more for each
-tracing datasource that links to this Loki. The table at the end says how to clear each gap.
+With Grafana configured, there is always the query history gap to acknowledge. A service account token
+always adds the `grafana-orgs` gap. Each tracing datasource that links to this Loki adds one more. The
+table at the end says how to clear each gap.
 
 ## 1. Install
 
@@ -21,8 +22,8 @@ Or build from source: `go build ./cmd/zeroreads` (Go 1.27.5).
 
 ## 2. Let Loki record what is read
 
-The strongest evidence is Loki's own query log. With its default settings, Loki 3.7.8 logs every range and
-instant query at info level, so there is nothing to switch on for them. Collect Loki's own logs, at info
+The strongest evidence is Loki's own query log. With its default settings, Loki 3.7.8 logs range and
+instant queries at info level, so there is nothing to switch on for them. Collect Loki's own logs, at info
 level, into a Loki that zeroreads can query.
 
 If Loki runs the pattern ingester, Logs Drilldown sends pattern requests. Loki logs those only with this
@@ -44,9 +45,11 @@ These logs have a cost of their own, because Loki logs every query zeroreads sen
 
 ## 3. Write zeroreads.yaml
 
-This is the smallest useful configuration for an OpenTelemetry Collector pipeline. analyze reads the
-pipeline too, because a rule can act only when every destination after the enforcement point is accounted
-for:
+zeroreads needs the config of an OpenTelemetry Collector, Vector or Fluent Bit pipeline, even for the
+report. Promtail and Alloy are not supported. A rule can act only when every destination after the
+enforcement point is accounted for, so analyze reads the pipeline too.
+
+This is the smallest useful configuration for a Collector pipeline:
 
 ```yaml
 loki:
@@ -67,8 +70,9 @@ collector:
   after: batch                     # rules act after this processor
   measure_exporters: [otlp_http/metrics]    # receive the per-rule measurements as delta sums
   aggregate_exporters: [otlp_http/metrics]  # receive the counters that replace aggregated lines
-                                   # both need an exporter that accepts delta temporality: OTLP to a
-                                   # backend that does, or a file exporter; Prometheus is refused
+                                   # both must already be in collector.yaml and accept delta
+                                   # temporality: OTLP to a backend that does, or a file exporter;
+                                   # Prometheus is refused
   sinks:
     otlp_http/loki: {loki: true}   # every exporter after the enforcement point, accounted for
 ```
@@ -103,17 +107,19 @@ The container must be able to reach the Loki and Grafana URLs in `zeroreads.yaml
 Read `out/report.md`. Every template that got a rule has a section. It shows the exact pattern the rule
 would remove and its volume. Then it shows an action, or the reasons the rule is blocked, with the query
 that reads it and a sample line that query would return. Templates without a rule are listed at the end
-with the reason.
+with the reason. If a service has no log lines in the window, the report says so and lists the values of
+the label in your Loki.
 
 Expect few rules to act at first, even without gaps. Queries you run yourself, in Explore or against Loki's
 API, count as readers in the next analysis. One broad query, such as `{namespace="prod"}`, counts as
-reading every line it selects. Set `scope.loki_label` to the label your dashboards select by. For a report
-that is all. Before you emit Collector rules, also set `scope.otel_attribute` to the resource attribute
-Loki stores as that label.
+reading every line it selects. If the report names many readers as `stream selector without the scope
+label`, set `scope.loki_label` to the label your queries and dashboards select by, such as `container`,
+when that label names your services. For a report that is all. Before you emit Collector rules, also set
+`scope.otel_attribute` to the resource attribute Loki stores as that label.
 
 A rule over lines with a date in them matches only that date. The report marks such a rule when it
-recognises the date, and leaves it out of the totals. It does not recognise every form, such as
-`logs-2026.12` or a date in a path, so check large rules for one.
+recognises the date, and leaves it out of the totals. It does not recognise every form, such as `26/12/22`
+or `logs-2026.12`, so check large rules for one.
 
 The query-log lines zeroreads reads its evidence from are always kept. The report shows them read by
 zeroreads `evidence.query_log`.
@@ -144,9 +150,9 @@ Only then consider `-mode enforce`, and keep `verify` running.
 ## Why is everything blocked?
 
 zeroreads blocks every rule while any evidence is missing, because a reader may have gone unseen. Each
-missing piece is an evidence gap with a stable key, listed near the top of the report. Fix it, or accept
-it by adding its key to `policy.acknowledge`. Acknowledging a gap is a decision that the unseen readers do
-not exist or do not matter. Write down why.
+missing piece is an evidence gap with a stable key, listed near the top of the report. Fix it, or accept it
+by adding its key to `policy.acknowledge`. The report then marks the gap as acknowledged. Acknowledging a
+gap is a decision that the unseen readers do not exist or do not matter. Write down why.
 
 | Gap key | What is missing | How to resolve it |
 |---|---|---|
@@ -155,7 +161,7 @@ not exist or do not matter. Write down why.
 | `querylog-not-proven` | `prove_live` is off | set `evidence.query_log.prove_live: true` |
 | `querylog-tail-not-visible` | a marker live tail never appeared | Loki's queriers must log at info level, and their logs must be collected |
 | `querylog-patterns-not-visible` | a marker pattern request never appeared | set `frontend.query_stats_enabled: true` in Loki |
-| `querylog-window` | the query log is younger than the evidence window, or has no line in it | wait until it covers the window, or shorten `evidence.window` |
+| `querylog-window` | the query log is younger than the evidence window, or has no line in it | wait until it covers the window. A short `evidence.window` is only for trying the tool, since a query run before it is not seen |
 | `querylog-silent` | the query log has no line for longer than `evidence.max_silence`, 6 hours by default | check that Loki's logs were collected the whole time. If nobody queries Loki at night or on weekends, schedule `verify` every hour, whose own queries keep the log from looking silent, or raise the setting |
 | `querylog-tag-reused` | another client sends `X-Query-Tags: Source=zeroreads`, so its reads are hidden | remove that header from the client, such as a Grafana datasource; acknowledge only if its reads may be ignored |
 | `querylog-unreadable`, `querylog-unparsed` | the query log could not be read or parsed | check the Loki URL and credentials in `evidence.query_log` |
