@@ -15,11 +15,17 @@ type FluentBitConfig struct {
 	Outputs []map[string]any
 }
 
-// LoadFluentBit merges Fluent Bit YAML files (later files win; lists are replaced).
+// LoadFluentBit merges Fluent Bit YAML files (later files win; lists are replaced). A configuration
+// with includes is refused: Fluent Bit adds the included files' pipelines to its own, which these
+// merge rules do not model.
 func LoadFluentBit(files ...[]byte) (*FluentBitConfig, error) {
 	merged, err := MergeFiles("fluent bit", files)
 	if err != nil {
 		return nil, err
+	}
+	if inc, ok := merged["includes"]; ok {
+		return nil, fmt.Errorf("topology: fluent bit includes %v are not followed, so their outputs and filters would be unseen; "+
+			"give zeroreads one configuration with the included files' contents in it", inc)
 	}
 	p := asMap(merged["pipeline"])
 	c := &FluentBitConfig{}
