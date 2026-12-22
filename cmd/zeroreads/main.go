@@ -78,7 +78,7 @@ func main() {
 // run runs one subcommand and returns the exit code.
 func run(ctx context.Context, args []string, stderr io.Writer) int {
 	if len(args) < 1 {
-		fmt.Fprint(stderr, usage)
+		_, _ = fmt.Fprint(stderr, usage) // a failed write to stderr cannot be reported anywhere
 		return 2
 	}
 	var err error
@@ -99,17 +99,17 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	case "help", "-h", "-help", "--help":
 		fmt.Print(usage)
 	default:
-		fmt.Fprint(stderr, usage)
+		_, _ = fmt.Fprint(stderr, usage) // a failed write to stderr cannot be reported anywhere
 		return 2
 	}
 	var ue usageError
 	switch {
 	case errors.As(err, &ue):
-		fmt.Fprintln(stderr, "zeroreads:", app.Printable(err.Error()))
-		fmt.Fprint(stderr, usage)
+		_, _ = fmt.Fprintln(stderr, "zeroreads:", app.Printable(err.Error())) // a failed write to stderr cannot be reported anywhere
+		_, _ = fmt.Fprint(stderr, usage)                                      // a failed write to stderr cannot be reported anywhere
 		return 2
 	case err != nil:
-		fmt.Fprintln(stderr, "zeroreads:", app.Printable(err.Error()))
+		_, _ = fmt.Fprintln(stderr, "zeroreads:", app.Printable(err.Error())) // a failed write to stderr cannot be reported anywhere
 		return 1
 	}
 	return code
