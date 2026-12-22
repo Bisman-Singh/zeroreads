@@ -164,28 +164,9 @@ func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
 		services = v
 	}
 	rep.Services = services
-	listed := len(c.Scope.Services) == 0
-
-	var cands []analyze.Candidate
-	var slow patience
-	for _, svc := range services {
-		cs, skipped, notes, err := c.discover(ctx, lc, svc, start, now, &slow)
-		if errors.Is(err, errNoLines) {
-			rep.NoLines = append(rep.NoLines, c.noLines(svc, listed))
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("service %s: %w", svc, err)
-		}
-		cands = append(cands, cs...)
-		rep.Skipped = append(rep.Skipped, skipped...)
-		rep.Notes = append(rep.Notes, notes...)
-	}
-	if err := slow.none(); err != nil {
+	cands, err := c.discoverAll(ctx, lc, start, now, rep)
+	if err != nil {
 		return nil, err
-	}
-	if len(rep.NoLines) > 0 || len(services) == 0 {
-		rep.LabelHint = c.labelHint(ctx, lc, now)
 	}
 
 	queries, scoped, gaps := c.evidence(ctx, now, services, rep)
@@ -244,6 +225,34 @@ func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
 	rep.Pricing = pricing.Price{PerGB: c.Pricing.PerGB, PerMillionLines: c.Pricing.PerMillionLines, Currency: c.Pricing.Currency}
 	rep.total(now)
 	return rep, nil
+}
+
+// discoverAll discovers every service of the report, and notes in it what got no rule and which
+// services have no lines.
+func (c *Config) discoverAll(ctx context.Context, lc *loki.Client, start, now time.Time, rep *Report) ([]analyze.Candidate, error) {
+	listed := len(c.Scope.Services) == 0
+	var cands []analyze.Candidate
+	var slow patience
+	for _, svc := range rep.Services {
+		cs, skipped, notes, err := c.discover(ctx, lc, svc, start, now, &slow)
+		if errors.Is(err, errNoLines) {
+			rep.NoLines = append(rep.NoLines, c.noLines(svc, listed))
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("service %s: %w", svc, err)
+		}
+		cands = append(cands, cs...)
+		rep.Skipped = append(rep.Skipped, skipped...)
+		rep.Notes = append(rep.Notes, notes...)
+	}
+	if err := slow.none(); err != nil {
+		return nil, err
+	}
+	if len(rep.NoLines) > 0 || len(rep.Services) == 0 {
+		rep.LabelHint = c.labelHint(ctx, lc, now)
+	}
+	return cands, nil
 }
 
 // keepDisjoint blocks acting rules that can match the same lines as another. It has a deadline of its
