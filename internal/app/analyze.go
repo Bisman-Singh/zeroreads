@@ -430,7 +430,7 @@ func (c *Config) candidate(ctx context.Context, m measure, tpl string, samples, 
 	opt := rule.DefaultOptions()
 	opt.MinSamples = c.Discovery.MinSamples
 	lang, err := rule.Infer(tpl, masks, samples, opt)
-	if errors.Is(err, rule.ErrTooFewSamples) {
+	if errors.Is(err, rule.ErrTooFewSamples) || errors.Is(err, rule.ErrTooLarge) {
 		return analyze.Candidate{}, &Skipped{Service: m.svc, Template: tpl, Samples: len(samples), Reason: err.Error()}, nil
 	}
 	if err != nil {

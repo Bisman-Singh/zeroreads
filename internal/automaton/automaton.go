@@ -29,14 +29,85 @@ type Pattern struct {
 	re   *regexp.Regexp
 }
 
-// Compile parses and compiles an RE2 pattern with Go's default (Perl) flags, the same flags
-// regexp.Compile uses.
-func Compile(expr string) (*Pattern, error) {
-	re, err := regexp.Compile(expr)
+// MaxProgram bounds the instructions one pattern may compile to. Each repetition copies what it
+// repeats, so a few bytes of pattern can stand for millions of instructions, and compiling costs
+// about 500 bytes each. Public dashboard regexes compile to under 100; a rule language needs about
+// two per character a token may span, and at most about 2,000 per token.
+const MaxProgram = 100000
+
+// QueryProgram bounds what all the regexes of one query selection may compile to together. The
+// selections of public dashboards need at most about 100; past it a query is too complex to decide,
+// so a few bytes of query cannot fill the memory however many regexes it holds.
+const QueryProgram = 10000
+
+// ErrTooLarge is returned for a pattern whose program would exceed MaxProgram. It is an ErrLimit, so
+// callers treat it as "unknown".
+var ErrTooLarge = fmt.Errorf("%w: pattern compiles to more than %d instructions", ErrLimit, MaxProgram)
+
+// Parse parses an RE2 pattern with Go's default (Perl) flags, and refuses it with ErrTooLarge when its
+// program would exceed MaxProgram, before any repetition is expanded.
+func Parse(expr string) (*syntax.Regexp, error) {
+	re, err := syntax.Parse(expr, syntax.Perl)
 	if err != nil {
 		return nil, err
 	}
-	ast, err := syntax.Parse(expr, syntax.Perl)
+	if size(re)+2 > MaxProgram {
+		return nil, ErrTooLarge
+	}
+	return re, nil
+}
+
+// Size is an upper bound on the instructions expr compiles to, read from its parse tree. Anything
+// above MaxProgram is reported as MaxProgram+1.
+func Size(expr string) (int, error) {
+	re, err := syntax.Parse(expr, syntax.Perl)
+	if err != nil {
+		return 0, err
+	}
+	return min(size(re)+2, MaxProgram+1), nil
+}
+
+// size bounds the program of re as Go's parser estimates it, saturating above MaxProgram so nested
+// repetitions cannot overflow. The compiled program adds two instructions: a fail and the match.
+func size(re *syntax.Regexp) int {
+	const over = MaxProgram + 1
+	n := 0
+	switch re.Op {
+	case syntax.OpLiteral:
+		n = len(re.Rune)
+	case syntax.OpCapture, syntax.OpStar:
+		n = 2 + size(re.Sub[0])
+	case syntax.OpPlus, syntax.OpQuest:
+		n = 1 + size(re.Sub[0])
+	case syntax.OpConcat, syntax.OpAlternate:
+		for _, s := range re.Sub {
+			n = min(n+size(s), over)
+		}
+		if re.Op == syntax.OpAlternate {
+			n += len(re.Sub) - 1
+		}
+	case syntax.OpRepeat:
+		sub := size(re.Sub[0])
+		switch {
+		case re.Max < 0 && re.Min == 0:
+			n = 2 + sub
+		case re.Max < 0:
+			n = 1 + re.Min*sub
+		default:
+			n = re.Max*sub + re.Max - re.Min
+		}
+	}
+	return min(max(n, 1), over)
+}
+
+// Compile parses and compiles an RE2 pattern with Go's default (Perl) flags, the same flags
+// regexp.Compile uses. A pattern over MaxProgram is refused with ErrTooLarge.
+func Compile(expr string) (*Pattern, error) {
+	ast, err := Parse(expr)
+	if err != nil {
+		return nil, err
+	}
+	re, err := regexp.Compile(expr)
 	if err != nil {
 		return nil, err
 	}
@@ -84,6 +155,12 @@ const DefaultLimit = 200000
 // counting product states alone does not bound time. The largest of 2,277 public dashboard queries
 // needs about 1.1 million units; the bound for the default limit is 6.4 million.
 const workPerState = 32
+
+// closurePerState bounds, the same way, the instructions closures visit. A chain of empty-width
+// steps is walked again at every position, so a pattern of them costs time with few states. A visit
+// is cheaper than a step and counted apart: proving the runtime line guard within the default error
+// pattern takes 1.6 million visits; the bound for the default limit is 12.8 million.
+const closurePerState = 64
 
 // Glob is the anchored pattern of a wildcard expression, where * matches any run of characters and
 // everything else is literal, as index names and Fluent Bit tags use them.
@@ -157,19 +234,19 @@ func SubsetContext(ctx context.Context, a, b *Pattern, limit int) (bool, string,
 
 // Accepts runs the automaton on s. It exists so tests can compare it with regexp.MatchString.
 func (p *Pattern) Accepts(s string) bool {
-	m := machine{prog: p.prog}
+	m := newMachine(p.prog)
 	st := m.start()
 	prev := ctxStart
 	for _, r := range s {
 		next := classOf(r)
-		cl, matched := m.closure(st, prev, next)
+		cl, matched, _ := m.closure(st, prev, next)
 		if matched {
 			return true
 		}
 		st = m.step(cl, r)
 		prev = next
 	}
-	_, matched := m.closure(st, prev, ctxEnd)
+	_, matched, _ := m.closure(st, prev, ctxEnd)
 	return matched
 }
 
@@ -220,7 +297,38 @@ func emptyOK(op syntax.EmptyOp, prev, next ctx) bool {
 }
 
 // machine runs one program with search semantics.
-type machine struct{ prog *syntax.Prog }
+type machine struct {
+	prog *syntax.Prog
+	seen *visits
+}
+
+func newMachine(prog *syntax.Prog) machine {
+	return machine{prog: prog, seen: &visits{mark: make([]uint32, len(prog.Inst))}}
+}
+
+// visits marks the instructions one closure has reached. A mark holds the closure's generation, so
+// starting the next closure clears every mark at once. stack is kept between closures.
+type visits struct {
+	gen   uint32
+	mark  []uint32
+	stack []uint32
+}
+
+func (v *visits) next() {
+	if v.gen++; v.gen == 0 {
+		clear(v.mark)
+		v.gen = 1
+	}
+}
+
+// first reports whether pc is reached for the first time in this closure, and marks it.
+func (v *visits) first(pc uint32) bool {
+	if v.mark[pc] == v.gen {
+		return false
+	}
+	v.mark[pc] = v.gen
+	return true
+}
 
 // state is a sorted set of program counters waiting at a position (before epsilon closure). The
 // program start is re-added at every position, which gives search semantics.
@@ -229,19 +337,21 @@ type state []uint32
 func (m machine) start() state { return state{uint32(m.prog.Start)} }
 
 // closure follows epsilon transitions from st plus the program start, given the characters around
-// the position. It returns the consuming instructions reached and whether Match was reached.
-func (m machine) closure(st state, prev, next ctx) ([]uint32, bool) {
-	seen := make(map[uint32]bool, 16)
+// the position. It returns the consuming instructions reached, whether Match was reached, and how
+// many instructions it visited: a chain of empty-width steps is walked again at every position.
+func (m machine) closure(st state, prev, next ctx) ([]uint32, bool, int) {
+	m.seen.next()
 	var out []uint32
 	matched := false
-	stack := append([]uint32{uint32(m.prog.Start)}, st...)
+	visited := 0
+	stack := append(append(m.seen.stack[:0], uint32(m.prog.Start)), st...)
 	for len(stack) > 0 {
 		pc := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		if seen[pc] {
+		if !m.seen.first(pc) {
 			continue
 		}
-		seen[pc] = true
+		visited++
 		in := &m.prog.Inst[pc]
 		switch in.Op {
 		case syntax.InstAlt, syntax.InstAltMatch:
@@ -259,8 +369,9 @@ func (m machine) closure(st state, prev, next ctx) ([]uint32, bool) {
 			out = append(out, pc)
 		}
 	}
+	m.seen.stack = stack
 	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
-	return out, matched
+	return out, matched, visited
 }
 
 // step consumes r from the consuming instructions cl.
@@ -328,7 +439,7 @@ type search struct {
 func newSearch(terms []Term) *search {
 	s := &search{terms: terms}
 	for _, t := range terms {
-		s.machines = append(s.machines, machine{prog: t.Pattern.prog})
+		s.machines = append(s.machines, newMachine(t.Pattern.prog))
 	}
 	return s
 }
@@ -365,15 +476,20 @@ func (s *search) run(ctx context.Context, limit int) (string, bool, error) {
 	nodes := []*node{s.start()}
 	seen := map[string]bool{nodes[0].key(): true}
 	work, maxWork := 0, limit*workPerState
+	walked, maxWalked := 0, limit*closurePerState
 	for qi := 0; qi < len(nodes); qi++ {
 		if err := ctx.Err(); err != nil {
 			return "", false, err
 		}
 		n := nodes[qi]
-		if s.acceptsAtEnd(n) {
+		accepts, visited := s.acceptsAtEnd(n)
+		if accepts {
 			return s.witness(nodes, qi), true, nil
 		}
-		closures := s.closures(n)
+		closures, more := s.closures(n)
+		if walked += visited + more; walked > maxWalked {
+			return "", false, ErrLimit
+		}
 		live := liveStates(closures)
 		for _, cell := range cells(s.cuts(closures)) {
 			rep, ok := representative(cell)
@@ -429,9 +545,9 @@ type closure struct {
 }
 
 // closures are every machine's closures for each class the next rune can have: empty-width
-// assertions (word boundaries, line anchors) depend on it.
-func (s *search) closures(n *node) map[ctx][]closure {
-	out := map[ctx][]closure{}
+// assertions (word boundaries, line anchors) depend on it. visited is the instructions they walked.
+func (s *search) closures(n *node) (out map[ctx][]closure, visited int) {
+	out = map[ctx][]closure{}
 	for _, c := range []ctx{ctxWord, ctxNewline, ctxOther} {
 		row := make([]closure, len(s.machines))
 		for i, m := range s.machines {
@@ -439,11 +555,13 @@ func (s *search) closures(n *node) map[ctx][]closure {
 				row[i] = closure{matched: true}
 				continue
 			}
-			row[i].pcs, row[i].matched = m.closure(n.pcs[i], n.prev, c)
+			var v int
+			row[i].pcs, row[i].matched, v = m.closure(n.pcs[i], n.prev, c)
+			visited += v
 		}
 		out[c] = row
 	}
-	return out
+	return out, visited
 }
 
 // cuts are the rune boundaries where some machine's next step can change: every rune between two
@@ -480,17 +598,22 @@ func (s *search) child(parent int, rep rune, row []closure) (*node, bool) {
 	return child, true
 }
 
-func (s *search) acceptsAtEnd(n *node) bool {
+// acceptsAtEnd reports whether the string ending at n satisfies every term, and how many
+// instructions its closures walked.
+func (s *search) acceptsAtEnd(n *node) (bool, int) {
+	visited := 0
 	for i, m := range s.machines {
 		acc := n.matched[i]
 		if !acc {
-			_, acc = m.closure(n.pcs[i], n.prev, ctxEnd)
+			var v int
+			_, acc, v = m.closure(n.pcs[i], n.prev, ctxEnd)
+			visited += v
 		}
 		if acc == s.terms[i].Negate {
-			return false
+			return false, visited
 		}
 	}
-	return true
+	return true, visited
 }
 
 func (s *search) witness(nodes []*node, i int) string {

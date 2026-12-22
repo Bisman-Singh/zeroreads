@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/Bisman-Singh/zeroreads/internal/automaton"
 )
 
 // Query is what a LogQL expression reads.
@@ -601,6 +603,7 @@ func (p *parser) selector() (Selection, error) {
 // hasNonEmptyMatcher mirrors Loki's rule: a selector needs an = or =~ matcher that cannot match the
 // empty value, so {a!="b"} and {a=~".*"} are rejected.
 func hasNonEmptyMatcher(ms []Matcher) bool {
+	left := automaton.QueryProgram
 	for _, m := range ms {
 		switch m.Op {
 		case "=":
@@ -608,7 +611,12 @@ func hasNonEmptyMatcher(ms []Matcher) bool {
 				return true
 			}
 		case "=~":
-			re, err := regexp.Compile(`\A(?s:` + m.Value + `)\z`)
+			anchored := `\A(?s:` + m.Value + `)\z`
+			n, err := automaton.Size(anchored)
+			if left -= n; err != nil || left < 0 {
+				return true // not checked, like a regex that does not compile: the selection is too complex to decide
+			}
+			re, err := regexp.Compile(anchored)
 			if err != nil || !re.MatchString("") {
 				return true
 			}

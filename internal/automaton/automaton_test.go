@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -335,5 +336,68 @@ func TestWitnessStopsWithItsContext(t *testing.T) {
 	}
 	if ok, _, err := SubsetContext(context.Background(), MustCompile(`\Aab\z`), MustCompile(`a`), 0); err != nil || !ok {
 		t.Fatalf("got %v %v", ok, err)
+	}
+}
+
+// eps is n*1000 empty-width alternatives: 15 bytes of pattern for every 3,000 instructions.
+func eps(n int) string { return strings.Repeat(`(?:\b|\B){1000}`, n) }
+
+// allocated is how many bytes f allocates.
+func allocated(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// A short pattern can stand for millions of instructions. Compile refuses it from its parse tree,
+// before anything of that size is built, and the refusal is a limit: callers read it as "unknown".
+func TestCompileRefusesHugePrograms(t *testing.T) {
+	huge := eps(1000) + `qz`
+	var err error
+	alloc := allocated(func() { _, err = Compile(huge) })
+	t.Logf("%d bytes: %v, %d KiB allocated", len(huge), err, alloc>>10)
+	if !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrLimit) {
+		t.Fatalf("got %v, want ErrTooLarge", err)
+	}
+	if alloc > 16<<20 {
+		t.Fatalf("refusing allocated %d MiB", alloc>>20)
+	}
+	if _, err := Compile(eps(33) + `qz`); err != nil {
+		t.Fatalf("a program under the bound: %v", err)
+	}
+	if _, err := Compile(`(?:` + strings.Repeat("x", 110) + `){1000}`); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("a repeated literal: got %v, want ErrTooLarge", err)
+	}
+}
+
+// Size never says less than the program the pattern compiles to.
+func TestSizeBoundsTheProgram(t *testing.T) {
+	r := rand.New(rand.NewPCG(7, 7))
+	exprs := []string{`\Ablob [a-z]{7,207}[a-z]{0,200}[a-z]{0,152}\z`, `(?i)error|warn(?:ing)?`, `a{2,}b{0,3}c+d*e?`, `(x)(?:)|`, eps(3)}
+	for range 300 {
+		exprs = append(exprs, genRegex(r, 4))
+	}
+	for _, e := range exprs {
+		p, err := Compile(e)
+		if err != nil {
+			t.Fatalf("%q: %v", e, err)
+		}
+		n, err := Size(e)
+		if err != nil || n < len(p.prog.Inst) {
+			t.Fatalf("%q: size %d, %v; the program has %d instructions", e, n, err, len(p.prog.Inst))
+		}
+	}
+}
+
+// Empty-width steps are work too: a chain of them is walked again at every position, so a question
+// on a pattern made of them stops at the work bound even though it has few states.
+func TestClosureWorkIsCounted(t *testing.T) {
+	rule := MustCompile(`\AINFO GET /healthz 200 [0-9]{1,3}ms\z`)
+	chain := MustCompile(eps(16) + `qz`)
+	_, _, err := Witness([]Term{{Pattern: rule}, {Pattern: chain, Negate: true}}, 1000)
+	if !errors.Is(err, ErrLimit) {
+		t.Fatalf("got %v, want ErrLimit", err)
 	}
 }

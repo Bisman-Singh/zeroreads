@@ -3,6 +3,7 @@ package usage
 import (
 	"context"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -339,4 +340,77 @@ func TestOutOfTimeIsNotCached(t *testing.T) {
 	if v := Evaluate(q.Selections[0], health); !v.Used || len(v.Widened) != 0 {
 		t.Fatalf("decided in time, the regex is exact: %+v", v)
 	}
+}
+
+// allocated is how many bytes f allocates.
+func allocated(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// A query of 17 KB can stand for a program of millions of instructions: each (?:\b|\B){1000} is 15
+// bytes and about 3,000 of them. Such a query counts as reading the rule's lines, decided from its
+// parse tree without building the program, wherever its regexes are. Below the bound the cost grows
+// with the program, not with what it repeats.
+func TestHugeProgramsAreUsedCheaply(t *testing.T) {
+	eps := func(n int) string { return strings.Repeat(`(?:\\b|\\B){1000}`, n) }
+	over := []string{
+		`{service_name="checkout"} !~ "` + eps(1000) + `qz"`,
+		`{service_name="checkout"} |~ "` + eps(1000) + `qz"`,
+		`{service_name="checkout"} != "x" |~ "` + eps(50) + `qz"`,
+		`{service_name="checkout"}` + strings.Repeat(` !~ "`+eps(15)+`qz"`, 60),
+		`{service_name="checkout"} !~ "zzz" or ` + strings.TrimSuffix(strings.Repeat(`"`+eps(15)+`qz" or `, 60), " or "),
+		`{service_name=~"` + eps(1000) + `checkout"}`,
+		`{service_name=~"` + eps(3) + `checkout"} !~ "` + eps(3) + `qz"`,
+		`{` + strings.Repeat(`service_name=~"`+eps(3)+`checkout", `, 300) + `service_name="checkout"}`,
+	}
+	for _, q := range over {
+		v, alloc := decideAll(t, q)
+		if !v.Used || !slices.Contains(v.Widened, "regexes compile to more than 10000 instructions, too complex to decide") {
+			t.Fatalf("%.80s: %+v", q, v)
+		}
+		if alloc > 16<<20 {
+			t.Fatalf("%.80s: allocated %d MiB", q, alloc>>20)
+		}
+	}
+	under := []string{
+		`{service_name="checkout"} !~ "` + eps(3) + `qz"`,
+		`{service_name="checkout"} |~ "` + eps(3) + `GET"`,
+	}
+	for _, q := range under {
+		v, alloc := decideAll(t, q)
+		if !v.Used || v.Witness == "" {
+			t.Fatalf("%.80s: %+v", q, v)
+		}
+		if alloc > 96<<20 {
+			t.Fatalf("%.80s: allocated %d MiB", q, alloc>>20)
+		}
+	}
+}
+
+// decideAll parses q and decides its first selection every way analyze and verify do, and reports
+// the bytes that took.
+func decideAll(t *testing.T, q string) (Verdict, uint64) {
+	t.Helper()
+	var v Verdict
+	var err error
+	start := time.Now()
+	alloc := allocated(func() {
+		var pq *logql.Query
+		if pq, err = logql.Parse(q); err != nil {
+			return
+		}
+		sel := pq.Selections[0]
+		v = Evaluate(sel, health)
+		Assumptions(sel, []string{"service_name"})
+		Covers(sel, health)
+	})
+	if err != nil {
+		t.Fatalf("%.80s: %v", q, err)
+	}
+	t.Logf("%d bytes: used=%v in %v, %d MiB allocated: %.100s", len(q), v.Used, time.Since(start), alloc>>20, v.Reason)
+	return v, alloc
 }

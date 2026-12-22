@@ -3,11 +3,13 @@ package rule
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"regexp/syntax"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Bisman-Singh/zeroreads/internal/automaton"
 	"github.com/Bisman-Singh/zeroreads/internal/gen"
@@ -165,6 +167,21 @@ func TestTooFewSamples(t *testing.T) {
 	_, err := Infer("a <*>", nil, []string{"a 1", "a 2"}, DefaultOptions())
 	if err == nil || !strings.Contains(err.Error(), "too few") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// Many tokens, each up to a thousand characters long, make a language too large to decide readers
+// on. It is refused before the samples are matched against it, which would take seconds.
+func TestTooLargeLanguage(t *testing.T) {
+	tpl := "blob" + strings.Repeat(" <*>", 60)
+	var s []string
+	for i := range 25 {
+		s = append(s, "blob"+strings.Repeat(" "+strings.Repeat("x", 1+i*999/24), 60))
+	}
+	start := time.Now()
+	_, err := Infer(tpl, nil, s, DefaultOptions())
+	if !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("got %v after %v", err, time.Since(start))
 	}
 }
 

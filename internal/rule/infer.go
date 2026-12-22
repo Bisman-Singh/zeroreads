@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+
+	"github.com/Bisman-Singh/zeroreads/internal/automaton"
 )
 
 // Mask is a drainprocessor masking rule: matches of Pattern become the token "<Name>".
@@ -55,6 +57,9 @@ type Position struct {
 // ErrTooFewSamples means the template has too little evidence for a rule.
 var ErrTooFewSamples = errors.New("rule: too few aligned samples")
 
+// ErrTooLarge means the template's language is too large to decide which queries read it.
+var ErrTooLarge = fmt.Errorf("rule: language compiles to more than %d instructions, too large to decide which queries read it", automaton.MaxProgram)
+
 // Infer builds the removal language for template from the raw texts observed under it.
 func Infer(template string, masks []Mask, samples []string, opt Options) (Language, error) {
 	tmplTokens := strings.Split(template, " ")
@@ -86,6 +91,9 @@ func Infer(template string, masks []Mask, samples []string, opt Options) (Langua
 		parts = append(parts, p.Regex)
 	}
 	lang.Regex = `\A` + strings.Join(parts, " ") + `\z`
+	if _, err := automaton.Parse(lang.Regex); errors.Is(err, automaton.ErrTooLarge) {
+		return Language{}, ErrTooLarge
+	}
 	re, err := regexp.Compile(lang.Regex)
 	if err != nil {
 		return Language{}, fmt.Errorf("rule: built invalid regex %q: %w", lang.Regex, err)

@@ -48,3 +48,25 @@ func TestRefusedPatternSkipsOnlyItsTemplate(t *testing.T) {
 		t.Fatal("a failure other than a refused query must stop the analysis")
 	}
 }
+
+// A template of many tokens, each up to a thousand characters long, has a language too large to
+// decide readers on. It gets no rule, with the reason, before anything is measured.
+func TestTooLargeLanguageSkipsItsTemplate(t *testing.T) {
+	asked := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		http.Error(w, "not expected", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	c := &Config{Scope: ScopeConfig{LokiLabel: "service_name"}, Discovery: DiscoveryConfig{MinSamples: 20}}
+	m := measure{lc: &loki.Client{Base: srv.URL}, svc: "checkout", window: time.Hour, end: time.Now()}
+	tpl := "blob" + strings.Repeat(" <*>", 60)
+	var samples []string
+	for i := range 25 {
+		samples = append(samples, "blob"+strings.Repeat(" "+strings.Repeat("x", 1+i*999/24), 60))
+	}
+	_, skip, err := c.candidate(context.Background(), m, tpl, samples, nil)
+	if err != nil || skip == nil || !strings.Contains(skip.Reason, "too large") || asked != 0 {
+		t.Fatalf("skipped %+v, err %v, %d queries", skip, err, asked)
+	}
+}
