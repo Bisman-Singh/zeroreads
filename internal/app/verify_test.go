@@ -599,3 +599,20 @@ func TestQueryLogTagReusedIsAGap(t *testing.T) {
 		}
 	}
 }
+
+// A query log with no line in the window says so, rather than naming a start time.
+func TestEmptyQueryLogWindowGap(t *testing.T) {
+	now := time.Now()
+	cfg := verifyConfig(t, ownTagged(t, nil, nil).URL)
+	_, _, gaps := cfg.evidence(context.Background(), now, []string{"checkout"}, &Report{})
+	want := "the query log has no line in the evidence window from " + now.Add(-24*time.Hour).UTC().Format(time.RFC3339)
+	for _, g := range gaps {
+		if g.Key == "querylog-window" {
+			if g.Reason != want {
+				t.Fatalf("reason %q, want %q", g.Reason, want)
+			}
+			return
+		}
+	}
+	t.Fatalf("no querylog-window gap in %v", gaps)
+}

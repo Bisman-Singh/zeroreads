@@ -720,7 +720,11 @@ func (c *Config) queryLogEvidence(ctx context.Context, from, now time.Time, rep 
 	// Loki's own logs arrive in batches, so the oldest line trails the window start a little even
 	// when the log covers it: allow 1% of the window, between a minute and an hour.
 	tolerance := min(max(c.Evidence.Window.Duration/100, time.Minute), time.Hour)
-	if res.Oldest.IsZero() || res.Oldest.After(from.Add(tolerance)) {
+	switch {
+	case res.Oldest.IsZero():
+		gaps = append(gaps, queryLogGap("querylog-window",
+			fmt.Sprintf("the query log has no line in the evidence window from %s", from.UTC().Format(time.RFC3339))))
+	case res.Oldest.After(from.Add(tolerance)):
 		gaps = append(gaps, queryLogGap("querylog-window",
 			fmt.Sprintf("the query log starts at %s, after the evidence window start %s", res.Oldest.UTC().Format(time.RFC3339), from.UTC().Format(time.RFC3339))))
 	}

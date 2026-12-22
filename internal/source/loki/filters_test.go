@@ -237,3 +237,16 @@ func TestOwnReadTakesOnlyQueryLines(t *testing.T) {
 		t.Fatalf("oldest %v, want the own query line", r.res.Oldest)
 	}
 }
+
+// A marker query that never shows up names what to check: Loki's log level and the selector.
+func TestProveLiveSaysWhatToCheck(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"streams","result":[]}}`))
+	}))
+	defer srv.Close()
+	err := (&QueryLog{Logs: &Client{Base: srv.URL}, Selector: `{s="loki"}`}).ProveLive(context.Background(), &Client{Base: srv.URL}, time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "check that its log level is info or debug and that {s=\"loki\"} selects the logs of its query frontend and queriers") ||
+		strings.Contains(err.Error(), "log_queries_longer_than") {
+		t.Fatalf("%v", err)
+	}
+}

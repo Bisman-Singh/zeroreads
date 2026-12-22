@@ -19,10 +19,9 @@ import (
 	"github.com/Bisman-Singh/zeroreads/internal/logql"
 )
 
-// QueryLog reads the queries Loki executed from Loki's own logs. Loki writes one line per query
-// from metrics.go when frontend.log_queries_longer_than is negative; the line from the
-// query-frontend carries the query exactly as the user sent it, the querier lines carry split and
-// re-formatted sub-queries.
+// QueryLog reads the queries Loki executed from Loki's own logs. Loki writes one line per range and
+// instant query from metrics.go at info level; the line from the query-frontend carries the query
+// exactly as the user sent it, the querier lines carry split and re-formatted sub-queries.
 type QueryLog struct {
 	// Logs is where Loki's own logs can be read: a Loki that ingests them.
 	Logs *Client
@@ -531,7 +530,7 @@ func (q *QueryLog) ProveLive(ctx context.Context, target *Client, timeout time.D
 	}
 	return q.waitFor(ctx, marker, timeout, func(m map[string]string) bool {
 		return strings.HasPrefix(m["caller"], "metrics.go") && strings.Contains(m["query"], marker)
-	}, "the query log is not enabled (frontend.log_queries_longer_than must be negative) or its logs are not collected by "+q.Selector)
+	}, "Loki logs each query at info level, so check that its log level is info or debug and that "+q.Selector+" selects the logs of its query frontend and queriers")
 }
 
 // ErrNotServed means the target does not serve the endpoint at all, so nobody can use it.
