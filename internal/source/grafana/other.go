@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/Bisman-Singh/zeroreads/internal/fetch"
@@ -128,10 +126,10 @@ func (r *orgReader) shortURLs(ctx context.Context) {
 			continue
 		}
 		if drilldown {
-			r.drilldownLink(origin, u.Query())
+			r.drilldownLink(origin, u.Path, linkParams(u.RawQuery))
 			continue
 		}
-		q := u.Query()
+		q := linkParams(u.RawQuery)
 		found := false
 		if panes := q.Get("panes"); panes != "" {
 			var m map[string]explorePane
@@ -157,37 +155,6 @@ func (r *orgReader) shortURLs(ctx context.Context) {
 			r.gap(origin, "explore link without readable queries")
 		}
 	}
-}
-
-// drilldownApp is the path prefix of Logs Drilldown links.
-const drilldownApp = "a/grafana-lokiexplore-app/"
-
-// streamLabel is a label name that may be written into a stream selector as it is.
-var streamLabel = regexp.MustCompile(`\A[a-zA-Z_][a-zA-Z0-9_]*\z`)
-
-// drilldownLink reads a Logs Drilldown link. The app builds its queries from the link's variables:
-// var-ds names the datasource and each var-filters a stream filter, key|operator|value. Only filters
-// on equality are read; leaving out any other filter, and the line, field, level and pattern filters,
-// can only widen what the link is taken to read. A link with no such filter is a gap.
-func (r *orgReader) drilldownLink(origin string, q url.Values) {
-	ds := []string{AnyLoki} // no datasource: the one the user last picked
-	if uids, _ := r.resolve(q.Get("var-ds")); len(uids) > 0 {
-		ds = uids
-	}
-	var matchers []string
-	for _, f := range q["var-filters"] {
-		key, rest, _ := strings.Cut(f, "|")
-		op, value, ok := strings.Cut(rest, "|")
-		// __gf marks the app's own escaping of separators in a value, which is not decoded here.
-		if ok && op == "=" && streamLabel.MatchString(key) && !strings.Contains(value, "__gf") {
-			matchers = append(matchers, key+"="+strconv.Quote(value))
-		}
-	}
-	if len(matchers) == 0 {
-		r.gap(origin, "Logs Drilldown link without an equality stream filter, so the streams it shows are unknown")
-		return
-	}
-	r.add(origin, ds, "{"+strings.Join(matchers, ", ")+"}", false)
 }
 
 // explorePane is one pane of an Explore link: its datasource and its queries.
