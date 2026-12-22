@@ -2,40 +2,56 @@
 
 ## 0.1.3, 2026-12-22
 
-The report is the product. It shows what no logged query, alert, dashboard or stored query reads, and what
-it costs. Removing lines is experimental until a real cluster outside this project has run it.
+The report shows what no logged query, alert, dashboard or stored query reads, and what the lines its rules
+could remove cost a month at your prices. Removing lines is experimental until a real cluster outside this
+project has run it.
 
 ### Upgrade
 
-If you only run `analyze`, install 0.1.3 and run it again. That is all.
+If you only run `analyze`, install 0.1.3 and run it again. New gaps can block every rule at first. Step 3
+says how to clear them.
 
 If you shadow or enforce rules, write and deploy the pipeline config again, because the runtime guard
 changed. Start from the `rules.json` you deployed, not from a new analysis. Lines your rules remove are not
 in Loki, so a new analysis cannot find those rules.
 
-1. Keep a copy of `rules.json`. Install the 0.1.3 binary. Leave the scheduled `verify` on 0.1.2 for now. Pause it if it compares the live
-   config with `-deployed`. The Helm chart compares its own copy and can keep running.
-2. Check the saved rules, without `-deployed`:
+1. Keep a copy of `rules.json`. Install the 0.1.3 binary. Leave the scheduled `verify` on 0.1.2 for now.
+   Pause it if it compares the live config with `-deployed`. The Helm chart compares its own copy and can
+   keep running.
+2. For the Collector and Telemetry Policies, look at `scope` in `zeroreads.yaml`. If you set only one of
+   `loki_label` and `otel_attribute`, set the other one too. Both must name the same thing. Until then
+   `verify`, `emit` and `rewrite` exit 1. If you set neither, change nothing.
+3. Check the saved rules, without `-deployed`:
 
    ```sh
    zeroreads verify -c zeroreads.yaml -rules rules.json -o rules-013.json
    ```
 
-   On exit 0 every rule is still safe. On exit 3 `rules-013.json` holds only the rules that still are. A rule
-   over lines that 0.1.3 now counts as warnings, such as `[WRN] slow disk`, is left out. If the
-   reason is an evidence gap, fix or acknowledge it and repeat this step. On exit 1, repeat it once the
-   source can be read.
-3. Write the config to a new file, in the mode you run. For Vector or Fluent Bit add `-format vector` or
+   - **Exit 0.** Every rule is still safe.
+   - **Exit 3, evidence gap.** Fix the gap or acknowledge its key, and repeat this step. If a Tempo, Jaeger or
+     Zipkin datasource links to this Loki, expect
+     `grafana-tracestologs:<grafana>/org<n>/tracestologs:<uid>`. Acknowledging it accepts that the lines your
+     rules remove are missing when somebody opens a trace.
+   - **Exit 3, "run analyze again".** The rules were made for another label or attribute, so none can be kept.
+     Continue with step 4, which writes your config without them. After a full discovery window without
+     them, run `analyze`.
+   - **Exit 3, another reason.** `rules-013.json` holds the rules that are still safe. Rules over lines that
+     0.1.3 now counts as warnings or errors are left out, such as `[WRN] slow disk` or
+     `java.lang.NullPointerException: null`.
+   - **Exit 1.** Something could not be read. Repeat this step once it can.
+4. Write the config to a new file, in the mode you run. For Vector or Fluent Bit add `-format vector` or
    `-format fluentbit`. Rules with a fixed date are left out unless you add `-include-dated`:
 
    ```sh
    zeroreads emit -c zeroreads.yaml -rules rules-013.json -mode enforce -o pipeline-013.yaml
    ```
 
-4. Deploy `pipeline-013.yaml`.
-5. Upgrade the scheduled `verify` last, with its files. In the chart, set `rules` to `rules-013.json` and
-   `deployed` to `pipeline-013.yaml` in the same `helm upgrade`. For the GitHub Action, commit
-   `rules-013.json` as the rules file together with the new tag.
+   Check its size. In a test, a Collector rule in enforce mode took about 10 kB, where 0.1.2 wrote 4 kB. A
+   Kubernetes ConfigMap holds 1 MiB, so about 100 such rules fit in one.
+5. Deploy `pipeline-013.yaml`.
+6. Upgrade the scheduled `verify` last, with its files. In the chart, set `config` to your changed
+   `zeroreads.yaml`, `rules` to `rules-013.json` and `deployed` to `pipeline-013.yaml` in the same
+   `helm upgrade`. For the GitHub Action, commit both files together with the new tag.
 
 A `verify -deployed` upgraded too early exits 3 until the new config is deployed. That difference alone asks
 for no revert, only to emit and deploy again.
@@ -44,13 +60,20 @@ Also check these:
 
 - **Alerts.** An outage now exits 1, not 3. An alert on any failed Job still fires. An alert on exit code 3
   alone does not.
+- **Acknowledged keys.** A failed read has a key of its own now, so what you acknowledged for good no longer
+  covers an outage. These are `grafana-queryhistory-unreadable:<grafana>/org<n>` and
+  `opensearch-search-pipelines-unreadable`. If you acknowledged `opensearch-audit-window`, a silence in the
+  audit log is now `opensearch-audit-silent`.
+- **Schedule.** The chart runs `verify` every hour by default, not every 15 minutes. Set `schedule` to keep
+  the old one.
+- **Quiet Loki.** A query log without a line for more than 6 hours is now a gap. Raise
+  `evidence.max_silence` if nobody queries for longer. A scheduled `verify` also keeps the log from looking
+  silent.
 - **Scripts.** `verify -o -` prints rule IDs. It prints the rules as JSON only with `output.show_text: true`,
   and `-o FILE` always writes them. In the `-json` file, `keep_ids` replaces `keep` in the same way, and a
   deployed config that differs is only in `deployed_diffs`.
-- **Gaps.** 0.1.3 finds more of them, such as a pipeline step after the enforcement point that can change
-  lines. A new gap blocks every rule until you fix or acknowledge it. If you acknowledged
-  `opensearch-audit-window`, a silence in the audit log is now its own gap, `opensearch-audit-silent`.
-- **Totals.** Rules with a fixed date no longer count, so the totals can be lower.
+- **Totals.** Rules with a fixed date no longer count, and a line that two rules match counts once, so the
+  totals can be lower.
 - **Loki.** The setting `frontend.log_queries_longer_than: -1ns` is not needed with Loki 3.7.8.
 
 ### Security
@@ -58,42 +81,65 @@ Also check these:
 - Built with Go 1.27.5 and golang.org/x/net 0.65.0. They fix five published vulnerabilities that
   govulncheck finds reachable from zeroreads' code: GO-2026-6859, GO-2026-7038, GO-2026-7049, GO-2026-7051
   and GO-2026-7052. Upgrade from 0.1.2.
-- Error messages hide credentials in more forms.
+- Error messages hide credentials in more forms, those about malformed answers included.
 - `verify` leaves log lines and query text out of its output unless `output.show_text` is true.
+- A client's query tags no longer replace what Loki itself wrote on a query-log line.
 - Pattern size and the work per query are bounded. A query that reaches a bound counts as a reader.
 - The image and go.yaml.in/yaml/v3 are updated.
 
-### Changed
+### Fixed
+
+Readers that were missed:
+
+- Links to Explore and Logs Drilldown stored in dashboards, library panels, alerts and datasource settings,
+  and the logs a tracing datasource opens.
+- Logs Drilldown links with several values of one label, and template variables whose name starts with a
+  digit.
+- OpenSearch Dashboards `explore` and `map` objects. Trace-to-logs correlations and shared links with a query
+  are gaps.
+- Stored queries on a Grafana datasource the credentials cannot see. Datasource UIDs are matched per
+  organisation.
+
+Warnings and errors:
+
+- Short levels such as WRN, prefixes such as klog's `W1221 10:02:11`, coloured levels, exception names,
+  crashes, and numeric levels of 0 to 4 or 40 and more count, in the analysis and in the runtime guard.
+- The level fields of more loggers are read, in every runtime. A record whose error field holds an error is
+  kept.
+- All stored lines of a rule are counted by level in Loki, so a rare error blocks its rule.
+
+The cost figure:
+
+- It says what it rests on, and "up to" when a dedupe or rollup rule is in it. When no rule acts, the report
+  gives no figure.
+- Of two rules that match the same line, only one acts.
+- Rules with a fixed date are marked, and left out of the totals and of what `emit` writes.
+
+Other fixes:
 
 - `verify` reverts nothing when a source could not be read. When a rule is unsafe, it names the rules to stop
   enforcing and the others to deploy, in the GitHub Action too.
-- The report marks rules with a fixed date and leaves them out of its totals. `emit` leaves them out unless
-  `-include-dated` is passed.
-- `emit` refuses rules that the current configuration no longer allows, or whose lines can be errors.
-- No command writes over a file it reads.
-- An argument left after the flags exits 2. `rewrite -apply false` used to apply.
+- An answer that cannot be decoded, comes from only some shards or timed out is a gap.
+- A pipeline config zeroreads cannot follow is refused, such as Fluent Bit `includes`. A step after the
+  enforcement point that can change lines is the gap `rewrite:<id>`.
+- `emit` refuses rules that the configuration no longer allows, or whose lines can be errors. It warns when
+  the rules are older than the evidence window.
+- No rule can remove the query-log lines zeroreads reads its evidence from.
+- A Grafana datasource health check and an index volume request are no longer readers.
+- No command writes over a file it reads, CA certificates included.
+- A service listed twice in `scope.services` is refused. An argument left after the flags exits 2.
+- Reads fit Loki's default limits, and zeroreads' own queries no longer fill the pages it reads.
+- One service over Loki's series limit, one very wide pattern or one measurement that times out no longer
+  stops the whole analysis. Long tokens and long queries take less time and memory.
+- Long length ranges no longer slow down the emitted configurations.
+- Ctrl-C ends a run, and a second one ends it at once.
 
 ### Added
 
 - `evaluation.deadline`, 10 minutes by default. Past it, analyze counts undecided queries as readers, and
   `verify` names them and exits 1.
-- New gaps: `querylog-silent`, `querylog-tag-reused`, `opensearch-audit-silent` and `rewrite:<id>`. The
-  [configuration](docs/configuration.md#evidence-gap-keys) explains each.
-
-### Fixed
-
-- Short levels such as WRN and FTL, prefixes such as klog's `W1221 10:02:11`, and numeric levels of 0 to 4 or
-  40 and more count as warning or above. The runtime guard checks the rule's text for them too.
-- No rule can remove the query-log lines zeroreads reads its evidence from.
-- Grafana datasource UIDs are matched per organisation. A stored query on a datasource the credentials cannot
-  see is a reader or a gap wherever it is stored.
-- A Grafana datasource health check and an index volume request are no longer readers.
-- An answer that cannot be decoded, comes from only some shards or timed out is a gap.
-- A pipeline config zeroreads cannot follow is refused, such as Fluent Bit `includes`.
-- Reads fit Loki's default limits, and zeroreads' own queries no longer fill the pages it reads.
-- One service over Loki's series limit, or one very wide pattern, no longer stops the whole analysis.
-- Long length ranges no longer slow down the emitted configurations.
-- Ctrl-C ends a run.
+- `evidence.max_silence`, for the query log and the OpenSearch audit log.
+- New gap keys. The [configuration](docs/configuration.md#evidence-gap-keys) explains each.
 
 ## 0.1.2
 
@@ -236,8 +282,7 @@ The first release. Everything below is new.
 - Vector accepts rules for values of any observed length, and field paths with dotted quoted names.
 - Releases: only a commit on main that passed CI is released, by the one job with write rights, with
   pinned and checked tools; the job verifies the signatures and image it published; archives carry
-  every module's licence and notice files and are the same bytes when a commit is rebuilt; every
-  commit is scanned for secrets.
+  every module's licence and notice files; every commit is scanned for secrets.
 
 ### Supported versions
 
