@@ -513,7 +513,7 @@ func (r *Reader) auditBuckets(ctx context.Context, start, end time.Time) ([][2]t
 		for _, b := range out.Aggs.Entries.Buckets {
 			k := int((b.Key - first) / size)
 			if (b.Key-first)%size != 0 || k < k0 || k >= k1 || got[k] != nil {
-				return nil, fetch.Unexpected("a bucket at %s is not one asked for", time.UnixMilli(b.Key).UTC().Format(time.RFC3339))
+				return nil, fetch.Unexpected("a bucket at %s is not one asked for", time.UnixMilli(b.Key).UTC())
 			}
 			got[k] = &b
 		}
@@ -523,11 +523,11 @@ func (r *Reader) auditBuckets(ctx context.Context, start, end time.Time) ([][2]t
 		at := first + int64(k)*size
 		switch {
 		case b == nil:
-			return nil, fetch.Unexpected("the answer left out the bucket at %s", time.UnixMilli(at).UTC().Format(time.RFC3339))
+			return nil, fetch.Unexpected("the answer left out the bucket at %s", time.UnixMilli(at).UTC())
 		case b.DocCount == 0:
 			continue
 		case b.First.Value == nil || b.Last.Value == nil || int64(*b.First.Value) < at || int64(*b.Last.Value) < int64(*b.First.Value) || int64(*b.Last.Value) >= at+size:
-			return nil, fetch.Unexpected("the bucket at %s does not say when its entries are", time.UnixMilli(at).UTC().Format(time.RFC3339))
+			return nil, fetch.Unexpected("the bucket at %s does not say when its entries are", time.UnixMilli(at).UTC())
 		}
 		busy = append(busy, [2]time.Time{time.UnixMilli(int64(*b.First.Value)).UTC(), time.UnixMilli(int64(*b.Last.Value)).UTC()})
 	}

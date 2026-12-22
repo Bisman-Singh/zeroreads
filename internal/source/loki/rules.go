@@ -57,7 +57,7 @@ func (c *Client) Rules(ctx context.Context) ([]RuleQuery, error) {
 				case r.Record != "":
 					rq.Kind, rq.Name = "record", r.Record
 				default:
-					return nil, fmt.Errorf("loki: rules: %w", fetch.Unexpected("a rule in %s/%s is neither alert nor record", ns, g.Name))
+					return nil, fmt.Errorf("loki: rules: %w", fetch.Unexpected("a rule in %s/%s is neither alert nor record", fetch.Name(ns), fetch.Name(g.Name)))
 				}
 				out = append(out, rq)
 			}

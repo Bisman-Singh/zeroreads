@@ -6,19 +6,23 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
+	"slices"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
 
 // undecodable is ErrUndecodable with why the answer could not be read.
 type undecodable struct {
-	why string
-	err error // the decoder's own error, when a decoder failed
+	why   string
+	quiet string // why without any text the answer held
+	err   error  // the decoder's own error, when a decoder failed
 }
 
 func (u *undecodable) Error() string        { return "the answer could not be read: " + u.why }
-func (u *undecodable) Quiet() string        { return u.Error() } // why leaves the value out
+func (u *undecodable) Quiet() string        { return "the answer could not be read: " + u.quiet }
 func (u *undecodable) Unwrap() error        { return u.err }
 func (u *undecodable) Is(target error) bool { return target == ErrUndecodable }
 
@@ -32,35 +36,63 @@ func Undecodable(err error) error {
 	if err == nil {
 		return nil
 	}
-	return &undecodable{why: decodeWhy(err), err: err}
+	why, quiet := decodeWhy(err)
+	return &undecodable{why: why, quiet: quiet, err: err}
 }
 
-// Unexpected is ErrUndecodable for an answer that decoded and is not what was asked for.
+// Name is the name of an object in an answer, which output that shows no log lines and query text
+// still shows.
+type Name string
+
+// hiddenValue stands for text an answer held.
+const hiddenValue = "[left out]"
+
+// Unexpected is ErrUndecodable for an answer that decoded and is not what was asked for. A time is
+// written in RFC 3339. Text is taken to come from the answer, so Quiet leaves it out unless it is a Name.
 func Unexpected(format string, a ...any) error {
-	return &undecodable{why: fmt.Sprintf(format, a...)}
+	shown, quiet := slices.Clone(a), slices.Clone(a)
+	for i, x := range a {
+		switch x := x.(type) {
+		case time.Time:
+			at := x.Format(time.RFC3339Nano)
+			shown[i], quiet[i] = at, at
+		case string, json.Number:
+			quiet[i] = hiddenValue
+		}
+	}
+	return &undecodable{why: fmt.Sprintf(format, shown...), quiet: fmt.Sprintf(format, quiet...)}
 }
 
-func decodeWhy(err error) string {
+// yamlLine is where yaml says a document stopped making sense.
+var yamlLine = regexp.MustCompile(`\Ayaml: line [0-9]+`)
+
+// decodeWhy is why a decoder failed, and the same without any text of the answer.
+func decodeWhy(err error) (why, quiet string) {
 	var syntax *json.SyntaxError
 	var typ *json.UnmarshalTypeError
 	var yamlTyp *yaml.TypeError
 	switch {
 	case errors.As(err, &syntax):
-		return fmt.Sprintf("it is not JSON: %s at byte %d", syntax, syntax.Offset)
+		return fmt.Sprintf("it is not JSON: %s at byte %d", syntax, syntax.Offset), fmt.Sprintf("it is not JSON at byte %d", syntax.Offset)
 	case errors.As(err, &typ):
 		at := "at the top level"
 		if typ.Field != "" {
 			at = "at " + typ.Field
 		}
-		return fmt.Sprintf("it holds %s %s where %s belongs", jsonKind(typ.Value), at, kindOf(typ.Type))
+		why = fmt.Sprintf("it holds %s %s where %s belongs", jsonKind(typ.Value), at, kindOf(typ.Type))
+		return why, why
 	case errors.As(err, &yamlTyp):
-		var why []string
+		var each []string
 		for _, e := range yamlTyp.Errors {
-			why = append(why, yamlWhy(e))
+			each = append(each, yamlWhy(e))
 		}
-		return "it does not have the expected shape: " + strings.Join(why, "; ")
+		why = "it does not have the expected shape: " + strings.Join(each, "; ")
+		return why, why
 	}
-	return err.Error()
+	if at := yamlLine.FindString(err.Error()); at != "" {
+		return err.Error(), at + " does not parse"
+	}
+	return err.Error(), "it does not parse"
 }
 
 // jsonKind names a JSON value the way kindOf does; encoding/json says "number 1.5" for a number.

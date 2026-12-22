@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -47,5 +48,31 @@ func TestQuietLeavesOutAnswersAndQueries(t *testing.T) {
 	}
 	if Quietf("list: %v", "no error") != "" || Quietf("count: %v %v", nil, statusError{text}) != "count: <nil> src: HTTP 500" {
 		t.Fatal("Quietf")
+	}
+}
+
+// An answer that could not be read keeps, in quiet form, what was wrong and where, and drops the text
+// it held: a value, a decoder's quote of it, or a name yaml repeats.
+func TestQuietKeepsWhereAnAnswerWentWrong(t *testing.T) {
+	const text = "card4111"
+	at := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	for name, c := range map[string]struct {
+		err  error
+		want string
+	}{
+		"text":        {Unexpected("a timestamp %q is not a whole number", text), `a timestamp "[left out]" is not a whole number`},
+		"number":      {Unexpected("a value %q is not a number", json.Number(text)), `a value "[left out]" is not a number`},
+		"name":        {Unexpected("a rule in %s is neither alert nor record: %s", Name("ns/g"), text), "a rule in ns/g is neither alert nor record: [left out]"},
+		"time":        {Unexpected("a line at %s holds %s", at, text), "a line at 2026-12-21T12:00:00Z holds [left out]"},
+		"json type":   {Decode([]byte(`{"a":4111}`), &struct{ A string }{}), "it holds a number at a where a string belongs"},
+		"json":        {Decode([]byte(text), &map[string]any{}), "it is not JSON at byte 1"},
+		"yaml type":   {Undecodable(yaml.Unmarshal([]byte("a: "+text), &map[string][]int{})), "it does not have the expected shape: line 1: a string where a list belongs"},
+		"yaml anchor": {Undecodable(yaml.Unmarshal([]byte("a: *"+text), &map[string]any{})), "it does not parse"},
+		"yaml syntax": {Undecodable(yaml.Unmarshal([]byte("a: b\n"+text+": c: d\n"), &map[string]any{})), "yaml: line 2 does not parse"},
+		"text value":  {Decode([]byte(`{"t":"`+text+`"}`), &struct{ T time.Time }{}), "it does not parse"},
+	} {
+		if got, want := Quiet(fmt.Errorf("loki: rules: %w", c.err)), "loki: rules: the answer could not be read: "+c.want; got != want {
+			t.Errorf("%s: %q, want %q (full text %q)", name, got, want, c.err)
+		}
 	}
 }

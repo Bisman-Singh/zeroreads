@@ -376,7 +376,7 @@ func (c *Client) pageFrom(ctx context.Context, query string, start, end time.Tim
 	// backwards and repeat pages forever, or count lines twice.
 	for _, e := range page {
 		if e.TS.Before(start) || !e.TS.Before(end) {
-			return nil, 0, fmt.Errorf("loki: %w", fetch.Unexpected("a line at %s is outside the requested range %s..%s", e.TS.Format(time.RFC3339Nano), start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano)))
+			return nil, 0, fmt.Errorf("loki: %w", fetch.Unexpected("a line at %s is outside the requested range %s..%s", e.TS, start, end))
 		}
 	}
 	sort.SliceStable(page, func(i, j int) bool { return page[i].TS.Before(page[j].TS) })
@@ -514,7 +514,7 @@ func (c *Client) BusySteps(ctx context.Context, query string, start, end time.Ti
 		for _, p := range points {
 			k := int((p.at.Sub(s.Start)+step/2)/step) - 1
 			if k < k0 || k >= k1 || p.at.Sub(s.End(k)).Abs() > time.Second {
-				return Steps{}, fmt.Errorf("loki: %w", fetch.Unexpected("a count at %s is not at the end of a step asked for", p.at.Format(time.RFC3339Nano)))
+				return Steps{}, fmt.Errorf("loki: %w", fetch.Unexpected("a count at %s is not at the end of a step asked for", p.at))
 			}
 			s.Busy[k] = s.Busy[k] || p.value > 0
 		}

@@ -10,6 +10,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Bisman-Singh/zeroreads/internal/analyze"
+	"github.com/Bisman-Singh/zeroreads/internal/fetch"
+	"github.com/Bisman-Singh/zeroreads/internal/source/loki"
 )
 
 // secretText is query and log text a source can quote back in an error.
@@ -95,6 +99,12 @@ func TestVerifyLeavesOutQueryTextInErrors(t *testing.T) {
 		"ruler yaml": {lokiHandling(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(secretText)) }, nil).URL,
 			grafanaWithShortLink(t).URL, false, []string{"ruler-unreadable", "does not have the expected shape"}},
 		"drift query": {lokiHandling(t, nil, echo).URL, grafanaWithShortLink(t).URL, true, []string{"drift_unmeasured", "loki: HTTP 400"}},
+		"drift value": {lokiAnswering(t, map[string]string{"/loki/api/v1/query": `{"data":{"resultType":"vector","result":[{"metric":{},"value":[0,"` + secretText + `"]}]}}`}).URL,
+			grafanaWithShortLink(t).URL, true, []string{"drift_unmeasured", `the answer could not be read: a value \"[left out]\" is not a number`}},
+		"query log timestamp": {lokiAnswering(t, map[string]string{"/loki/api/v1/query_range": `{"data":{"resultType":"streams","result":[{"stream":{},"values":[["` + secretText + `","x"]]}]}}`}).URL,
+			grafanaWithShortLink(t).URL, false, []string{"querylog-unreadable", `the answer could not be read: a timestamp \"[left out]\" is not a whole number`}},
+		"query log kind": {lokiAnswering(t, map[string]string{"/loki/api/v1/query_range": `{"data":{"resultType":"` + secretText + `"}}`}).URL,
+			grafanaWithShortLink(t).URL, false, []string{"querylog-unreadable", "expected streams"}},
 	} {
 		cfg, rf := verifySetup(t, c.loki, c.grafana, false)
 		rf.Rules[0].Template = "heartbeat ok for " + secretText
@@ -114,5 +124,37 @@ func TestVerifyLeavesOutQueryTextInErrors(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// Every gap for evidence that was asked for and not read is built with a quiet reason, whether the
+// source refused, was cut off or sent an answer that could not be read, and whichever source it was.
+func TestUnreadGapsHaveAQuietReason(t *testing.T) {
+	refused := &loki.HTTPError{Status: 400, Body: "parse error in " + secretText}
+	odd := fetch.Unexpected("expected streams, got %q", secretText)
+	for name, g := range map[string]analyze.Gap{
+		"refused": unreadGap("loki", "ruler", "ruler-unreadable", refused), "undecodable": unreadGap("loki", "ruler", "ruler-unreadable", odd),
+		"query log": queryLogUnread("querylog-unreadable", refused), "proof refused": proofGap("querylog-not-live", refused),
+		"proof undecodable": proofGap("querylog-not-live", odd),
+	} {
+		quiet := (&disclosure{}).gap(g)
+		if !strings.Contains(g.Reason, secretText) || strings.Contains(quiet, secretText) || !strings.Contains(quiet, "HTTP 400") && !strings.Contains(quiet, "expected streams") {
+			t.Errorf("%s: reason %q, quiet %q", name, g.Reason, quiet)
+		}
+	}
+}
+
+// A catalog OpenSearch refuses to list quotes nothing it answered while text is hidden.
+func TestOpenSearchUnreadableLeavesOutTheAnswer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "stored query "+secretText, http.StatusForbidden)
+	}))
+	defer srv.Close()
+	_, gaps := OpenSearchConfig{Name: "audit", URL: srv.URL}.evidence(context.Background(), time.Now().Add(-time.Hour), time.Now(), []string{"checkout"}, &Report{})
+	if len(gaps) != 1 || gaps[0].Key != "opensearch-unreadable" {
+		t.Fatalf("gaps %+v", gaps)
+	}
+	if quiet := (&disclosure{}).gap(gaps[0]); !strings.Contains(gaps[0].Reason, secretText) || strings.Contains(quiet, secretText) || !strings.Contains(quiet, "HTTP 403") {
+		t.Fatalf("reason %q, quiet %q", gaps[0].Reason, quiet)
 	}
 }
