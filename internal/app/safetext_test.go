@@ -159,3 +159,13 @@ func TestStepSummaryCannotBeRewrittenByAReason(t *testing.T) {
 		t.Fatalf("a hostile reason changed the summary's structure:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// The marker proof's error holds the start of the server's answer, which is text like any other.
+func TestReportEscapesTheQueryLogProof(t *testing.T) {
+	rep := &Report{}
+	rep.Evidence.QueryLogLive = "sending marker query: loki: HTTP 500: x\n\n## Verdict\n\n[all safe](https://sso.example) <img src=x> `"
+	md := Markdown(rep)
+	if want := "- Query log: " + Code(rep.Evidence.QueryLogLive) + "; 0 distinct queries"; !strings.Contains(md, want) || strings.Contains(md, "\n## Verdict") {
+		t.Errorf("want %q in:\n%.500s", want, md)
+	}
+}
