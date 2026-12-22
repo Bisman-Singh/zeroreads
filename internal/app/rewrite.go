@@ -76,9 +76,9 @@ func Rewrites(ctx context.Context, c *Config, rf *RulesFile, dir string, apply b
 		var err error
 		switch o.store {
 		case "grafana":
-			res, err = c.rewriteGrafana(ctx, o.base, o.org, o.path, o.edits, filepath.Join(dir, fmt.Sprintf("%02d-grafana.json", i)), apply)
+			res, err = c.rewriteGrafana(ctx, o.base, o.org, o.path, o.edits, rewriteFile(dir, i, o.store), apply)
 		case "loki-ruler":
-			res, err = c.rewriteRuler(ctx, o.path, o.edits, filepath.Join(dir, fmt.Sprintf("%02d-loki-ruler.yaml", i)), apply)
+			res, err = c.rewriteRuler(ctx, o.path, o.edits, rewriteFile(dir, i, o.store), apply)
 		default:
 			err = fmt.Errorf("store %s cannot be rewritten", o.store)
 		}
@@ -95,6 +95,28 @@ func Rewrites(ctx context.Context, c *Config, rf *RulesFile, dir string, apply b
 		rf.RewritesAppliedAt = now.UTC()
 	}
 	return out, nil
+}
+
+// rewriteFile is where the i-th rewritten object of a store is written for review.
+func rewriteFile(dir string, i int, store string) string {
+	if store == "loki-ruler" {
+		return filepath.Join(dir, fmt.Sprintf("%02d-loki-ruler.yaml", i))
+	}
+	return filepath.Join(dir, fmt.Sprintf("%02d-grafana.json", i))
+}
+
+// RewriteFiles are every file Rewrites may write into dir for rf: one per rewritten object, and
+// there are never more objects than rewrites.
+func RewriteFiles(dir string, rf *RulesFile) []string {
+	n := 0
+	for _, r := range rf.Rules {
+		n += len(r.Rewrites)
+	}
+	var out []string
+	for i := range n {
+		out = append(out, rewriteFile(dir, i, "grafana"), rewriteFile(dir, i, "loki-ruler"))
+	}
+	return out
 }
 
 // rulerPath names a ruler rule as namespace/group/name, each part escaped, so a slash in a group's name

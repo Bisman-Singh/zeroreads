@@ -18,6 +18,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -145,6 +146,9 @@ func runAnalyze(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := refuseInputs(cfg.Inputs(*cfgPath), filepath.Join(*out, "report.json"), filepath.Join(*out, "report.md"), filepath.Join(*out, "rules.json")); err != nil {
+		return err
+	}
 	rep, err := app.Analyze(ctx, cfg, time.Now())
 	if err != nil {
 		return err
@@ -203,6 +207,9 @@ func runEmit(args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if err := refuseInputs(cfg.Inputs(*cfgPath, *rulesPath), *out); err != nil {
+		return err
+	}
 	if !*includeDated {
 		var notes []string
 		rf, notes = rf.WithoutDated()
@@ -243,6 +250,19 @@ func emitPolicies(rf *app.RulesFile, out string, stderr io.Writer) error {
 	return writeOutput(out, b)
 }
 
+// refuseInputs refuses to write any of outputs that is one of the inputs; an empty output is none.
+func refuseInputs(inputs []string, outputs ...string) error {
+	for _, o := range outputs {
+		if o == "" {
+			continue
+		}
+		if err := app.RefuseInput(o, inputs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // writeOutput writes an emitted runtime configuration to path, or to stdout when path is empty.
 func writeOutput(path string, b []byte) error {
 	if path == "" {
@@ -268,6 +288,9 @@ func runRewrite(ctx context.Context, args []string) (int, error) {
 	}
 	rf, err := app.LoadRules(*rulesPath)
 	if err != nil {
+		return 0, err
+	}
+	if err := refuseInputs(cfg.Inputs(*cfgPath, *rulesPath), app.RewriteFiles(*out, rf)...); err != nil {
 		return 0, err
 	}
 	res, err := app.Rewrites(ctx, cfg, rf, *out, *apply, time.Now())
@@ -322,6 +345,13 @@ func runVerify(ctx context.Context, args []string) (int, error) {
 	}
 	rf, err := app.LoadRules(*rulesPath)
 	if err != nil {
+		return 0, err
+	}
+	written := []string{*jsonOut}
+	if *out != "-" {
+		written = append(written, *out)
+	}
+	if err := refuseInputs(cfg.Inputs(*cfgPath, *rulesPath, *deployed), written...); err != nil {
 		return 0, err
 	}
 	opt := app.VerifyOptions{Drift: *drift}
@@ -481,6 +511,9 @@ func runReconcile(ctx context.Context, args []string) (int, error) {
 	}
 	rf, err := app.LoadRules(*rulesPath)
 	if err != nil {
+		return 0, err
+	}
+	if err := refuseInputs(cfg.Inputs(*cfgPath, *rulesPath), *out); err != nil {
 		return 0, err
 	}
 	before, err := parseWindow(*beforeS)
