@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -41,6 +42,13 @@ type Candidate struct {
 	// ErrorFields are the fields beside the text, such as error or exception, that hold an error on a
 	// sampled line.
 	ErrorFields []string `json:",omitempty"`
+	// StoredSevere is how many of Lines the backend holds per level of warning or above, such as
+	// "detected_level error". It counts every line, where Severities knows only the sampled ones.
+	StoredSevere map[string]float64 `json:",omitempty"`
+	// LevelsUncounted is why Lines could not be counted per level, or "".
+	LevelsUncounted string `json:",omitempty"`
+	// Unlevelled is how many of Lines the backend holds without any level.
+	Unlevelled float64 `json:",omitempty"`
 	// StreamLabels are the index label names of the service's streams in the backend; a counting
 	// query grouped by any other label cannot be rewritten for a rollup.
 	StreamLabels map[string]bool
@@ -416,6 +424,12 @@ func (d *decision) blockers(rec Recommendation, c Candidate, lang *automaton.Pat
 	}
 	for _, f := range c.ErrorFields {
 		out = append(out, "sampled lines carry an error in their field "+f)
+	}
+	for _, level := range slices.Sorted(maps.Keys(c.StoredSevere)) {
+		out = append(out, fmt.Sprintf("Loki holds %.0f of these lines at %s", c.StoredSevere[level], level))
+	}
+	if c.LevelsUncounted != "" {
+		out = append(out, c.LevelsUncounted)
 	}
 	if d.exemptIDs[rec.ID] {
 		out = append(out, "exempt by policy")

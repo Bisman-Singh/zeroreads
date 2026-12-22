@@ -381,6 +381,7 @@ func (c *Config) discover(ctx context.Context, lc *loki.Client, svc string, star
 	m := measure{lc: lc, svc: svc, field: field, window: end.Sub(start), logged: span, end: end, streamLabels: streamLabels}
 	var cands []analyze.Candidate
 	var skipped []Skipped
+	unlevelled := 0.0
 	for _, tpl := range slices.Sorted(maps.Keys(groups)) {
 		cand, skip, err := c.candidate(ctx, m, tpl, groups[tpl], slices.Sorted(maps.Keys(levelsBy[tpl])))
 		switch {
@@ -397,7 +398,12 @@ func (c *Config) discover(ctx context.Context, lc *loki.Client, svc string, star
 			cand.ErrorFields = slices.Sorted(maps.Keys(errorsBy[tpl]))
 			cands = append(cands, cand)
 			slow.answer()
+			unlevelled += cand.Unlevelled
 		}
+	}
+	if unlevelled > 0 {
+		notes = append(notes, fmt.Sprintf("%s: Loki stored %.0f of the lines rules were decided on without a level (no detected_level), "+
+			"so an error among them is known only by its text or from the sampled lines", svc, unlevelled))
 	}
 	return cands, skipped, notes, nil
 }
@@ -557,7 +563,7 @@ func (c *Config) candidate(ctx context.Context, m measure, tpl string, samples, 
 		return analyze.Candidate{}, nil, fmt.Errorf("template %q: %w", tpl, err)
 	}
 	constant := !slices.ContainsFunc(lang.Positions, func(p rule.Position) bool { return p.Kind != "literal" })
-	lines, err := c.scalar(ctx, m.lc, c.volumeQuery("count_over_time", m.svc, m.field, lang.Regex, m.window), m.end)
+	lines, err := c.countByLevel(ctx, m, lang.Regex)
 	if err != nil {
 		return c.unmeasured(ctx, m, tpl, lang, err)
 	}
@@ -568,8 +574,64 @@ func (c *Config) candidate(ctx context.Context, m measure, tpl string, samples, 
 	return analyze.Candidate{
 		Service: m.svc, Scope: map[string]string{c.Scope.LokiLabel: m.svc}, Template: tpl, Language: lang.Regex,
 		Structured: m.field != "", Field: m.field, Constant: constant, Samples: lang.Samples,
-		Lines: lines, Bytes: bytes, Window: m.window, Logged: m.logged, Severities: levels, StreamLabels: m.streamLabels,
+		Lines: lines.total, Bytes: bytes, Window: m.window, Logged: m.logged, Severities: levels, StreamLabels: m.streamLabels,
+		StoredSevere: lines.severe, LevelsUncounted: lines.uncounted, Unlevelled: lines.unlevelled,
 	}, nil, nil
+}
+
+// levelCount is how many of a rule's stored lines there are, and at which levels.
+type levelCount struct {
+	total      float64
+	severe     map[string]float64 // lines per level of warning or above, by field and value
+	unlevelled float64            // lines Loki holds without any level field
+	uncounted  string             // why the lines could not be counted per level
+}
+
+// levelLabels are the labels and structured metadata names a stored line's level can be in. Loki
+// itself writes detected_level, from the level fields and text it knows, unless discovery is off.
+func (c *Config) levelLabels() []string {
+	var out []string
+	for _, k := range c.Scope.SeverityKeys {
+		if n := lokiName(k); labelName.MatchString(n) && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// countByLevel counts a service's stored lines in language, all of them, per level field. Sampled
+// lines miss a rare error whose text is the same as an info line's; this count does not.
+func (c *Config) countByLevel(ctx context.Context, m measure, language string) (levelCount, error) {
+	labels := c.levelLabels()
+	counted := c.volumeQuery("count_over_time", m.svc, m.field, language, m.window)
+	if len(labels) == 0 {
+		n, err := c.scalar(ctx, m.lc, counted, m.end)
+		return levelCount{total: n}, err
+	}
+	series, err := m.lc.Instant(ctx, "sum by ("+strings.Join(labels, ", ")+") "+strings.TrimPrefix(counted, "sum"), m.end)
+	if errors.Is(err, loki.ErrSeriesLimit) {
+		out := levelCount{uncounted: fmt.Sprintf("Loki refused to count these lines by level, more than %s series: "+
+			"one of the fields %s holds something else than levels", cmp.Or(loki.SeriesLimit(err), "the allowed"), strings.Join(labels, ", "))}
+		out.total, err = c.scalar(ctx, m.lc, counted, m.end)
+		return out, err
+	}
+	if err != nil {
+		return levelCount{}, err
+	}
+	out := levelCount{severe: map[string]float64{}}
+	for _, s := range series {
+		out.total += s.Value
+		if len(s.Labels) == 0 {
+			out.unlevelled += s.Value
+		}
+		for _, l := range labels {
+			if v := s.Labels[l]; v != "" && emit.SevereLevel(v) {
+				out.severe[l+" "+v] += s.Value
+				break
+			}
+		}
+	}
+	return out, nil
 }
 
 // unmeasured is a template whose volume could not be measured. A query Loki cannot parse skips only

@@ -94,3 +94,23 @@ func TestAnalyzeBlocksRulesWhoseStreamsCouldNotBeCounted(t *testing.T) {
 		t.Fatalf("recommendations %+v", rep.Recommendations)
 	}
 }
+
+// A count of a rule's lines by level that times out skips that rule's lines, and only them, and it
+// counts towards the timeouts in a row that end the run.
+func TestALevelCountThatTimesOutSkipsItsTemplate(t *testing.T) {
+	byLevel := func(names ...string) func(string) bool {
+		return func(q string) bool { return strings.Contains(q, "detected_level") && measures(q, names...) }
+	}
+	lk := analysedLogs(t, repeated(40, fiveTemplates...), nil, timingOut(byLevel("bravo")))
+	rep, err := Analyze(context.Background(), analyzeSetup(t, lk.URL), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Recommendations) != 4 || len(rep.Skipped) != 1 || !measures(rep.Skipped[0].Template, "bravo") || !strings.Contains(rep.Skipped[0].Reason, "timed out") {
+		t.Errorf("%d recommendations, skipped %+v", len(rep.Recommendations), rep.Skipped)
+	}
+	lk = analysedLogs(t, repeated(40, fiveTemplates...), nil, timingOut(byLevel("bravo", "charlie", "delta")))
+	if _, err := Analyze(context.Background(), analyzeSetup(t, lk.URL), time.Now()); err == nil || !strings.Contains(err.Error(), "3 measurements in a row timed out") {
+		t.Errorf("three in a row: %v", err)
+	}
+}
