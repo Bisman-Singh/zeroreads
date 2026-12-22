@@ -8,10 +8,26 @@ import (
 	"strings"
 )
 
+// Pair is one key of a line with its value.
+type Pair struct{ Key, Value string }
+
 // Parse returns the key/value pairs of line. Keys without "=" get an empty value; a later duplicate
 // key overwrites an earlier one.
 func Parse(line string) (map[string]string, error) {
-	out := map[string]string{}
+	pairs, err := Pairs(line)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(pairs))
+	for _, p := range pairs {
+		out[p.Key] = p.Value
+	}
+	return out, nil
+}
+
+// Pairs returns every key/value pair of line in the order written, repeated keys included.
+func Pairs(line string) ([]Pair, error) {
+	var out []Pair
 	i := 0
 	for i < len(line) {
 		for i < len(line) && line[i] == ' ' {
@@ -32,7 +48,7 @@ func Parse(line string) (map[string]string, error) {
 			return nil, fmt.Errorf("logfmt: empty key at %d", start)
 		}
 		if i >= len(line) || line[i] == ' ' {
-			out[key] = ""
+			out = append(out, Pair{Key: key})
 			continue
 		}
 		i++ // '='
@@ -41,14 +57,14 @@ func Parse(line string) (map[string]string, error) {
 			if err != nil {
 				return nil, err
 			}
-			out[key], i = v, next
+			out, i = append(out, Pair{key, v}), next
 			continue
 		}
 		j := strings.IndexByte(line[i:], ' ')
 		if j < 0 {
 			j = len(line) - i
 		}
-		out[key] = line[i : i+j]
+		out = append(out, Pair{key, line[i : i+j]})
 		i += j
 	}
 	return out, nil
