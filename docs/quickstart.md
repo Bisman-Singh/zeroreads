@@ -11,9 +11,9 @@ the end says how to clear each gap.
 Download a release binary, install it with Go, or use the image:
 
 ```sh
-go install github.com/Bisman-Singh/zeroreads/cmd/zeroreads@v0.1.2
+go install github.com/Bisman-Singh/zeroreads/cmd/zeroreads@v0.1.3
 zeroreads version
-docker run --rm ghcr.io/bisman-singh/zeroreads:0.1.2 version
+docker run --rm ghcr.io/bisman-singh/zeroreads:0.1.3 version
 ```
 
 Or build from source: `go build ./cmd/zeroreads` (Go 1.27.5).
@@ -76,7 +76,7 @@ zeroreads analyze -c zeroreads.yaml -o out/
 With the image, on Linux, run it as your own user so it can write `out/` in your directory:
 
 ```sh
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/w" -w /w ghcr.io/bisman-singh/zeroreads:0.1.2 analyze -c zeroreads.yaml -o out/
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/w" -w /w ghcr.io/bisman-singh/zeroreads:0.1.3 analyze -c zeroreads.yaml -o out/
 ```
 
 Read `out/report.md`. Every template has a section: the exact pattern a rule would remove, its volume,
