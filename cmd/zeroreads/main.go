@@ -209,6 +209,9 @@ func runEmit(args []string, stderr io.Writer) error {
 	if err := app.CheckEmit(cfg, rf, *format); err != nil {
 		return err
 	}
+	if len(rf.Rules) == 0 {
+		_, _ = fmt.Fprintf(stderr, "emit: %s\n", noRuleLeft(*format)) // a failed write to stderr cannot be reported anywhere
+	}
 	if *format == "policy" {
 		return emitPolicies(rf, *out, stderr)
 	}
@@ -219,6 +222,14 @@ func runEmit(args []string, stderr io.Writer) error {
 		return err
 	}
 	return writeOutput(*out, b)
+}
+
+// noRuleLeft says what emit writes when it has no rule to emit.
+func noRuleLeft(format string) string {
+	if format == "policy" {
+		return "no rule is left to emit, so the policy file holds no policy and removes nothing"
+	}
+	return "no rule is left to emit, so the output is the " + format + " config as it was given, without zeroreads rules: nothing is measured or removed"
 }
 
 // emitPolicies writes the rules as Telemetry Policies and says on stderr which could not be.
@@ -234,6 +245,9 @@ func emitPolicies(rf *app.RulesFile, out string, stderr io.Writer) error {
 	}
 	for _, s := range skips {
 		_, _ = fmt.Fprintf(stderr, "not emitted as a policy: %s: %s\n", s.RuleID, app.Printable(s.Reason)) // a failed write to stderr cannot be reported anywhere
+	}
+	if len(rf.Rules) == 0 {
+		return writeOutput(out, b)
 	}
 	_, _ = fmt.Fprintf(stderr, "policies verified against %s\n", emit.PolicyRuntime) // a failed write to stderr cannot be reported anywhere
 	return writeOutput(out, b)
