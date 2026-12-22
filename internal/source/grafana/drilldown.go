@@ -1,6 +1,7 @@
 package grafana
 
 import (
+	"errors"
 	"net/url"
 	"regexp"
 	"slices"
@@ -43,16 +44,25 @@ func linkParams(query string) url.Values {
 // and every other filter is left out: a filter that drops streams, and the level, metadata, field, line
 // and pattern filters, only narrow what the app shows. A link with no filter that can be read is a gap.
 func (r *orgReader) drilldownLink(origin, path string, q url.Values) {
+	if !r.drilldown(origin, path, q) {
+		r.gap(origin, "%v", errDrilldown)
+	}
+}
+
+var errDrilldown = errors.New("Logs Drilldown link without a stream filter that can be read, so the streams it shows are unknown")
+
+// drilldown adds the query of a Logs Drilldown link and reports whether it could be read.
+func (r *orgReader) drilldown(origin, path string, q url.Values) bool {
 	ds := []string{AnyLoki} // no datasource: the one the user last picked
 	if uids, _ := r.resolve(q.Get("var-ds")); len(uids) > 0 {
 		ds = uids
 	}
 	matchers := drilldownMatchers(path, q["var-filters"])
 	if len(matchers) == 0 {
-		r.gap(origin, "Logs Drilldown link without a stream filter that can be read, so the streams it shows are unknown")
-		return
+		return false
 	}
 	r.add(origin, ds, "{"+strings.Join(matchers, ", ")+"}", false)
+	return true
 }
 
 // drilldownFilter is one stream filter of a Logs Drilldown link.

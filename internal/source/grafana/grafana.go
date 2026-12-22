@@ -1,6 +1,7 @@
 // Package grafana reads every stored place a Loki query can live in Grafana: dashboards (classic
-// and v2 schema, panels, collapsed rows, annotations), library panels, alert and recording rules,
-// short URLs (Explore links), query history and correlations. It only reads.
+// and v2 schema, panels, collapsed rows, annotations, links), library panels, alert and recording rules,
+// short URLs (Explore links), query history, correlations and the datasources' own settings. It only
+// reads.
 package grafana
 
 import (
@@ -29,6 +30,9 @@ type Client struct {
 	Username string
 	Password string
 	HTTP     *http.Client
+	// ServiceLabel is the stream label that names a service. A query a trace opens is a reader only when
+	// it names its service by this label; empty means any label can name one.
+	ServiceLabel string
 }
 
 // Query is one stored Loki query.
@@ -51,6 +55,8 @@ type Gap struct {
 	Reason string
 	// Quiet is Reason without what Grafana answered, or "" when Reason quotes none of it.
 	Quiet string
+	// Datasources are the Loki datasources the gap is about, as in Query, or empty when it is about none.
+	Datasources []string
 	// Outage means a request for the object or its list brought back nothing usable, so it was not
 	// looked at. A gap about something read but not understood is not one.
 	Outage bool
@@ -137,6 +143,7 @@ func (c *Client) Read(ctx context.Context) (Result, error) {
 			res.Gaps = append(res.Gaps, Gap{Org: org, Origin: "datasources", Reason: err.Error(), Quiet: fetch.Quiet(err), Outage: fetch.Unanswered(err)})
 			continue // without datasources no query can be attributed; everything in this org is a gap
 		}
+		r.datasourceSettings()
 		r.dashboards(ctx)
 		r.libraryPanels(ctx)
 		r.alertRules(ctx)
@@ -233,6 +240,9 @@ type orgReader struct {
 	// unknownSeen are the dashboard queries on a datasource these credentials cannot see that already
 	// have a gap.
 	unknownSeen map[string]bool
+	// settings are the datasources' own settings, and linkGaps the objects whose links already have a gap.
+	settings []storedDatasource
+	linkGaps map[string]bool
 
 	requests int // made so far for this org
 	budget   int // the most requests for this org; 0 means maxRequests
@@ -256,6 +266,11 @@ func (r *orgReader) do(ctx context.Context, path string, v any) error {
 
 func (r *orgReader) gap(origin, format string, a ...any) {
 	r.res.Gaps = append(r.res.Gaps, Gap{Org: r.org, Origin: origin, Reason: fmt.Sprintf(format, a...), Quiet: fetch.Quietf(format, a...)})
+}
+
+// gapOn is a gap about queries that run on the Loki datasources ds.
+func (r *orgReader) gapOn(origin string, ds []string, reason string) {
+	r.res.Gaps = append(r.res.Gaps, Gap{Org: r.org, Origin: origin, Reason: reason, Datasources: ds})
 }
 
 // unread is a gap for an object or list a request failed to bring back; err decides whether it is an
@@ -336,6 +351,8 @@ func (r *orgReader) datasources(ctx context.Context) error {
 		Type      string `json:"type"`
 		URL       string `json:"url"`
 		IsDefault bool   `json:"isDefault"`
+
+		JSONData json.RawMessage `json:"jsonData"`
 	}
 	if err := r.do(ctx, "/api/datasources", &list); err != nil {
 		return err
@@ -346,6 +363,9 @@ func (r *orgReader) datasources(ctx context.Context) error {
 	r.res.LokiDatasources[r.org] = map[string]string{}
 	for _, d := range list {
 		r.listed[d.UID], r.listed[d.Name] = true, true
+		s := storedDatasource{uid: d.UID}
+		_ = json.Unmarshal(d.JSONData, &s.jsonData) // absent, or no object: it holds no setting
+		r.settings = append(r.settings, s)
 		if d.IsDefault {
 			r.defaultDS.uid, r.defaultDS.typ = d.UID, d.Type
 		}
@@ -533,7 +553,8 @@ func dedupeViews(qs []Query) []Query {
 		k := ""
 		if strings.HasPrefix(q.Origin, "dashboard:") {
 			dash := strings.SplitN(strings.TrimPrefix(q.Origin, "dashboard:"), "/", 2)[0]
-			k = fmt.Sprintf("%d|%s|%s|%v|%v", q.Org, dash, q.Expr, q.Datasources, q.Hidden)
+			// A link is kept beside a panel with the same query: rewriting the panel leaves the link as it is.
+			k = fmt.Sprintf("%d|%s|%s|%v|%v|%v", q.Org, dash, q.Expr, q.Datasources, q.Hidden, strings.Contains(q.Origin, "/link:"))
 			if seen[k] {
 				continue
 			}
