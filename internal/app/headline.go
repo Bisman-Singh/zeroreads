@@ -28,7 +28,7 @@ func headline(rep *Report) string {
 		b.WriteString("\n\n")
 	}
 	if rep.RemovedPerDay > 0 {
-		b.WriteString(bound(rep, a) + basis(rep, a))
+		b.WriteString(bound(rep, a) + basis(rep, a) + partial(rep, a))
 	}
 	if a.dated > 0 {
 		left := "Left out"
@@ -104,9 +104,6 @@ func bound(rep *Report, a acts) string {
 		s, count(a.bounded, "dedupe or rollup rule"))
 }
 
-// shownServices is how many services the headline names.
-const shownServices = 5
-
 // basis says what a cost figure rests on and leaves out.
 func basis(rep *Report, a acts) string {
 	p := rep.Pricing
@@ -127,20 +124,29 @@ func basis(rep *Report, a acts) string {
 	case a.aggregated:
 		s = append(s, "The cost of the metrics that replace aggregated lines is not subtracted.")
 	}
-	out := strings.Join(s, " ") + "\n\n"
-	if n := len(a.partial); n > 0 {
-		var names []string
-		for _, svc := range a.partial[:min(n, shownServices)] {
-			names = append(names, Code(svc))
-		}
-		more := ""
-		if n > shownServices {
-			more = fmt.Sprintf(" and %d more", n-shownServices)
-		}
-		out += fmt.Sprintf("Some services logged in less than half of that time: %s%s. The figure is too low for a service that is new, and too high for one that ran once.\n\n",
-			strings.Join(names, ", "), more)
+	return strings.Join(s, " ") + "\n\n"
+}
+
+// shownServices is how many services the headline names.
+const shownServices = 5
+
+// partial names the services with a counted rule that logged in a small part of the window: a day's
+// volume worked out from it is right only when each window looks the same.
+func partial(rep *Report, a acts) string {
+	n := len(a.partial)
+	if n == 0 {
+		return ""
 	}
-	return out
+	var names []string
+	for _, svc := range a.partial[:min(n, shownServices)] {
+		names = append(names, Code(svc))
+	}
+	more := ""
+	if n > shownServices {
+		more = fmt.Sprintf(" and %d more", n-shownServices)
+	}
+	return fmt.Sprintf("Some services logged in less than half of the last %s: %s%s. The figure is right for a job that runs every %s, too low for a new service and too high for a one-off.\n\n",
+		rep.Window, strings.Join(names, ", "), more, rep.Window)
 }
 
 // money is an amount with its currency. One that would round to nothing says so.
