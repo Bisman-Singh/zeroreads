@@ -10,6 +10,8 @@ until a real cluster outside this project has run it. None has yet.
 
 ## Limits
 
+- zeroreads needs the config of an OpenTelemetry Collector, Vector or Fluent Bit pipeline, even for the
+  report. Promtail and Alloy are not supported.
 - zeroreads sees only the Loki, Grafana and OpenSearch you connect, and only the window you set. Saved
   queries in Grafana Enterprise and Cloud are not read, nor are searches Logs Drilldown saves in a browser.
 - Only templates with at least 20 sampled lines get a verdict. The report lists the others.
@@ -27,14 +29,19 @@ until a real cluster outside this project has run it. None has yet.
 - Default deny. Whatever it cannot model is widened to read more, never less. A query that does not
   parse reads everything. Missing evidence blocks every rule until you fix it or acknowledge it.
 
+```sh
+go install github.com/Bisman-Singh/zeroreads/cmd/zeroreads@v0.1.3
+```
+
 Start with [docs/quickstart.md](docs/quickstart.md). It goes from nothing to a first report, and says
 what to do when every rule is blocked.
 
 ## What has been measured
 
-Every number below except the demo's comes from one run of this repository's test suites on a
+Every number in this section except the demo's comes from one run of this repository's test suites on a
 development build of 0.1.3, on a laptop, against the real engines under
-[Supported versions](#supported-versions). Timings change with the machine and its load.
+[Supported versions](#supported-versions). The split of the 9,114 was recounted with the same generators.
+Timings change with the machine and its load.
 
 - **"Nobody reads this" was never wrong in 9,114 tests.** 4,400 generated queries gave 9,114 query and rule
   pairs that zeroreads called unread. For 6,233 of them the stream selector alone decides it, such as a
@@ -104,10 +111,11 @@ query-log lines among them are zeroreads' evidence, so no rule removes those. Wh
 the Collector, Vector or Fluent Bit has not been measured.
 
 **How does it see ad-hoc queries?** Through Loki's query log. With its default settings, Loki 3.7.8 logs
-every range and instant query at info level, from Explore, dashboards or the API. Loki's own logs must be
-collected into a Loki that zeroreads can query. A query you run yourself is a reader like any other.
-zeroreads does not see queries from before the evidence window or against a Loki it does not read.
-[docs/safety.md](docs/safety.md) lists every guarantee and limit.
+range and instant queries at info level, from Explore, dashboards or the API. There is one rare exception,
+in [docs/safety.md](docs/safety.md). Loki's own logs must be collected into a Loki that zeroreads can
+query. A query you run yourself is a reader like any other. zeroreads does not see queries from before the
+evidence window or against a Loki it does not read. [docs/safety.md](docs/safety.md) lists every guarantee
+and limit.
 
 ## How it decides
 
@@ -141,10 +149,10 @@ zeroreads does not see queries from before the evidence window or against a Loki
    or a level of warning or above. That covers short forms such as WRN, prefixes such as klog's
    `W1221 10:02:11`, coloured levels, exception names such as `NullPointerException`, panics and crashes.
    Numeric levels of 0 to 4, 40 to 99 and 300 or more count too. 5 to 39 do not, so Python's levelno 30 is
-   not recognised. Nor do 100 to 299, which are debug, info and notice for Monolog and Google Cloud. Loki
-   counts every stored line of a rule by its level, so one rare error blocks the rule. Loki cannot tell the
-   level of every line. A line that names no level, exception or crash, such as a bare stack frame, is
-   judged only by its readers.
+   not recognised. Nor do 100 to 299, which are debug and info for Monolog and Google Cloud, and notice for
+   Monolog. Loki counts the rule's lines by level over the discovery window, 24 hours by default, so one
+   error in it blocks the rule. An older one does not. Loki cannot tell the level of every line. A line that
+   names no level, exception or crash, such as a bare stack frame, is judged only by its readers.
 8. **A runtime guard checks again.** The Collector, Vector and Fluent Bit rules never measure or remove a
    record whose level field says warning or worse, whose `error`, `err` or `exception` field holds an
    error, or whose text names such a level in its first 64 characters. A coloured level, an exception name,
@@ -219,13 +227,13 @@ a file it reads. An output that is your zeroreads config, the rules file, a file
 - a rule whose lines are error-like under the error pattern in force
 - a `-format` other than the configured `runtime`
 - a pipeline with gaps the policy does not acknowledge
-- for the Collector and Telemetry Policy, a scope with only one of `scope.loki_label` and
-  `scope.otel_attribute` set
+- for the Collector and Telemetry Policy, a scope that changes only one of `scope.loki_label` and
+  `scope.otel_attribute` from its default
 - rules made for another label or attribute than the configuration names
 
-`emit` names each rule with a fixed date that it leaves out, unless you pass `-include-dated`. It warns when
-the rules are older than the evidence window. When no rule is left, it says so, and the
-output is your pipeline config as you gave it.
+`emit` names each rule with a fixed date that it leaves out, unless you pass `-include-dated`. It warns
+when the rules are older than the evidence window. When no rule is left, it says so, and the output is your
+pipeline config as you gave it.
 
 ### verify
 
@@ -235,8 +243,10 @@ run the command with `-deployed`.
 
 - **A rule is no longer safe.** It gained a reader, its lines can be error-like, or missing evidence can
   hide a reader. `verify` exits 3. It gives the reasons, and names the rules to stop enforcing and the
-  other rules to deploy. The Action's log and step summary say the same. Rules are named by ID, and
-  `-o FILE` writes the other rules as a rules file for `emit`.
+  other rules to deploy. The Action's log says the same. So does the step summary where the image's user
+  can write it, which it cannot on GitHub's hosted runners. Rules are named by ID, and `-o FILE` writes the
+  other rules as a rules file for `emit`. When only gaps fail the rules, the last line says that no reader
+  was found. Fix or acknowledge the gaps and run `verify` again before you revert anything.
 - **The deployed config is not what `emit` writes.** `verify` exits 3, but asks for no revert. Emit and
   deploy again. If someone changed the config by hand, that change is lost.
 - **Something could not be read.** `verify` exits 1 and reverts nothing. A reader in the evidence it could
@@ -280,8 +290,9 @@ E2E_CORPUS=1 ./e2e/run.sh     # also measures the public Loki dashboard corpus (
 
 ## Verify a release
 
-The release workflow signs each release's checksums and image keylessly at the release's tag. With
-cosign:
+The release workflow signs each release's checksums and image keylessly at the release's tag. Download
+`checksums.txt`, `checksums.txt.sig`, `checksums.txt.pem` and the archive for your platform from the
+release page into one directory. Then, with cosign:
 
 ```sh
 V=0.1.3
@@ -295,7 +306,8 @@ cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" g
 
 The archives also hold `THIRD_PARTY_LICENSES`. To run exactly the verified image, set `image.digest` in
 the Helm chart. In a workflow, use the image by digest instead of the Action's tag:
-`uses: docker://ghcr.io/bisman-singh/zeroreads@sha256:...` with the `verify` arguments.
+`uses: docker://ghcr.io/bisman-singh/zeroreads@sha256:...` with the `verify` arguments. Change a pinned
+digest whenever you upgrade.
 
 ## Security
 
