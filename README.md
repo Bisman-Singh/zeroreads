@@ -4,21 +4,21 @@ zeroreads finds the lines in your Loki that no logged query, alert, dashboard or
 counts their lines and bytes. At your prices, it says what the lines its rules could remove cost a month.
 It shows the evidence behind every answer.
 
-The report is the product, and it only reads. zeroreads can also write OpenTelemetry Collector, Vector or
-Fluent Bit configuration that removes, shrinks or archives those lines. **Removing lines is
-experimental.** It stays experimental until a real cluster outside this project has run it. None has yet.
+The report only reads. zeroreads can also write OpenTelemetry Collector, Vector or Fluent Bit configuration
+that removes, shrinks or archives those lines. **Removing lines is experimental.** It stays experimental
+until a real cluster outside this project has run it. None has yet.
 
 ## Limits
 
-- No production cluster has been measured yet.
-- zeroreads sees only the Loki, Grafana and OpenSearch you connect, and only the window you set.
+- zeroreads sees only the Loki, Grafana and OpenSearch you connect, and only the window you set. Saved
+  queries in Grafana Enterprise and Cloud are not read, nor are searches Logs Drilldown saves in a browser.
+- Only templates with at least 20 sampled lines get a verdict. The report lists the others.
 - A line nobody read may still matter in an incident. Only the archive action keeps it.
 - Expect few rules at first. One broad query in the window, such as `{namespace="prod"}` in Explore,
   counts as reading every line it selects.
 - JSON logs rarely qualify.
-- A rule over lines that carry a date keeps that date in its pattern, so it stops matching once the date
-  has passed. The report marks such a rule and leaves it out of the totals. `emit` leaves it out unless
-  you pass `-include-dated`.
+- A rule over dated lines stops matching once the date has passed. The totals and `emit` leave out the
+  rules whose date zeroreads recognises. It does not recognise every form, so check large rules for one.
 
 ## What it is
 
@@ -36,10 +36,11 @@ Every number below except the demo's comes from one run of this repository's tes
 development build of 0.1.3, on a laptop, against the real engines under
 [Supported versions](#supported-versions). Timings change with the machine and its load.
 
-- **"Nobody reads this" was never wrong in 9,114 tests.** 4,400 generated queries gave 9,114 query and
-  rule pairs that zeroreads called unread. The queries were random, fuzzed from real rules, or built to
-  hit hard patterns. The tests ran each query on Loki, and none returned a line of its rule. OpenSearch
-  confirmed another 144 answers.
+- **"Nobody reads this" was never wrong in 9,114 tests.** 4,400 generated queries gave 9,114 query and rule
+  pairs that zeroreads called unread. For 6,233 of them the stream selector alone decides it, such as a
+  query on another service. The other 2,881 depend on line filters. The queries were random, fuzzed from
+  rules inferred over generated logs, or built to hit hard patterns. The tests ran each query on Loki, and
+  none returned a line of its rule. OpenSearch confirmed another 144 answers.
 - **Over-blocking is common.** zeroreads said "this query reads the rule" 7,084 times. 2,717 of those
   answers, 38%, were exact. The other 4,367 were assumed, because part of the query is not modelled. For
   3,320 of the assumed ones, 76%, Loki returned none of the rule's stored lines. Such a reader can block
@@ -51,13 +52,15 @@ development build of 0.1.3, on a laptop, against the real engines under
   query selects by, 29.8% are. No single install can do that for every query. 50.5% pick their streams
   with a template variable, which counts as reading every service it could name.
 - **A demo app.** The OpenTelemetry demo ran on a local kind cluster with one dashboard, one alert and
-  three ad-hoc queries written for it. 29 of 46 rules acted. In a 15-minute shadow window their lines
-  were 42.7% of the stored lines and 23.8% of the bytes. While enforcing, none of them was stored. The
-  evidence window was 10 minutes, and both Grafana gaps were acknowledged. This shows the loop works. It
-  is not a savings estimate. The run predates 0.1.0. Its report is in
+  three ad-hoc queries written for it. 29 of 46 rules acted. In a 15-minute shadow window their lines were
+  42.7% of the stored lines and 23.8% of the bytes. 82% of those lines came from Kafka and the demo's own
+  Collector, and 58% were the Collector's one-word `Traces` and `Metrics` lines. While enforcing, none of
+  them was stored. The evidence window was 10 minutes, and both Grafana gaps were acknowledged. This shows
+  the loop works. It is not a savings estimate. The run predates 0.1.0. Its report is in
   [docs/demo-report.md](docs/demo-report.md).
-- **Scale.** 999,999 log lines and 300,000 executions of 20,000 distinct simple queries took 2m14s at a
-  62 MB peak. A Grafana with 5,000 dashboards took 4m32s at 257 MB. 1,000,000 OpenSearch audit entries
+- **Scale.** 999,999 log lines, 12 rules and 300,000 executions of 20,000 distinct queries took 2m14s at a
+  62 MB peak. All but one query named a service without logs, so this measures reading the query log, not
+  hard decisions. A Grafana with 5,000 dashboards took 4m32s at 257 MB. 1,000,000 OpenSearch audit entries
   of two distinct searches took 52s to read.
 - **Removal matches the prediction.** The tests compared every record that the real Collector, Vector and
   Fluent Bit delivered with what zeroreads predicted, in shadow and enforce, archive included.
@@ -87,15 +90,18 @@ template and its volume, which is what a team needs to delete a log statement. S
 software you do not write.
 
 **Will it lower the bill?** Shadow mode measures the lines each rule would remove, and the bytes where the
-runtime can count them. Measured bytes are not billed bytes. Compare with your log service's own usage
+runtime can count them. The report's monthly cost is 30 times the daily volume of the window it sampled,
+24 hours by default. Measured bytes are not billed bytes. Compare with your log service's own usage
 meters before and after enforcing.
 
-**What does zeroreads itself cost?** Loki's own logs must be collected, and Loki logs every query
-zeroreads sends. Each `analyze` and `verify` run sends several queries per rule, and Loki writes the
-rule's pattern into each log line. In local tests, one `verify` over 6 rules made Loki write about 1,000
-log lines, 0.8 MB. Over 17 rules it was about 3,200 lines, 6.3 MB. Those lines are zeroreads' evidence, so
-no rule removes them. Schedule `verify` only as often as you need. What the rules cost inside the
-Collector, Vector or Fluent Bit has not been measured.
+**What does zeroreads itself cost?** Loki's own logs must be collected, and Loki logs every query zeroreads
+sends. Each `analyze` and `verify` run sends several queries per rule, and Loki writes the rule's pattern
+into each log line. In local tests, one `verify` over 6 rules made Loki write about 1,000 log lines, 0.8
+MB. Over 17 rules it was about 3,200 lines, 6.3 MB. Both used a 5-minute evidence window, and a longer one
+was not measured. The chart runs `verify` every hour by default. By calculation, 17 rules would then add
+about 150 MB a day, which can be more than they remove. Schedule it only as often as you need. The
+query-log lines among them are zeroreads' evidence, so no rule removes those. What the rules cost inside
+the Collector, Vector or Fluent Bit has not been measured.
 
 **How does it see ad-hoc queries?** Through Loki's query log. With its default settings, Loki 3.7.8 logs
 every range and instant query at info level, from Explore, dashboards or the API. Loki's own logs must be
@@ -107,17 +113,20 @@ zeroreads does not see queries from before the evidence window or against a Loki
 
 1. **Templates.** It samples your logs from Loki and groups them into templates with the Drain
    algorithm. It uses the OpenTelemetry Collector's own drain processor code.
-2. **An exact pattern per rule.** Fixed words stay fixed. Variable parts are limited to the values
-   actually seen. A rule removes only lines that match that pattern, never whatever else the template
-   absorbs later.
+2. **An exact pattern per rule.** Fixed words stay fixed. A variable part is limited to the values seen when
+   they are few, and otherwise to their kind of characters and their lengths, such as `[0-9]{1,2}`. So a
+   rule can match a value that was not in the sample. Every check runs against that same pattern, and a
+   rule removes only lines that match it.
 3. **Usage evidence.** It reads everything it can find that reads those lines:
    - Loki's query log, with live tails and Logs Drilldown pattern requests. A marker proves each is
-     logged. More than six hours without a line inside the window is a gap.
+     logged. A stretch without a line longer than `evidence.max_silence`, 6 hours by default, is a gap.
    - Loki ruler alerts and recording rules.
-   - Grafana dashboards, library panels, annotations, alert and recording rules, correlations, and
-     Explore and Logs Drilldown short links, in every organisation the credentials can list. Listing
-     short links needs the Admin role. A user's login also reads that user's Explore history, and nobody
-     else's. A service account token reads no history and sees only its own organisation.
+   - Grafana dashboards, library panels, annotations, alert and recording rules, correlations, and Explore
+     and Logs Drilldown short links, in every organisation the credentials can list. It also reads links to
+     Explore and Logs Drilldown stored in those objects and in datasource settings. A tracing datasource
+     that opens logs from a trace is a reader or a gap. Listing short links needs the Admin role. A user's
+     login also reads that user's Explore history, and nobody else's. A service account token reads no
+     history and sees only its own organisation.
    - OpenSearch, in beta, when the pipeline also ships there. It reads the security audit log, alerting
      monitors, and Dashboards saved searches and visualizations in every tenant.
 4. **A decision per query.** For every query it decides whether the query can select a line the rule
@@ -129,14 +138,17 @@ zeroreads does not see queries from before the evidence window or against a Loki
 6. **The least lossy action.** The order is aggregate, then dedupe, then sample. You set it in
    `policy.actions`, and you can put archive first when you have an archive.
 7. **Warnings and errors are kept.** A rule gets no action when its pattern could match an error-like word
-   or a level of warning or above, or when its sampled lines carry such a level. Short forms such as WRN
-   and FTL count, and so do prefixes such as klog's `W1221 10:02:11`. A numeric level of 0 to 4, or of 40
-   or more, counts too, in a level field or as a JSON body's `level`, `lvl`, `severity`, `loglevel` or
-   `log.level`. 5 to 39 do not count, so Python's levelno 30 is not recognised.
+   or a level of warning or above. That covers short forms such as WRN, prefixes such as klog's
+   `W1221 10:02:11`, coloured levels, exception names such as `NullPointerException`, and crashes. Numeric
+   levels of 0 to 4 and of 40 or more count too. 5 to 39 do not, so Python's levelno 30 is not recognised.
+   Loki counts every stored line of a rule by its level, so one rare error blocks the rule. Loki cannot
+   tell the level of every line.
 8. **A runtime guard checks again.** The Collector, Vector and Fluent Bit rules never measure or remove a
-   record whose severity or level field says warning or worse, or whose text names such a level in its
-   first 64 characters. A severe numeric level in a JSON body counts anywhere in the text. Telemetry Policy
-   output cannot carry the guard, so it needs `-allow-no-severity-guard`.
+   record whose level field says warning or worse, whose `error`, `err` or `exception` field holds an
+   error, or whose text names such a level in its first 64 characters. A coloured level, an exception name,
+   a crash and a JSON body's severe numeric level count anywhere in the text. Telemetry Policy output
+   cannot carry the guard, so it needs `-allow-no-severity-guard`.
+   [docs/safety.md](docs/safety.md) has the details for each runtime.
 9. **Rollup, experimental.** Some rules are read only by stored queries that count their lines. Such lines
    can become one record per interval that carries the count, and the queries are rewritten to return the
    same numbers. It is off unless `policy.experimental_rollup` is set.
@@ -147,14 +159,15 @@ Removing lines is experimental.
 
 | Runtime | Output | Verified against |
 |---|---|---|
-| OpenTelemetry Collector | `filter`, `logdedup`, `transform`, `signal_to_metrics`, `forward` config | contrib 0.161.0, full loop on Kubernetes |
-| Vector | VRL `remap`, `route`, `reduce`, `log_to_metric` config | Vector 0.58.0, full loop on Kubernetes, every event compared |
-| Fluent Bit | `modify`, `grep`, `lua`, `log_to_metrics` config | Fluent Bit 5.1.2, full loop on Kubernetes, every record compared |
+| OpenTelemetry Collector | `filter`, `logdedup`, `transform`, `signal_to_metrics`, `forward` config | contrib 0.161.0, full loop on a local kind cluster |
+| Vector | VRL `remap`, `route`, `reduce`, `log_to_metric` config | Vector 0.58.0, full loop on a local kind cluster, every event compared |
+| Fluent Bit | `modify`, `grep`, `lua`, `log_to_metrics` config | Fluent Bit 5.1.2, full loop on a local kind cluster, every record compared |
 | Telemetry Policy | policy file for policy-go based runtimes | policy-go 1.12.1 with teroscan; no severity guard, emitted only with `-allow-no-severity-guard` |
 
-Every regular expression is rewritten for the target engine and tested on that engine with generated
-strings, Unicode traps included. Sampling is reproducible. A runtime keeps a line when a SHA-256 of its
-text and timestamp falls under a threshold, so the kept share is close to the percentage you set.
+Every regular expression is rewritten for the target engine. The test suite checks the rewriting on each
+real engine with generated strings, Unicode traps included. Sampling is reproducible. A runtime keeps a
+line when a SHA-256 of its text and timestamp falls under a threshold, so the kept share is close to the
+percentage you set.
 
 ## Supported versions
 
@@ -195,8 +208,8 @@ With rollups, run `zeroreads rewrite -c zeroreads.yaml -rules out/rules.json -o 
 or with enforcing.
 
 `emit` adds the rules to your pipeline config and writes the result to a new file. No command writes over
-a file it reads. An output that is your zeroreads config, the rules file or a file in `config_files` is
-refused.
+a file it reads. An output that is your zeroreads config, the rules file, a file in `config_files` or a
+`ca_file` is refused.
 
 `emit` also refuses rules that no longer fit the configuration:
 
@@ -204,8 +217,12 @@ refused.
 - a rule whose lines are error-like under the error pattern in force
 - a `-format` other than the configured `runtime`
 - a pipeline with gaps the policy does not acknowledge
+- for the Collector and Telemetry Policy, a scope with only one of `scope.loki_label` and
+  `scope.otel_attribute` set
+- rules made for another label or attribute than the configuration names
 
-`emit` names each rule with a fixed date that it leaves out. When no rule is left, it says so, and the
+`emit` names each rule with a fixed date that it leaves out, unless you pass `-include-dated`. It warns when
+the rules are older than the evidence window. When no rule is left, it says so, and the
 output is your pipeline config as you gave it.
 
 ### verify
