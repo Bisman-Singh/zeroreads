@@ -9,16 +9,6 @@ data:
     server:
       http_listen_port: 3100
       log_level: info
-      grpc_server_max_recv_msg_size: 104857600
-      grpc_server_max_send_msg_size: 104857600
-    frontend_worker:
-      grpc_client_config:
-        max_recv_msg_size: 104857600
-        max_send_msg_size: 104857600
-    query_scheduler:
-      grpc_client_config:
-        max_recv_msg_size: 104857600
-        max_send_msg_size: 104857600
     common:
       path_prefix: /loki
       replication_factor: 1
@@ -41,9 +31,9 @@ data:
     limits_config:
       allow_structured_metadata: true
       reject_old_samples: false
-      max_entries_limit_per_query: 200000
       volume_enabled: true
-      # The scale test pushes a million lines in a minute.
+      # Reads keep Loki's default limits, as most installs do. Only writes are raised: the scale test
+      # pushes a million lines in a minute.
       ingestion_rate_mb: 256
       ingestion_burst_size_mb: 512
       per_stream_rate_limit: 256MB

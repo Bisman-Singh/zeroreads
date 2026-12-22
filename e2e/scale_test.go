@@ -32,13 +32,17 @@ func envInt(name string, def int) int {
 	return def
 }
 
-// pushLoki writes lines to Loki in large batches. Each stream's lines must be in time order.
+// pushBatchLines is how many lines one push holds: 5,000 query-log lines of about 200 bytes stay well
+// under the 4 MB gRPC message the distributor hands to the ingester under Loki's default limits.
+const pushBatchLines = 5000
+
+// pushLoki writes lines to Loki in batches. Each stream's lines must be in time order.
 func pushLoki(t *testing.T, base string, streams map[string]map[string]string, lines map[string][][2]string) {
 	t.Helper()
 	for key, labels := range streams {
 		vals := lines[key]
-		for i := 0; i < len(vals); i += 20000 {
-			j := min(i+20000, len(vals))
+		for i := 0; i < len(vals); i += pushBatchLines {
+			j := min(i+pushBatchLines, len(vals))
 			b, _ := json.Marshal(map[string]any{"streams": []any{map[string]any{"stream": labels, "values": vals[i:j]}}})
 			pushBatch(t, base, b)
 		}
