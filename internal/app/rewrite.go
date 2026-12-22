@@ -40,6 +40,9 @@ func Rewrites(ctx context.Context, c *Config, rf *RulesFile, dir string, apply b
 	if err := c.checkScope(rf, c.Runtime); err != nil {
 		return nil, err
 	}
+	if changed := c.scopeChanges(rf, c.Runtime); len(changed) > 0 {
+		return nil, errors.New(strings.Join(changed, "; "))
+	}
 	if err := os.MkdirAll(dir, outputDir); err != nil {
 		return nil, err
 	}
