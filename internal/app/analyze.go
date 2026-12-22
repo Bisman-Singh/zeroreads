@@ -58,6 +58,8 @@ type Skipped struct {
 	Template string `json:"template"`
 	Samples  int    `json:"samples"`
 	Reason   string `json:"reason"`
+
+	timeout error // the measurement that timed out, when that is the reason
 }
 
 // EvidenceSummary says what usage evidence was read.
@@ -158,14 +160,18 @@ func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
 	rep.Services = services
 
 	var cands []analyze.Candidate
+	var slow patience
 	for _, svc := range services {
-		cs, skipped, notes, err := c.discover(ctx, lc, svc, start, now)
+		cs, skipped, notes, err := c.discover(ctx, lc, svc, start, now, &slow)
 		if err != nil {
 			return nil, fmt.Errorf("service %s: %w", svc, err)
 		}
 		cands = append(cands, cs...)
 		rep.Skipped = append(rep.Skipped, skipped...)
 		rep.Notes = append(rep.Notes, notes...)
+	}
+	if err := slow.none(); err != nil {
+		return nil, err
 	}
 
 	queries, scoped, gaps := c.evidence(ctx, now, services, rep)
@@ -337,7 +343,7 @@ func split(start, end time.Time, n int) []Window {
 }
 
 // discover samples one service, templates it, infers languages and measures each exactly.
-func (c *Config) discover(ctx context.Context, lc *loki.Client, svc string, start, end time.Time) ([]analyze.Candidate, []Skipped, []string, error) {
+func (c *Config) discover(ctx context.Context, lc *loki.Client, svc string, start, end time.Time, slow *patience) ([]analyze.Candidate, []Skipped, []string, error) {
 	field := c.Scope.Structured[svc]
 	entries, span, err := c.sample(ctx, lc, svc, start, end)
 	if err != nil {
@@ -384,8 +390,14 @@ func (c *Config) discover(ctx context.Context, lc *loki.Client, svc string, star
 			return nil, nil, nil, err
 		case skip != nil:
 			skipped = append(skipped, *skip)
+			if skip.timeout != nil {
+				if err := slow.timeout(skip.timeout); err != nil {
+					return nil, nil, nil, err
+				}
+			}
 		default:
 			cands = append(cands, cand)
+			slow.answer()
 		}
 	}
 	return cands, skipped, notes, nil
@@ -502,11 +514,11 @@ func (c *Config) candidate(ctx context.Context, m measure, tpl string, samples, 
 	constant := !slices.ContainsFunc(lang.Positions, func(p rule.Position) bool { return p.Kind != "literal" })
 	lines, err := c.scalar(ctx, m.lc, c.volumeQuery("count_over_time", m.svc, m.field, lang.Regex, m.window), m.end)
 	if err != nil {
-		return c.unmeasured(m, tpl, lang, err)
+		return c.unmeasured(ctx, m, tpl, lang, err)
 	}
 	bytes, err := c.scalar(ctx, m.lc, c.volumeQuery("bytes_over_time", m.svc, m.field, lang.Regex, m.window), m.end)
 	if err != nil {
-		return c.unmeasured(m, tpl, lang, err)
+		return c.unmeasured(ctx, m, tpl, lang, err)
 	}
 	return analyze.Candidate{
 		Service: m.svc, Scope: map[string]string{c.Scope.LokiLabel: m.svc}, Template: tpl, Language: lang.Regex,
@@ -517,12 +529,17 @@ func (c *Config) candidate(ctx context.Context, m measure, tpl string, samples, 
 
 // unmeasured is a template whose volume could not be measured. A query Loki cannot parse skips only
 // that template, with the reason: every check of a rule queries Loki with its language, so it could
-// never be checked, and the other templates are measured with queries of their own. Anything else
-// stops the analysis.
-func (c *Config) unmeasured(m measure, tpl string, lang rule.Language, err error) (analyze.Candidate, *Skipped, error) {
+// never be checked, and the other templates are measured with queries of their own. A query that timed
+// out skips its template too, since a rule needs its volume; patience says when that is Loki's failure.
+// Anything else stops the analysis.
+func (c *Config) unmeasured(ctx context.Context, m measure, tpl string, lang rule.Language, err error) (analyze.Candidate, *Skipped, error) {
 	if loki.Refused(err) {
 		return analyze.Candidate{}, &Skipped{Service: m.svc, Template: tpl, Samples: lang.Samples,
 			Reason: "Loki refused the query measuring its lines, so no rule over them can be checked: " + err.Error()}, nil
+	}
+	if loki.TimedOut(err) && ctx.Err() == nil {
+		return analyze.Candidate{}, &Skipped{Service: m.svc, Template: tpl, Samples: lang.Samples, timeout: err,
+			Reason: timedOutReason("the query measuring its lines", err) + ", so its volume is unknown and it gets no rule"}, nil
 	}
 	return analyze.Candidate{}, nil, fmt.Errorf("measuring %q: %w", tpl, err)
 }
@@ -562,27 +579,41 @@ func (c *Config) keepStreams(ctx context.Context, lc *loki.Client, recs []analyz
 		}
 		bySvc[r.Candidate.Service] = append(bySvc[r.Candidate.Service], i)
 	}
+	var slow patience
 	for _, svc := range svcs {
 		sc := streamCount{c: c, lc: lc, recs: recs, svc: svc, rng: rangeOf(now.Sub(start)), at: now,
 			labels: slices.Sorted(maps.Keys(recs[bySvc[svc][0]].Candidate.StreamLabels))}
 		err := sc.keep(ctx, bySvc[svc])
 		if errors.Is(err, loki.ErrSeriesLimit) {
-			blockUncounted(recs, bySvc[svc], svc, loki.SeriesLimit(err))
+			blockUncounted(recs, bySvc[svc], overSeriesLimit(svc, loki.SeriesLimit(err)))
 			continue
+		}
+		if loki.TimedOut(err) && ctx.Err() == nil {
+			blockUncounted(recs, bySvc[svc], timedOutReason("counting the streams of "+svc, err)+", "+unknownStreams)
+			if err = slow.timeout(err); err == nil {
+				continue
+			}
 		}
 		if err != nil {
 			return fmt.Errorf("counting streams of %s: %w", svc, err)
 		}
+		slow.answer()
 	}
 	return nil
 }
 
-// blockUncounted blocks every removing rule of a service whose streams Loki refused to count: one
-// stream per label set is more series than one query may hold.
-func blockUncounted(recs []analyze.Recommendation, idx []int, svc, limit string) {
-	limit = cmp.Or(limit, "the")
-	why := fmt.Sprintf("Loki refused to count the streams of %s: they are more than %s series its limits_config.max_query_series allows, "+
-		"so it is not known whether removing these lines would make some streams disappear; raise the limit above the number of streams", svc, limit)
+// unknownStreams is why a rule is blocked when its service's streams could not be counted.
+const unknownStreams = "so it is not known whether removing these lines would make some streams disappear"
+
+// overSeriesLimit says that Loki refused to count a service's streams: one stream per label set is more
+// series than one query may hold.
+func overSeriesLimit(svc, limit string) string {
+	return fmt.Sprintf("Loki refused to count the streams of %s: they are more than %s series its limits_config.max_query_series allows, "+
+		unknownStreams+"; raise the limit above the number of streams", svc, cmp.Or(limit, "the"))
+}
+
+// blockUncounted blocks every removing rule of a service whose streams could not be counted.
+func blockUncounted(recs []analyze.Recommendation, idx []int, why string) {
 	for _, i := range idx {
 		if removes(recs[i].Action) {
 			blockRemoval(&recs[i], why)
