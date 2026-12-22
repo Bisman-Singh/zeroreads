@@ -486,11 +486,29 @@ func (c *Config) keepStreams(ctx context.Context, lc *loki.Client, recs []analyz
 	for _, svc := range svcs {
 		sc := streamCount{c: c, lc: lc, recs: recs, svc: svc, rng: rangeOf(now.Sub(start)), at: now,
 			labels: slices.Sorted(maps.Keys(recs[bySvc[svc][0]].Candidate.StreamLabels))}
-		if err := sc.keep(ctx, bySvc[svc]); err != nil {
+		err := sc.keep(ctx, bySvc[svc])
+		if errors.Is(err, loki.ErrSeriesLimit) {
+			blockUncounted(recs, bySvc[svc], svc, loki.SeriesLimit(err))
+			continue
+		}
+		if err != nil {
 			return fmt.Errorf("counting streams of %s: %w", svc, err)
 		}
 	}
 	return nil
+}
+
+// blockUncounted blocks every removing rule of a service whose streams Loki refused to count: one
+// stream per label set is more series than one query may hold.
+func blockUncounted(recs []analyze.Recommendation, idx []int, svc, limit string) {
+	limit = cmp.Or(limit, "the")
+	why := fmt.Sprintf("Loki refused to count the streams of %s: they are more than %s series its limits_config.max_query_series allows, "+
+		"so it is not known whether removing these lines would make some streams disappear; raise the limit above the number of streams", svc, limit)
+	for _, i := range idx {
+		if removes(recs[i].Action) {
+			blockRemoval(&recs[i], why)
+		}
+	}
 }
 
 // streamCount counts one service's streams with and without the lines of some rules.

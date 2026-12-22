@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -129,6 +130,30 @@ type HTTPError struct {
 }
 
 func (e *HTTPError) Error() string { return fmt.Sprintf("loki: HTTP %d: %s", e.Status, e.Body) }
+
+// ErrSeriesLimit is Loki refusing a metric query for more series than its
+// limits_config.max_query_series, 500 by default. An inner aggregation counts too.
+var ErrSeriesLimit = errors.New("loki: more series than limits_config.max_query_series")
+
+// Is makes Loki's refusal for too many series match ErrSeriesLimit.
+func (e *HTTPError) Is(target error) bool {
+	return target == ErrSeriesLimit && e.Status == http.StatusBadRequest && strings.Contains(e.Body, "maximum number of series")
+}
+
+// SeriesLimit is the limit Loki named when it refused a query with ErrSeriesLimit, or "" if it named none.
+func SeriesLimit(err error) string {
+	var he *HTTPError
+	if !errors.As(err, &he) || !he.Is(ErrSeriesLimit) {
+		return ""
+	}
+	m := seriesLimitRe.FindStringSubmatch(he.Body)
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}
+
+var seriesLimitRe = regexp.MustCompile(`maximum number of series \((\d+)\)`)
 
 // ErrTruncated means a single timestamp holds more lines than the largest page, so they cannot all
 // be read.

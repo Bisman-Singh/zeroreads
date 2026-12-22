@@ -425,3 +425,47 @@ func TestRulerGroupWithASlash(t *testing.T) {
 		t.Fatalf("group team/alerts was not rewritten: %v %+v", err, res)
 	}
 }
+
+// Found by the 0.1.2 reviews: a service of 700 pods made Loki refuse the stream count, and the
+// whole analysis stopped. That service's rules are blocked; the others are still counted.
+func TestKeepStreamsBeyondTheSeriesLimit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Query().Get("query"), `"wide"`) {
+			http.Error(w, "maximum number of series (500) reached for a single query; consider reducing query cardinality", http.StatusBadRequest)
+			return
+		}
+		n := 2.0
+		if strings.Contains(r.URL.Query().Get("query"), "heartbeat") {
+			n = 1
+		}
+		json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "vector",
+			"result": []any{map[string]any{"metric": map[string]string{}, "value": []any{1, jsonFloat(n)}}}}})
+	}))
+	defer srv.Close()
+	c := &Config{Loki: LokiConfig{URL: srv.URL}, Scope: ScopeConfig{LokiLabel: "service_name"}}
+	cand := func(svc, lang string) analyze.Candidate {
+		return analyze.Candidate{Service: svc, Language: lang, StreamLabels: map[string]bool{"service_name": true, "pod": true}}
+	}
+	recs := []analyze.Recommendation{
+		{ID: "w1", Action: "drop", Candidate: cand("wide", `\Aother\z`), RemovedBytesPerDay: 5},
+		{ID: "w2", Action: "dedupe", Candidate: cand("wide", `\Aother\z`)},
+		{ID: "n1", Action: "drop", Candidate: cand("narrow", `\Aheartbeat\z`), RemovedBytesPerDay: 5},
+		{ID: "n2", Action: "sample", Candidate: cand("narrow", `\Aother\z`), RemovedBytesPerDay: 5},
+	}
+	lc, err := c.lokiClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.keepStreams(context.Background(), lc, recs, time.Now().Add(-time.Hour), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if recs[0].Action != "none" || recs[0].RemovedBytesPerDay != 0 || !strings.Contains(strings.Join(recs[0].Blockers, ";"), "more than 500 series its limits_config.max_query_series allows") {
+		t.Fatalf("wide service's rule: %+v", recs[0])
+	}
+	if recs[1].Action != "dedupe" {
+		t.Fatalf("a dedupe keeps every stream: %+v", recs[1])
+	}
+	if recs[2].Action != "none" || recs[3].Action != "sample" {
+		t.Fatalf("the narrow service is still counted: %+v %+v", recs[2], recs[3])
+	}
+}
