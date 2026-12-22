@@ -3,7 +3,6 @@ package opensearch
 import (
 	"bytes"
 	"encoding/json"
-	"regexp"
 	"slices"
 	"strings"
 )
@@ -68,6 +67,10 @@ func (o savedObject) mayRead() bool {
 		bytes.Contains(o.hit.Source, []byte("index-pattern")) || bytes.Contains(o.hit.Source, []byte("indexPatternId"))
 }
 
+// maxNames bounds the names one index pattern adds to each object that uses it. A pattern with more is
+// taken as every index.
+const maxNames = 1000
+
 // indices are the index expressions the object's searches may read, nil for every index. reads is
 // false for an object that runs no search: a dashboard, which only shows other objects and can refer to
 // an index pattern in its filters, a map without a data layer, a query on Prometheus, and any object of
@@ -104,6 +107,8 @@ func (o savedObject) indices(patterns map[string]string) (names []string, reads 
 		return nil, false
 	}
 	dataset := search.Query.Dataset
+	slices.Sort(ids)
+	ids = slices.Compact(ids) // an object can name one pattern many times
 	for _, id := range ids {
 		title, ok := patterns[o.hit.Index+"\x00"+id]
 		if !ok && o.Type == "explore" && id == dataset.ID && dataset.isIndex() {
@@ -111,6 +116,9 @@ func (o savedObject) indices(patterns map[string]string) (names []string, reads 
 		}
 		if !ok {
 			return nil, true // a missing pattern
+		}
+		if strings.Count(title, ",") > maxNames {
+			return nil, true
 		}
 		names = append(names, strings.Split(title, ",")...)
 	}
@@ -144,12 +152,6 @@ type searchSource struct {
 	Query savedQuery `json:"query"`
 }
 
-type savedQuery struct {
-	Query    any     `json:"query"`
-	Language string  `json:"language"`
-	Dataset  dataset `json:"dataset"`
-}
-
 // searchSource decodes the object's stored query; it is empty when there is none.
 func (o savedObject) searchSource() searchSource {
 	var doc map[string]json.RawMessage
@@ -163,32 +165,6 @@ func (o savedObject) searchSource() searchSource {
 	_ = json.Unmarshal(doc[o.Type], &attrs)                     // an object without attributes stores no query
 	_ = json.Unmarshal([]byte(attrs.Meta.SearchSourceJSON), &s) // its references still say what it reads
 	return s
-}
-
-var (
-	// namedSource finds the indices a PPL or SQL query names itself, which can be others than its dataset.
-	namedSource = regexp.MustCompile(`(?i)(?:\b(?:source|index)\s*=|\bfrom\s)\s*([^\s|,;()\[\]]+(?:\s*,\s*[^\s|,;()\[\]]+)*)`)
-	quoted      = regexp.MustCompile(`'[^']*'|"[^"]*"`)
-	// moreSources finds the commands that name further indices in other places.
-	moreSources = regexp.MustCompile(`(?i)\b(?:join|lookup|graphlookup|multisearch|union|append|appendcols|appendpipe)\b`)
-)
-
-// sources are the indices the query names itself. bounded is false when it may read others.
-func (q savedQuery) sources() (names []string, bounded bool) {
-	text, _ := q.Query.(string)
-	switch strings.ToLower(q.Language) {
-	case "", "kuery", "lucene", "dql":
-		return nil, true // these filter the index pattern's documents and name no index
-	}
-	if moreSources.MatchString(quoted.ReplaceAllString(text, " ")) {
-		return nil, false
-	}
-	for _, m := range namedSource.FindAllStringSubmatch(text, -1) {
-		for _, name := range strings.Split(m[1], ",") {
-			names = append(names, strings.Trim(strings.TrimSpace(name), "`\"'"))
-		}
-	}
-	return names, true
 }
 
 // layersReadable reports whether a map's layer list decodes.
