@@ -1,94 +1,99 @@
 # Changelog
 
-## 0.1.3
+## 0.1.3, 2026-12-22
 
-The report is the product: what no logged query, alert, dashboard or stored query reads, and what it
-costs. Removal through `emit`, `rewrite`, `verify` and the pipeline rules is experimental.
+The report is the product. It shows what no logged query, alert, dashboard or stored query reads, and what
+it costs. Removing lines is experimental until a real cluster outside this project has run it.
 
 ### Upgrade
 
-- Emit your pipeline configuration again and deploy it. The runtime guard now also checks the rule's
-  text, so a configuration emitted by 0.1.2 differs and `verify -deployed` exits 3 on it.
-- Analyse again to pick up the rest. A rule whose pattern has a length range wider than 200 is now
-  written in parts, so it gets a new pattern and a new ID.
-- `verify` may now fail rules over klog lines or short level forms such as WRN, ERR and FTL, which the
-  default error pattern now knows.
-- `verify` exits 1, not 3, when evidence could not be read and no rule is proven unsafe. An alert on a
-  failed Job still fires; one that waits for exit code 3 no longer fires for an outage.
-- The Loki setting `frontend.log_queries_longer_than: -1ns` is not needed. Loki 3.7.8 ignores a value
-  that is not above zero and logs every range and instant query at info level by default.
+If you only run `analyze`, install 0.1.3 and run it again. That is all.
+
+If you shadow or enforce rules, write and deploy the pipeline config again, because the runtime guard
+changed. Start from the `rules.json` you deployed, not from a new analysis. Lines your rules remove are not
+in Loki, so a new analysis cannot find those rules.
+
+1. Keep a copy of `rules.json`. Install the 0.1.3 binary. Leave the scheduled `verify` on 0.1.2 for now. Pause it if it compares the live
+   config with `-deployed`. The Helm chart compares its own copy and can keep running.
+2. Check the saved rules, without `-deployed`:
+
+   ```sh
+   zeroreads verify -c zeroreads.yaml -rules rules.json -o rules-013.json
+   ```
+
+   On exit 0 every rule is still safe. On exit 3 `rules-013.json` holds only the rules that still are. A rule
+   over lines that 0.1.3 now counts as warnings, such as `[WRN] slow disk`, is left out. If the
+   reason is an evidence gap, fix or acknowledge it and repeat this step. On exit 1, repeat it once the
+   source can be read.
+3. Write the config to a new file, in the mode you run. For Vector or Fluent Bit add `-format vector` or
+   `-format fluentbit`. Rules with a fixed date are left out unless you add `-include-dated`:
+
+   ```sh
+   zeroreads emit -c zeroreads.yaml -rules rules-013.json -mode enforce -o pipeline-013.yaml
+   ```
+
+4. Deploy `pipeline-013.yaml`.
+5. Upgrade the scheduled `verify` last, with its files. In the chart, set `rules` to `rules-013.json` and
+   `deployed` to `pipeline-013.yaml` in the same `helm upgrade`. For the GitHub Action, commit
+   `rules-013.json` as the rules file together with the new tag.
+
+A `verify -deployed` upgraded too early exits 3 until the new config is deployed. That difference alone asks
+for no revert, only to emit and deploy again.
+
+Also check these:
+
+- **Alerts.** An outage now exits 1, not 3. An alert on any failed Job still fires. An alert on exit code 3
+  alone does not.
+- **Scripts.** `verify -o -` prints rule IDs. It prints the rules as JSON only with `output.show_text: true`,
+  and `-o FILE` always writes them. In the `-json` file, `keep_ids` replaces `keep` in the same way, and a
+  deployed config that differs is only in `deployed_diffs`.
+- **Gaps.** 0.1.3 finds more of them, such as a pipeline step after the enforcement point that can change
+  lines. A new gap blocks every rule until you fix or acknowledge it. If you acknowledged
+  `opensearch-audit-window`, a silence in the audit log is now its own gap, `opensearch-audit-silent`.
+- **Totals.** Rules with a fixed date no longer count, so the totals can be lower.
+- **Loki.** The setting `frontend.log_queries_longer_than: -1ns` is not needed with Loki 3.7.8.
 
 ### Security
 
-- Built with Go 1.27.5 and golang.org/x/net 0.65.0, which fix five published vulnerabilities that
-  govulncheck finds zeroreads's code reaching: in `encoding/json` (GO-2026-7038), in `net/http`
-  (GO-2026-6859, GO-2026-7049, GO-2026-7051) and in `net/http/httputil` (GO-2026-7052). Upgrade from
-  0.1.2.
-- go.yaml.in/yaml/v3 3.0.6.
-- Error messages no longer show the credentials a request carried, even when a server or a proxy
-  echoes them back in its answer.
-- An error about an unset credential variable names the setting only, so a credential pasted where
-  the variable's name belongs is not printed.
-- `verify` leaves log lines and query text out of its output, step summary and `-json` file unless
-  `output.show_text` is true, since CI logs can be public.
-- Deciding a query has a time budget of ten seconds and a work limit that counts every state it
-  steps. A query that runs out of either counts as reading the rule's lines.
-- The image is built on the current distroless static-debian13 digest.
-
-### Fixed
-
-- A query that selects no stream, such as a Grafana datasource health check, is no longer a reader.
-- Index volume requests count as metadata, like label, series and stats requests.
-- Grafana datasource UIDs are matched per organisation. A UID found in one organisation said nothing
-  about the same UID in another.
-- A dashboard's datasource variables no longer apply to the links and alerts read after it.
-- A classic annotation without a datasource runs on the organisation's default one.
-- A classic panel on a datasource of unknown type reads Loki when its query selects log streams.
-- An alert rule or correlation on a datasource the credentials cannot see is a reader or a gap for
-  that object.
-- A Logs Drilldown short link reads the streams its equality filters select, and is a gap without
-  one.
-- Level prefixes such as klog's `W1221 10:02:11`, `W!` and `E!`, and short level forms such as WRN,
-  EROR, ERRO, FTL, FATA, PNC and PANI count as warning or above at analysis. The runtime guard on
-  level fields also takes the short forms, a single W, E or F, `fail`, and a level in brackets.
-- The runtime guard in the Collector, Vector and Fluent Bit also stops a rule when the first 64
-  characters of its text name such a level.
-- `verify` fails a rule whose lines can be error-like under the error pattern in force.
-- The query-log lines zeroreads reads its evidence from count as read by zeroreads, so no rule can
-  remove them.
-- A stretch of more than six hours without a query-log line inside the window is the
-  `querylog-silent` gap.
-- Only a query-log line whose tag is exactly `source=zeroreads` is zeroreads's own. Its own lines are
-  filtered out in Loki, so they no longer fill the pages it reads.
-- Reads fit Loki's default limits. Pages are sized to about 1 MiB and at most 5,000 lines, and a page
-  that is too large or too slow is asked again with half the lines.
-- A service over Loki's series limit blocks only its own removing rules.
-- A rule with a very wide length range, such as `{7,559}`, could not be checked, because Loki refused
-  its pattern, and analyze stopped on it. Such ranges are now written in parts Loki parses, and a
-  template whose pattern Loki still refuses is skipped with the reason.
-- An OpenSearch answer from only some shards, or one that timed out, is a gap. So are six hours or
-  more inside the window without an audit entry.
-- A Vector transform, Fluent Bit filter or Collector processor after the enforcement point that can
-  change records is the `rewrite:<id>` gap.
-- A Fluent Bit configuration with `includes`, a Collector pipeline that is not expanded, a Collector
-  connector nothing receives from and a Vector input with an environment variable are refused. A
-  Fluent Bit match with an environment variable is taken to match every tag.
-- An argument left after a command's flags is refused with exit code 2. `rewrite -apply false` took
-  `-apply` as true and ignored the rest of the line.
+- Built with Go 1.27.5 and golang.org/x/net 0.65.0. They fix five published vulnerabilities that
+  govulncheck finds reachable from zeroreads' code: GO-2026-6859, GO-2026-7038, GO-2026-7049, GO-2026-7051
+  and GO-2026-7052. Upgrade from 0.1.2.
+- Error messages hide credentials in more forms.
+- `verify` leaves log lines and query text out of its output unless `output.show_text` is true.
+- Pattern size and the work per query are bounded. A query that reaches a bound counts as a reader.
+- The image and go.yaml.in/yaml/v3 are updated.
 
 ### Changed
 
-- `verify` exits 1 and reverts nothing when Loki, Grafana, OpenSearch or one of their objects could
-  not be read and no rule is proven unsafe. It names what it could not check. Such a gap failed every
-  rule with exit code 3, so the revert it printed dropped every rule.
-- `emit` refuses rules the configuration given with `-c` no longer allows: an action taken out of
-  `policy.actions`, a rule exempted since, a `-format` other than the configured runtime, or a
-  pipeline with gaps the policy does not acknowledge. `emit -format policy` reads `-c` too.
-- `report.json` marks each gap that is an outage with `"Outage": true`.
-- The README and the docs lead with the report and mark removal experimental.
-- CI checks main with govulncheck every week, retries Go tool installs, has job timeouts and cancels
-  superseded pull request runs. It uses setup-go 7.1.0, login-action 4.8.0 and cosign-installer
-  4.1.4 with cosign 2.6.6.
+- `verify` reverts nothing when a source could not be read. When a rule is unsafe, it names the rules to stop
+  enforcing and the others to deploy, in the GitHub Action too.
+- The report marks rules with a fixed date and leaves them out of its totals. `emit` leaves them out unless
+  `-include-dated` is passed.
+- `emit` refuses rules that the current configuration no longer allows, or whose lines can be errors.
+- No command writes over a file it reads.
+- An argument left after the flags exits 2. `rewrite -apply false` used to apply.
+
+### Added
+
+- `evaluation.deadline`, 10 minutes by default. Past it, analyze counts undecided queries as readers, and
+  `verify` names them and exits 1.
+- New gaps: `querylog-silent`, `querylog-tag-reused`, `opensearch-audit-silent` and `rewrite:<id>`. The
+  [configuration](docs/configuration.md#evidence-gap-keys) explains each.
+
+### Fixed
+
+- Short levels such as WRN and FTL, prefixes such as klog's `W1221 10:02:11`, and numeric levels of 0 to 4 or
+  40 and more count as warning or above. The runtime guard checks the rule's text for them too.
+- No rule can remove the query-log lines zeroreads reads its evidence from.
+- Grafana datasource UIDs are matched per organisation. A stored query on a datasource the credentials cannot
+  see is a reader or a gap wherever it is stored.
+- A Grafana datasource health check and an index volume request are no longer readers.
+- An answer that cannot be decoded, comes from only some shards or timed out is a gap.
+- A pipeline config zeroreads cannot follow is refused, such as Fluent Bit `includes`.
+- Reads fit Loki's default limits, and zeroreads' own queries no longer fill the pages it reads.
+- One service over Loki's series limit, or one very wide pattern, no longer stops the whole analysis.
+- Long length ranges no longer slow down the emitted configurations.
+- Ctrl-C ends a run.
 
 ## 0.1.2
 
@@ -179,13 +184,13 @@ The first release. Everything below is new.
 
 ### Hardened before the first release
 
-- Found by measuring the public dashboard corpus: a panel on a Prometheus datasource variable was read
+- A panel on a Prometheus datasource variable was read
   as a Loki query and blocked every rule; datasource variables now resolve by their plugin type.
   Template variables naming a matcher's label parse.
-- Found while measuring: Grafana 13.2.2's dashboard list can answer empty with a success status right
+- Grafana 13.2.2's dashboard list can answer empty with a success status right
   after writes. Every dashboard the search API finds is now listed, read on its own, or a gap, and
   short links are listed until two lists agree.
-- Found on the realistic run: with no rule to act, emit wrote a measurement step the Collector refuses
+- With no rule to act, emit wrote a measurement step the Collector refuses
   at startup; the configuration now stays exactly the user's. And a Prometheus exporter restarts its
   totals at nearly every batch of the per-rule delta counts, so emit refuses it for measurement and
   aggregate counters; an exporter that accepts delta temporality is required.
