@@ -3,6 +3,7 @@ package rule
 import (
 	"regexp"
 	"regexp/syntax"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,7 +14,9 @@ import (
 // lines of that date and stops matching once it has passed: its measured volume never recurs. A date
 // counts as fixed when its month or day is literal, or when an epoch time's literal digits leave at
 // most a month open. at is when the rule was made: a number that would be an epoch time far from it
-// is a number, not a time. A time of day alone is no fixed date, since it recurs every day.
+// is a number, not a time. A time of day alone is no fixed date, since it recurs every day. A language
+// that lists alternatives, such as the two dates of a window over midnight, holds a fixed date when
+// every alternative does.
 //
 // In the result a # stands for any digit.
 func Dated(language string, at time.Time) string {
@@ -21,13 +24,191 @@ func Dated(language string, at time.Time) string {
 	if err != nil {
 		return "" // not a language analyze writes; the emitters refuse it
 	}
-	s := shapeOf(re)
+	parts := partsOf(re)
+	var merged strings.Builder
+	for _, p := range parts {
+		merged.WriteString(p.merged)
+	}
+	if d := fixedDate(merged.String(), at); d != "" {
+		return d
+	}
+	return listedDates(parts, at)
+}
+
+// fixedDate is the first fixed date in a shape, or "".
+func fixedDate(s string, at time.Time) string {
 	for _, find := range []func(string, time.Time) string{numericDate, ordinalDate, namedMonthDate, klogDate, versionLikeDate, epochTime} {
 		if d := find(s, at); d != "" {
 			return strings.ReplaceAll(d, string(moreDigits), string(anyDigit))
 		}
 	}
 	return ""
+}
+
+// part is a stretch of a language: its shape, and the shapes of its alternatives when it lists some.
+type part struct {
+	merged string
+	listed []string
+}
+
+// partsOf splits a language into its stretches, in order.
+func partsOf(re *syntax.Regexp) []part {
+	subs := []*syntax.Regexp{re}
+	if re.Op == syntax.OpConcat {
+		subs = re.Sub
+	}
+	out := make([]part, len(subs))
+	for i, sub := range subs {
+		out[i].merged = shapeOf(sub)
+		if l := alternatives(sub); len(l) > 1 {
+			out[i].listed = l
+		}
+	}
+	return out
+}
+
+const (
+	// maxAlternatives bounds the alternatives read out of one part: inference lists 16 values at most.
+	maxAlternatives = 64
+	// maxDateLists is how many lists in a row can make up one date: its day, month and year.
+	maxDateLists = 3
+	// maxCombinations bounds the combinations of those lists that are tried.
+	maxCombinations = 256
+)
+
+// alternatives are the shapes of everything re lists, as inference writes a few values. The parser
+// moves what alternatives share in front of them, so lists nest. A part that lists nothing, or too
+// much, is its one merged shape.
+func alternatives(re *syntax.Regexp) []string {
+	merged := []string{shapeOf(re)}
+	var out []string
+	switch re.Op {
+	case syntax.OpAlternate:
+		for _, sub := range re.Sub {
+			if out = append(out, alternatives(sub)...); len(out) > maxAlternatives {
+				return merged
+			}
+		}
+		return out
+	case syntax.OpCharClass:
+		if merged[0] != string(unknown) {
+			return merged // one character, or a digit
+		}
+		for i := 0; i < len(re.Rune); i += 2 {
+			if re.Rune[i+1]-re.Rune[i] >= maxAlternatives {
+				return merged
+			}
+			for r := re.Rune[i]; r <= re.Rune[i+1]; r++ {
+				out = append(out, string(r))
+			}
+		}
+		if len(out) > maxAlternatives {
+			return merged
+		}
+		return out
+	case syntax.OpQuest:
+		if re.Sub[0].Op == syntax.OpCharClass {
+			return merged
+		}
+		return append([]string{""}, alternatives(re.Sub[0])...)
+	case syntax.OpConcat:
+		out = []string{""}
+		for _, sub := range re.Sub {
+			next := alternatives(sub)
+			if len(out)*len(next) > maxAlternatives {
+				return merged
+			}
+			out = joinEach(out, next)
+		}
+		return out
+	}
+	return merged
+}
+
+// joinEach is every text of a followed by every text of b.
+func joinEach(a, b []string) []string {
+	out := make([]string, 0, len(a)*len(b))
+	for _, x := range a {
+		for _, y := range b {
+			out = append(out, x+y)
+		}
+	}
+	return out
+}
+
+// listedDates finds a date that a language lists the values of: 2026-11-30 or 2026-12-01 in one list,
+// or Nov or Dec in one and 30 or 01 in the next. Each alternative is tried in its place, and all of
+// them must hold a fixed date. The fewest lists that settle it are used.
+func listedDates(parts []part, at time.Time) string {
+	var lists []int
+	for i, p := range parts {
+		if len(p.listed) > 1 {
+			lists = append(lists, i)
+		}
+	}
+	for n := 1; n <= maxDateLists; n++ {
+		for i := 0; i+n <= len(lists); i++ {
+			if dates := datesOfEach(parts, lists[i:i+n], at); len(dates) > 0 && !everyMonth(dates) {
+				return eitherOf(dates)
+			}
+		}
+	}
+	return ""
+}
+
+// datesOfEach is the fixed date of every combination of the given lists, the other lists merged, or
+// nil when a combination holds none or there are too many.
+func datesOfEach(parts []part, lists []int, at time.Time) []string {
+	combinations := 1
+	for _, i := range lists {
+		if combinations *= len(parts[i].listed); combinations > maxCombinations {
+			return nil
+		}
+	}
+	var dates []string
+	for n := range combinations {
+		pick := make(map[int]string, len(lists))
+		for _, i := range lists {
+			l := parts[i].listed
+			pick[i], n = l[n%len(l)], n/len(l)
+		}
+		var b strings.Builder
+		for i, p := range parts {
+			if text, ok := pick[i]; ok {
+				b.WriteString(text)
+			} else {
+				b.WriteString(p.merged)
+			}
+		}
+		d := fixedDate(b.String(), at)
+		if d == "" {
+			return nil
+		}
+		if !slices.Contains(dates, d) {
+			dates = append(dates, d)
+		}
+	}
+	return dates
+}
+
+// everyMonth reports whether the dates name all twelve months and leave the year open: such a language
+// matches lines all year round.
+func everyMonth(dates []string) bool {
+	months := map[string]bool{}
+	for _, d := range dates {
+		if m := monthOf.FindStringSubmatch(d); m != nil {
+			months[strings.ToLower(m[1]+m[2]+m[3])] = true
+		}
+	}
+	return len(months) == 12
+}
+
+// eitherOf names the dates, at most three of them.
+func eitherOf(dates []string) string {
+	if n := len(dates); n > 3 {
+		dates = append(slices.Clone(dates[:2]), strconv.Itoa(n-2)+" more")
+	}
+	return strings.Join(dates, " or ")
 }
 
 // A shape is a language written as one character per position: a fixed character is itself, and
@@ -324,6 +505,10 @@ var namedMonth = []*regexp.Regexp{
 	// Dec 22 08:14:22 in syslog and the date command, the day padded with a space or not.
 	regexp.MustCompile(`(?:^|[^A-Za-z])(` + month + `  ?(?P<d>` + shapeD + `{1,2})~? (?P<h>` + shapeD + `{2}):(?P<mi>` + shapeD + `{2}))` + notD),
 }
+
+// monthOf is the month of a date without a fixed year: a name before a day and a time, klog's month and
+// day, or the month after an open year.
+var monthOf = regexp.MustCompile(`(?i)^(?:([a-z]{3})[a-z]*  ?` + shapeD + `+~? .*:.*|([0-9]{2})` + shapeD + `{2}|[0-9]*#[0-9#]*[-/]([0-9]{2})[-/].*)$`)
 
 // namedMonthDate is the first date with its month written as a name, which is always fixed; its
 // day, year and time must be possible ones.
