@@ -222,9 +222,9 @@ func emitPolicies(rf *app.RulesFile, out string, stderr io.Writer) error {
 		return err
 	}
 	for _, s := range skips {
-		fmt.Fprintf(stderr, "not emitted as a policy: %s: %s\n", s.RuleID, app.Printable(s.Reason))
+		_, _ = fmt.Fprintf(stderr, "not emitted as a policy: %s: %s\n", s.RuleID, app.Printable(s.Reason)) // a failed write to stderr cannot be reported anywhere
 	}
-	fmt.Fprintf(stderr, "policies verified against %s\n", emit.PolicyRuntime)
+	_, _ = fmt.Fprintf(stderr, "policies verified against %s\n", emit.PolicyRuntime) // a failed write to stderr cannot be reported anywhere
 	return writeOutput(out, b)
 }
 
@@ -333,20 +333,7 @@ func runVerify(ctx context.Context, args []string) (int, error) {
 	if err := writeStepSummary(res, len(rf.Rules)); err != nil {
 		return 0, err
 	}
-	for _, d := range res.Drift {
-		if d.Status != "drifting" {
-			continue
-		}
-		example := ""
-		if len(d.Examples) > 0 { // the sample can come back empty when lines age out between queries
-			example = fmt.Sprintf(", e.g. %q", d.Examples[0])
-		}
-		fmt.Printf("verify: rule %s drifts: %.0f of %.0f stored lines of its template are outside the rule (re-analyse to cover them)%s\n",
-			d.RuleID, d.OutOfRule, d.TemplateLines, example)
-	}
-	for _, u := range res.Unchecked {
-		fmt.Printf("verify: could not check: %s\n", app.Printable(u))
-	}
+	printFindings(res)
 	hidden := res.TextHidden
 	defer func() {
 		if hidden {
@@ -379,6 +366,24 @@ func runVerify(ctx context.Context, args []string) (int, error) {
 		hidden = hidden || shown.Keep == nil
 	}
 	return 3, nil
+}
+
+// printFindings prints each rule's drift and what verify could not check.
+func printFindings(res *app.VerifyResult) {
+	for _, d := range res.Drift {
+		if d.Status != "drifting" {
+			continue
+		}
+		example := ""
+		if len(d.Examples) > 0 { // the sample can come back empty when lines age out between queries
+			example = fmt.Sprintf(", e.g. %q", d.Examples[0])
+		}
+		fmt.Printf("verify: rule %s drifts: %.0f of %.0f stored lines of its template are outside the rule (re-analyse to cover them)%s\n",
+			d.RuleID, d.OutOfRule, d.TemplateLines, example)
+	}
+	for _, u := range res.Unchecked {
+		fmt.Printf("verify: could not check: %s\n", app.Printable(u))
+	}
 }
 
 // printKeep prints the rules that remain safe, so a scheduled Job keeps them in its log: the rules

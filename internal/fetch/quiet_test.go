@@ -19,11 +19,11 @@ func (statusError) Quiet() string   { return "src: HTTP 500" }
 // Quiet keeps what failed and drops what a server answered or a request asked: bodies, a URL's
 // query, a URL that does not parse, values that did not decode and a server's own message.
 func TestQuietLeavesOutAnswersAndQueries(t *testing.T) {
-	const text = "card 4111"
+	text := "card 4111"
 	_, parseErr := url.Parse("/explore%zz?q=" + text)
-	var typeErr error = json.Unmarshal([]byte(`{"a":4111}`), &struct{ A int8 }{})
-	var yamlErr error = yaml.Unmarshal([]byte(text), &map[string]any{})
-	var syntaxErr error = json.Unmarshal([]byte(text), &map[string]any{})
+	typeErr := json.Unmarshal([]byte(`{"a":4111}`), &struct{ A int8 }{})
+	yamlErr := yaml.Unmarshal([]byte(text), &map[string]any{})
+	syntaxErr := json.Unmarshal([]byte(text), &map[string]any{})
 	for name, c := range map[string]struct {
 		err  error
 		want string

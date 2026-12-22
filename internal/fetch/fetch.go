@@ -257,7 +257,7 @@ func unescaped(s string) string {
 			b, _ := strconv.ParseUint(e[1:], 16, 8) // the pattern holds two hex digits
 			return string([]byte{byte(b)})
 		case e[1] == 'u':
-			r, _ := strconv.ParseUint(e[2:], 16, 32) // the pattern holds four hex digits
+			r, _ := strconv.ParseUint(e[2:], 16, 16) // the pattern holds four hex digits
 			return string(rune(r))
 		}
 		return e[1:]
