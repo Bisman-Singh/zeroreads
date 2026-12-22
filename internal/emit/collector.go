@@ -67,9 +67,11 @@ func withDefaults[T any](defaults, configured []T, key func(T) string) []T {
 
 func sameString(s string) string { return s }
 
-// SeverePattern matches a level of warning or above, case-insensitively, in any common spelling
-// (warn, warning, error, err, fatal, critical, crit, alert, emerg, emergency, panic, severe).
-const SeverePattern = `(?i)\A\s*(?:warn|err|fatal|crit|alert|emerg|panic|severe)`
+// SeverePattern matches a level field's value of warning or above, case-insensitively, in any common
+// spelling: warn, warning, error, err, fatal, critical, crit, alert, emerg, emergency, panic, severe,
+// the short forms wrn eror erro fata ftl pani pnc dpanic, .NET's fail, and the single letters W E F
+// a parser keeps when it captures klog's leading letter as the level.
+const SeverePattern = `(?i)\A\s*[\[(]?(?:warn|wrn|err|eror|fata|ftl|crit|alert|emerg|pani|pnc|dpanic|severe|fail|[wef]\b)`
 
 // GuardedCondition is Condition plus the runtime severity guard: whatever analysis concluded, a
 // record at warning or above is never measured as removable and never removed.
