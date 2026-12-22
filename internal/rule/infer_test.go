@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"regexp/syntax"
 	"sort"
 	"strings"
 	"testing"
@@ -230,6 +231,33 @@ func TestShapes(t *testing.T) {
 		}
 		if p.Regex != c.want {
 			t.Fatalf("%s: got %s want %s", c.name, p.Regex, c.want)
+		}
+	}
+}
+
+// Loki rewrites a counted repetition into nested optional groups before compiling it, as below, and
+// refuses nesting deeper than Go allows: one [^ ]{7,573} made it refuse every query over the rule.
+// A long range is written in parts that Loki accepts and that match exactly the same lengths.
+func TestLongRangesStayParseableByLoki(t *testing.T) {
+	var s []string
+	for i := 0; i < 25; i++ {
+		s = append(s, "blob "+strings.Repeat("x", 7+i*23)) // 7 to 559 characters
+	}
+	l, err := Infer("blob <*>", nil, s, DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	re, err := syntax.Parse(l.Regex, syntax.Perl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := regexp.Compile(re.Simplify().String()); err != nil {
+		t.Fatalf("%s: Loki refuses it: %v", l.Regex, err)
+	}
+	full := regexp.MustCompile(l.Regex)
+	for n, want := range map[int]bool{6: false, 7: true, 8: true, 300: true, 559: true, 560: false} {
+		if got := full.MatchString("blob " + strings.Repeat("x", n)); got != want {
+			t.Errorf("%s matches a value of %d characters: %v, want %v", l.Regex, n, got, want)
 		}
 	}
 }
