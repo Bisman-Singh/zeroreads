@@ -224,6 +224,9 @@ type Reader struct {
 	// ProveLive sends a marker search and waits until the audit log records it.
 	ProveLive    bool
 	ProveTimeout time.Duration
+	// MaxSilence is how long the audit log may go without a successful REST request inside the
+	// evidence window; a stretch that long is a gap. 0 means defaultSilence.
+	MaxSilence time.Duration
 
 	maxPages int // the most pages one scroll reads; 0 means maxScrollPages
 }
@@ -427,58 +430,62 @@ func (r *Reader) checkAuditWindow(ctx context.Context, start, end time.Time, res
 	return r.checkAuditSilence(ctx, later(start, first), end, res)
 }
 
-// auditSilence is the shortest stretch of the evidence window without a successful REST request that
-// is a gap. It means audit logging was off, or its entries were removed, while requests went unseen;
-// on a cluster that is really that quiet, the gap is acknowledged.
-const auditSilence = 6 * time.Hour
+// defaultSilence is MaxSilence when it is not set.
+const defaultSilence = 6 * time.Hour
 
-// auditBucket is what the entries are grouped by. It is shorter than auditSilence, so no silence
-// fits inside one bucket: each is the time between one bucket's last entry and a later one's first.
-const auditBucket = auditSilence / 2
+func (r *Reader) maxSilence() time.Duration { return cmp.Or(r.MaxSilence, defaultSilence) }
+
+// auditBucket is what the entries are grouped by. It is shorter than any silence that is a gap, so
+// none fits inside one bucket: each is the time between one bucket's last entry and a later one's
+// first. That holds for any length, so a bucket may be longer than the window.
+func (r *Reader) auditBucket() time.Duration { return r.maxSilence() / 2 }
 
 // maxAuditBuckets bounds one histogram request; a longer window is read in several.
 const maxAuditBuckets = 10000
 
-// checkAuditSilence records a gap for the stretches of [start, end) of auditSilence or more without a
-// successful REST request, measured between the entries themselves as the Loki query log's are.
+// checkAuditSilence records a gap for the stretches of [start, end) of MaxSilence or more without a
+// successful REST request, measured between the entries themselves as the Loki query log's are. The
+// analyzer's own requests count: they are audited like any other, so they show that logging was on.
 func (r *Reader) checkAuditSilence(ctx context.Context, start, end time.Time, res *Result) error {
 	if !start.Before(end) {
 		return nil
 	}
 	busy, err := r.auditBuckets(ctx, start, end)
 	if err != nil {
-		return fmt.Errorf("opensearch: the audit log's entries per %s of the window could not be read: %w", auditBucket, err)
+		return fmt.Errorf("opensearch: the audit log's entries per %s of the window could not be read: %w", r.auditBucket(), err)
 	}
+	limit := r.maxSilence()
 	var silent [][2]time.Time
 	last := start
 	for _, b := range busy {
-		if b[0].Sub(last) >= auditSilence {
+		if b[0].Sub(last) >= limit {
 			silent = append(silent, [2]time.Time{last, b[0]})
 		}
 		last = b[1]
 	}
-	if end.Sub(last) >= auditSilence {
+	if end.Sub(last) >= limit {
 		silent = append(silent, [2]time.Time{last, end})
 	}
 	if len(silent) == 0 {
 		return nil
 	}
 	longest := slices.MaxFunc(silent, func(a, b [2]time.Time) int { return cmp.Compare(a[1].Sub(a[0]), b[1].Sub(b[0])) })
-	why := fmt.Sprintf("the audit log has no successful REST request from %s to %s (%s)", longest[0].UTC().Format(time.RFC3339), longest[1].UTC().Format(time.RFC3339),
-		longest[1].Sub(longest[0]).Round(time.Minute))
+	why := fmt.Sprintf("the audit log has no successful REST request from %s to %s (%s), with evidence.max_silence at %s", longest[0].UTC().Format(time.RFC3339), longest[1].UTC().Format(time.RFC3339),
+		longest[1].Sub(longest[0]).Truncate(time.Second), limit)
 	if len(silent) > 1 {
-		why += fmt.Sprintf(", and %d more stretches of %s or more", len(silent)-1, auditSilence)
+		why += fmt.Sprintf(", and %d more such stretches", len(silent)-1)
 	}
 	res.Gaps = append(res.Gaps, Gap{Key: "opensearch-audit-silent", Origin: r.AuditIndex,
-		Reason: why + ", so audit logging was off or its entries were removed, and requests then are unseen"})
+		Reason: why + ": nobody sent one, or audit logging was off, or its entries were removed, and requests then are unknown. " +
+			"Requests sent more often than that, such as a scheduled verify's own, keep the log from looking silent if it records them"})
 	return nil
 }
 
-// auditBuckets returns the first and last successful REST request of every bucket of auditBucket in
+// auditBuckets returns the first and last successful REST request of every auditBucket in
 // [start, end) that holds one, in order. OpenSearch aligns the buckets to the Unix epoch; every bucket
 // asked for must be in the answer exactly once, and its entries inside it.
 func (r *Reader) auditBuckets(ctx context.Context, start, end time.Time) ([][2]time.Time, error) {
-	size := auditBucket.Milliseconds()
+	size := r.auditBucket().Milliseconds()
 	first := start.UnixMilli() - (start.UnixMilli()%size+size)%size
 	n := int((end.UnixMilli()-1-first)/size) + 1
 	type bucket struct {
@@ -510,7 +517,7 @@ func (r *Reader) auditBuckets(ctx context.Context, start, end time.Time) ([][2]t
 				map[string]any{"range": map[string]any{"@timestamp": map[string]any{"gte": from.UTC().Format(time.RFC3339Nano), "lt": to.UTC().Format(time.RFC3339Nano)}}},
 			}}},
 			"aggs": map[string]any{"entries": map[string]any{
-				"date_histogram": map[string]any{"field": "@timestamp", "fixed_interval": fmt.Sprintf("%dm", int64(auditBucket/time.Minute)), "min_doc_count": 0,
+				"date_histogram": map[string]any{"field": "@timestamp", "fixed_interval": fmt.Sprintf("%dms", size), "min_doc_count": 0,
 					"extended_bounds": map[string]any{"min": from.UnixMilli(), "max": to.UnixMilli() - 1}},
 				"aggs": map[string]any{"first": map[string]any{"min": map[string]any{"field": "@timestamp"}},
 					"last": map[string]any{"max": map[string]any{"field": "@timestamp"}}}}}}

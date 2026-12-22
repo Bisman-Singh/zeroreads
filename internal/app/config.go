@@ -53,7 +53,7 @@ type EvaluationConfig struct {
 const defaultDeadline = 10 * time.Minute
 
 // defaultMaxSilence catches a lost working day. A quiet night can last longer: where nothing queries
-// Loki then, neither people nor alert rules nor a scheduled verify, it is a gap too.
+// Loki or OpenSearch then, neither people nor alert rules nor a scheduled verify, it is a gap too.
 const defaultMaxSilence = 6 * time.Hour
 
 // minMaxSilence is the shortest evidence.max_silence: below it, the time between two batches of a log
@@ -128,9 +128,10 @@ type DrainConfig struct {
 // EvidenceConfig lists every usage source.
 type EvidenceConfig struct {
 	Window Duration `yaml:"window"`
-	// MaxSilence is the longest stretch inside the window that the query log may go without a line. A
-	// longer one is a gap: nobody queried, or the log was not written or not collected, and it cannot
-	// say which. Raise it where nobody queries Loki for longer than that, such as at night.
+	// MaxSilence is the longest stretch inside the window that the query log may go without a line,
+	// or an OpenSearch audit log without a request. A longer one is a gap: nobody queried, or the log
+	// was not written or not collected, and it cannot say which. Raise it where nobody queries for
+	// longer than that, such as at night.
 	MaxSilence Duration        `yaml:"max_silence"`
 	QueryLog   QueryLogConfig  `yaml:"query_log"`
 	Ruler      bool            `yaml:"ruler"`

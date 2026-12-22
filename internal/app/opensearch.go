@@ -59,15 +59,15 @@ func (c *Config) openSearchEvidence(ctx context.Context, from, now time.Time, se
 	var readers []analyze.ScopedReader
 	var gaps []analyze.Gap
 	for _, o := range c.Evidence.OpenSearch {
-		r, g := o.evidence(ctx, from, now, services, rep)
+		r, g := o.evidence(ctx, from, now, c.maxSilence(), services, rep)
 		readers, gaps = append(readers, r...), append(gaps, g...)
 	}
 	return readers, gaps
 }
 
 // evidence reads one cluster: its audit log, monitors and saved objects, checked against each
-// service's scope.
-func (o OpenSearchConfig) evidence(ctx context.Context, from, now time.Time, services []string, rep *Report) ([]analyze.ScopedReader, []analyze.Gap) {
+// service's scope. maxSilence is evidence.max_silence.
+func (o OpenSearchConfig) evidence(ctx context.Context, from, now time.Time, maxSilence time.Duration, services []string, rep *Report) ([]analyze.ScopedReader, []analyze.Gap) {
 	src := "opensearch " + o.Name
 	gap := func(g opensearch.Gap) analyze.Gap {
 		return analyze.Gap{Source: src, Origin: g.Origin, Key: g.Key, Reason: g.Reason, Quiet: g.Quiet, Outage: g.Outage}
@@ -80,7 +80,7 @@ func (o OpenSearchConfig) evidence(ctx context.Context, from, now time.Time, ser
 	if err != nil {
 		return nil, []analyze.Gap{unreadGap(src, o.URL, "opensearch-unreadable", err)}
 	}
-	res := (&opensearch.Reader{Client: cl, AuditIndex: o.AuditIndex, DashboardsIndex: o.DashboardsIndex, ProveLive: o.ProveLive}).Read(ctx, from, now)
+	res := (&opensearch.Reader{Client: cl, AuditIndex: o.AuditIndex, DashboardsIndex: o.DashboardsIndex, ProveLive: o.ProveLive, MaxSilence: maxSilence}).Read(ctx, from, now)
 	rep.Evidence.OpenSearchUses += len(res.Uses)
 	rep.Evidence.OpenSearchAuditLines += res.Lines
 	var gaps []analyze.Gap

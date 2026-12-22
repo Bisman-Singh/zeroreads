@@ -150,7 +150,7 @@ func TestOpenSearchUnreadableLeavesOutTheAnswer(t *testing.T) {
 		http.Error(w, "stored query "+secretText, http.StatusForbidden)
 	}))
 	defer srv.Close()
-	_, gaps := OpenSearchConfig{Name: "audit", URL: srv.URL}.evidence(context.Background(), time.Now().Add(-time.Hour), time.Now(), []string{"checkout"}, &Report{})
+	_, gaps := OpenSearchConfig{Name: "audit", URL: srv.URL}.evidence(context.Background(), time.Now().Add(-time.Hour), time.Now(), 6*time.Hour, []string{"checkout"}, &Report{})
 	if len(gaps) != 1 || gaps[0].Key != "opensearch-unreadable" {
 		t.Fatalf("gaps %+v", gaps)
 	}

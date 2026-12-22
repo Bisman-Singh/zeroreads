@@ -87,7 +87,8 @@ func (f *fake) aggregation(body []byte) map[string]any {
 	h := q.Aggs.Entries.DateHistogram
 	step, _ := time.ParseDuration(h.Interval)
 	var buckets []any
-	for at := time.UnixMilli(h.Bounds.Min).Truncate(step); !at.After(time.UnixMilli(h.Bounds.Max)); at = at.Add(step) {
+	ms := max(step.Milliseconds(), 1)
+	for at := time.UnixMilli(h.Bounds.Min / ms * ms); !at.After(time.UnixMilli(h.Bounds.Max)); at = at.Add(step) {
 		n, first, last := f.entries(later(at, from), earlier(at.Add(step), to))
 		buckets = append(buckets, map[string]any{"key": at.UnixMilli(), "doc_count": n, "first": map[string]any{"value": first}, "last": map[string]any{"value": last}})
 	}

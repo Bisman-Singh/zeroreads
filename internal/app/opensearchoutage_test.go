@@ -27,7 +27,7 @@ func TestOpenSearchOutagesReachAnalysisAsOutages(t *testing.T) {
 	now := time.Now()
 	for name, url := range map[string]string{"down": down.URL, "objects unreadable": partly.URL} {
 		o := OpenSearchConfig{Name: "os", URL: url, AuditIndex: "security-auditlog-*", DashboardsIndex: ".kibana*", Indices: []string{"logs-{service}"}}
-		_, gaps := o.evidence(context.Background(), now.Add(-time.Hour), now, []string{"checkout"}, &Report{})
+		_, gaps := o.evidence(context.Background(), now.Add(-time.Hour), now, 6*time.Hour, []string{"checkout"}, &Report{})
 		unread := 0
 		for _, g := range gaps {
 			if !strings.HasSuffix(g.Key, "-unreadable") {
