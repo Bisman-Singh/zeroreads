@@ -168,35 +168,6 @@ func stopped(parent context.Context, v Verdict) Verdict {
 	return v
 }
 
-// Memo remembers the verdicts of one run by selection and rule, so a selection that many queries
-// share is decided once for each rule. A verdict cut short by the caller's context is not kept.
-type Memo struct{ verdicts map[string]Verdict }
-
-// Evaluate is EvaluateContext, answered from the memo when this selection and rule were decided.
-func (m *Memo) Evaluate(ctx context.Context, sel logql.Selection, r Rule) Verdict {
-	key := memoKey(sel, r)
-	if v, ok := m.verdicts[key]; ok {
-		return v
-	}
-	v := EvaluateContext(ctx, sel, r)
-	if !v.Stopped {
-		if m.verdicts == nil {
-			m.verdicts = map[string]Verdict{}
-		}
-		m.verdicts[key] = v
-	}
-	return v
-}
-
-// memoKey is everything a verdict depends on: the selection and the rule's scope and language.
-func memoKey(sel logql.Selection, r Rule) string {
-	scope := slices.Sorted(maps.Keys(r.Scope))
-	for i, k := range scope {
-		scope[i] = k + "=" + r.Scope[k]
-	}
-	return fmt.Sprintf("%#v\x00%q\x00%q\x00%v", sel, scope, r.Language.String(), r.Structured)
-}
-
 // tooComplex is why the selection is not decided, or "" when it can be: its regexes, in stream
 // matchers and line filters, would compile to more than automaton.QueryProgram instructions.
 func tooComplex(sel logql.Selection) string {
