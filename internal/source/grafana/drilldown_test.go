@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// A filter value the app escaped (__gfc__ stands for a comma) is not the label's value: written
+// A filter value the app escaped, where __gfc__ stands for a comma, is not the label's value: written
 // as it is, the link would be taken to read a stream nobody has. Without another equality filter
 // the link is a gap. A filter on a key that is no stream label is left out, and the others still
 // select the streams.
