@@ -151,8 +151,9 @@ type Recommendation struct {
 	Dated string
 	// Rewrites must be applied for a rollup to keep every reader's numbers.
 	Rewrites []Rewrite
-	// RemovedBytesPerDay is the measured bytes/day this action removes (0 for none). For dedupe it is
-	// an upper bound until shadow mode measures it.
+	// RemovedBytesPerDay is the measured bytes/day this action removes (0 for none). UpperBound marks
+	// it as the most the action could remove: dedupe and rollup keep a record per interval, and how
+	// many lines each record stands for is not measured here.
 	RemovedBytesPerDay float64
 	UpperBound         bool
 }
@@ -462,6 +463,7 @@ func (d *decision) chooseAction(rec *Recommendation, c Candidate, perDay float64
 	switch rec.Action {
 	case "rollup":
 		rec.RemovedBytesPerDay = perDay
+		rec.UpperBound = true
 		rec.Rewrites = uniqueRewrites(rec.Readers)
 	case "archive", "aggregate", "drop":
 		rec.RemovedBytesPerDay = perDay // an archived line leaves Loki; the archive keeps it elsewhere
@@ -559,7 +561,7 @@ func combineRewrite(recs []Recommendation, sq storedQuery, idx []int, languages 
 	lost := false
 	for _, i := range idx {
 		if err != nil || !res.Changed || !proven(nq, recs[i].ID, recs[i].Candidate, languages) {
-			recs[i].Action, recs[i].RemovedBytesPerDay, recs[i].Rewrites = "none", 0, nil
+			recs[i].Action, recs[i].RemovedBytesPerDay, recs[i].UpperBound, recs[i].Rewrites = "none", 0, false, nil
 			recs[i].Blockers = append(recs[i].Blockers, "a stored query reading these lines also reads another rolled-up rule, and the combined rewrite could not be proven")
 			lost = true
 			continue
