@@ -8,16 +8,19 @@ image:
 # a rule is no longer safe or the deployed value is not what emit writes, and its logs say what to do.
 # Exit code 1 means the check could not run in full, for example because a source was unreachable. Nothing
 # is reverted, and readers in a source it could not read stay unchecked until it can.
-# Loki logs every query each run sends, so run it only as often as you need.
-schedule: "*/15 * * * *"
+# Loki logs every query each run sends. In a test with 17 rules one run added 6.3 MB, which is about 150 MB
+# a day at this default. A run more often than evidence.max_silence, 6 hours by default, also keeps the query
+# log from looking silent when nobody else queries Loki.
+schedule: "0 * * * *"
 concurrencyPolicy: Forbid
 successfulJobsHistoryLimit: 3
 failedJobsHistoryLimit: 5
 backoffLimit: 0
 activeDeadlineSeconds: 900
 
-# config, rules, files and deployed are stored in a ConfigMap: keep credentials out of them and pass
-# them through env or envFrom instead, as the *_env settings and the pipelines' ${env:...} expect.
+# config, rules, files and deployed are stored in one ConfigMap: keep credentials out of them and pass
+# them through env or envFrom instead, as the *_env settings and the pipelines' ${env:...} expect. A
+# ConfigMap holds 1 MiB, and each enforced Collector rule adds about 10 kB to deployed.
 
 # zeroreads.yaml, verbatim. Paths inside it must point under /etc/zeroreads.
 config: ""
