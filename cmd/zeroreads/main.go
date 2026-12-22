@@ -119,6 +119,9 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	return code
 }
 
+// modeUsage is emit's -mode help; every runtime format takes the flag.
+const modeUsage = "shadow or enforce, for the collector, vector and fluentbit formats"
+
 // usageError is a command line that cannot mean what was intended; it exits 2.
 type usageError struct{ msg string }
 
@@ -177,7 +180,7 @@ func runEmit(args []string, stderr io.Writer) error {
 	fs := flag.NewFlagSet("emit", flag.ExitOnError)
 	cfgPath := fs.String("c", "zeroreads.yaml", "config file")
 	rulesPath := fs.String("rules", "", "rules.json from analyze")
-	mode := fs.String("mode", "shadow", "shadow or enforce (collector format)")
+	mode := fs.String("mode", "shadow", modeUsage)
 	format := fs.String("format", "collector", "collector (OpenTelemetry Collector config), vector (Vector config), fluentbit (Fluent Bit YAML) or policy (Telemetry Policy JSON)")
 	out := fs.String("o", "", "output file (default stdout)")
 	unguarded := fs.Bool("allow-no-severity-guard", false, "policy format only: emit although the format cannot keep warning and error records out of a rule")
