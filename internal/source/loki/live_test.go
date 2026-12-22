@@ -276,7 +276,8 @@ func TestTagsNeverChangeWhetherTheLogIsAliveOnRealLoki(t *testing.T) {
 			`level=info caller=roundtrip.go:412 org_id=fake msg="executing query" type=range query="{a=\"b\"} |= \"caller=metrics.go\"" step=14000 `+tags)
 		alive++
 	}
-	for i, tags := range []string{"caller_extracted=metrics.go", `msg_extracted="starting to tail logs"`, "caller_extracted=metrics.go caller=metrics.go"} {
+	for i, tags := range []string{"caller_extracted=metrics.go", `msg_extracted="starting to tail logs"`, "caller_extracted=metrics.go caller=metrics.go",
+		"caller-extracted=metrics.go", `msg-extracted="starting to tail logs"`, "path-extracted=/loki/api/v1/patterns"} {
 		at = append(at, now.Add(-time.Duration(40+i)*time.Minute))
 		lines = append(lines, `level=info caller=roundtrip.go:412 org_id=fake msg="executing query" type=range query="{a=\"b\"} |= \"caller=metrics.go\"" step=14000 `+tags)
 	}

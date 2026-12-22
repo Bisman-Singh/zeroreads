@@ -24,7 +24,7 @@ const (
 		` or zeroreads_caller!~"(?s)metrics\\.go.*" or zeroreads_source!="zeroreads"`
 	pinnedOwn = pinnedLabels + ` | __error__="" | zeroreads_msg!="starting to tail logs" | zeroreads_path!="/loki/api/v1/patterns"` +
 		` | zeroreads_caller=~"(?s)metrics\\.go.*" | zeroreads_source="zeroreads"`
-	pinnedLive = ` !~ " (caller|msg|path)_extracted=[^~\\\\]" | logfmt --strict | __error__="" | (caller_extracted=~"(?s)metrics\\.go.*" or caller_extracted="" and caller=~"(?s)metrics\\.go.*"` +
+	pinnedLive = ` !~ " (caller|msg|path)[-_]extracted=[^~\\\\]" | logfmt --strict | __error__="" | (caller_extracted=~"(?s)metrics\\.go.*" or caller_extracted="" and caller=~"(?s)metrics\\.go.*"` +
 		` or msg_extracted="starting to tail logs" or msg_extracted="" and msg="starting to tail logs"` +
 		` or path_extracted="/loki/api/v1/patterns" or path_extracted="" and path="/loki/api/v1/patterns")`
 )
@@ -32,7 +32,7 @@ const (
 var (
 	queryLogLine  = regexp.MustCompile(`caller=metrics\.go|starting to tail logs|path=/loki/api/v1/patterns `)
 	metricsCaller = regexp.MustCompile(`\A(?s:metrics\.go.*)\z`)
-	extractedTag  = regexp.MustCompile(` (caller|msg|path)_extracted=[^~\\]`)
+	extractedTag  = regexp.MustCompile(` (caller|msg|path)[-_]extracted=[^~\\]`)
 	countOf       = regexp.MustCompile(`\Asum\(count_over_time\((.*) \[[0-9]+s\]\)\)\z`)
 )
 

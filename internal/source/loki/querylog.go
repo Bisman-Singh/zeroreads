@@ -165,9 +165,10 @@ const ownLabels = ` | logfmt --strict zeroreads_caller="caller", zeroreads_sourc
 // filters on the keys' own names: Loki 3.7.8 extracts nothing for a renamed key in a sum of counts.
 // When a stream label or structured metadata has the name, Loki writes the line's key to
 // <name>_extracted, so that one decides wherever it is set. Either holds the first value of a repeated
-// key, which is Loki's and not a client's tag. A tag named <name>_extracted could still decide, so a
-// line with one does not count; inside a query's text the value starts with an escaped quote.
-const liveLines = ` !~ " (caller|msg|path)_extracted=[^~\\\\]" | logfmt --strict | __error__="" | (caller_extracted=~"(?s)metrics\\.go.*" or caller_extracted="" and caller=~"(?s)metrics\\.go.*"` +
+// key, which is Loki's and not a client's tag. A tag named <name>_extracted, or <name>-extracted since
+// Loki reads a hyphen as an underscore, could still decide, so a line with one does not count; inside a
+// query's text the value starts with an escaped quote.
+const liveLines = ` !~ " (caller|msg|path)[-_]extracted=[^~\\\\]" | logfmt --strict | __error__="" | (caller_extracted=~"(?s)metrics\\.go.*" or caller_extracted="" and caller=~"(?s)metrics\\.go.*"` +
 	` or msg_extracted="starting to tail logs" or msg_extracted="" and msg="starting to tail logs"` +
 	` or path_extracted="/loki/api/v1/patterns" or path_extracted="" and path="/loki/api/v1/patterns")`
 
