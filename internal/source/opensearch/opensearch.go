@@ -18,8 +18,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -70,10 +72,55 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 	if out == nil {
 		return nil
 	}
+	if err := partial(res.Body); err != nil {
+		return fmt.Errorf("opensearch: %s %s: %w", method, path, err)
+	}
 	if err := json.Unmarshal(res.Body, out); err != nil {
 		return fmt.Errorf("opensearch: %s %s: decode: %w", method, path, err)
 	}
 	return nil
+}
+
+// partial is an error when a search or count answered with a success status from only some shards,
+// or timed out: the hits, counts and aggregations hold only what the shards that answered in time
+// found, so audit entries and documents in the others are unseen.
+func partial(body []byte) error {
+	var a struct {
+		TimedOut bool `json:"timed_out"`
+		Shards   *struct {
+			Total    int `json:"total"`
+			Failed   int `json:"failed"`
+			Failures []struct {
+				Reason struct {
+					Type string `json:"type"`
+				} `json:"reason"`
+			} `json:"failures"`
+		} `json:"_shards"`
+	}
+	if json.Unmarshal(body, &a) != nil {
+		return nil // not an object with these fields; decoding the answer reports it
+	}
+	var why []string
+	if a.Shards != nil && a.Shards.Failed > 0 {
+		types := map[string]bool{}
+		for _, f := range a.Shards.Failures {
+			if f.Reason.Type != "" {
+				types[f.Reason.Type] = true
+			}
+		}
+		w := fmt.Sprintf("%d of %d shards failed", a.Shards.Failed, a.Shards.Total)
+		if len(types) > 0 {
+			w += " (" + strings.Join(slices.Sorted(maps.Keys(types)), ", ") + ")"
+		}
+		why = append(why, w)
+	}
+	if a.TimedOut {
+		why = append(why, "the search timed out")
+	}
+	if len(why) == 0 {
+		return nil
+	}
+	return fmt.Errorf("partial answer: %s, so what the missing shards hold is unseen", strings.Join(why, " and "))
 }
 
 // http is the client's HTTP client, built once so connections are reused across a long scroll.
