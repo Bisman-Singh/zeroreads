@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -79,6 +80,9 @@ func SaveRules(path string, rf *RulesFile) error { return WriteJSON(path, rf, Sh
 // field and language (a hand-edited rule would otherwise keep the verdict of another), or a rewrite
 // that does not parse.
 func LoadRules(path string) (*RulesFile, error) {
+	if path == "" {
+		return nil, errors.New("-rules is missing; give it the rules.json that analyze wrote")
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
