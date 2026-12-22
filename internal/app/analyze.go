@@ -132,8 +132,6 @@ func (c *Config) volumeQuery(fn, service, field, language string, window time.Du
 
 // Analyze gathers every piece of evidence and decides.
 func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
-	decisions, cancel := c.decisions(ctx, time.Now())
-	defer cancel()
 	rep := &Report{GeneratedAt: now.UTC(), Window: c.Discovery.Window.String(), EvidenceWindow: c.Evidence.Window.String()}
 	v, err := templating.DrainVersion()
 	if err != nil {
@@ -198,6 +196,10 @@ func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
 		}
 		pol.Actions = acts
 	}
+	// The deadline bounds the decisions alone. Discovery and the evidence take as long as the logs are
+	// large, and past the deadline every query counts as a reader of every rule.
+	decisions, cancel := c.decisions(ctx, time.Now())
+	defer cancel()
 	recs, err := analyze.DecideContext(decisions, cands, queries, scoped, gaps, pol)
 	if err == nil {
 		err = c.decided(ctx, decisions, rep)

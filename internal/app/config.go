@@ -41,13 +41,14 @@ type Config struct {
 
 // EvaluationConfig bounds the decisions of one run.
 type EvaluationConfig struct {
-	// Deadline is how long after the command starts zeroreads stops deciding which queries read which
-	// rules. The default fits inside the chart's 15-minute Job deadline with time to report. Past it,
-	// analyze counts every query not yet decided as a reader, and verify exits 1 naming them.
+	// Deadline is when zeroreads stops deciding which queries read which rules. Verify counts it from
+	// its start, so the default fits inside the chart's 15-minute Job deadline with time to report;
+	// past it, verify exits 1 naming the queries not yet decided. Analyze counts it from its first
+	// decision, after discovery and the evidence; past it, every query not yet decided is a reader.
 	Deadline Duration `yaml:"deadline"`
 }
 
-// defaultDeadline is counted from the start of a run, reading the evidence included, so it leaves
+// defaultDeadline is counted from the start of verify, reading the evidence included, so it leaves
 // five minutes of the chart's 15-minute activeDeadlineSeconds to report.
 const defaultDeadline = 10 * time.Minute
 
