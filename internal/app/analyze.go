@@ -1008,12 +1008,16 @@ func (c *Config) collectorDestinations() (destinations, error) {
 	if err != nil {
 		return destinations{}, err
 	}
+	rewrites, err := tc.Rewrites(c.Collector.Pipeline, after, c.Scope.OTelAttribute)
+	if err != nil {
+		return destinations{}, err
+	}
 	sinks := map[string]string{}
 	for id, path := range reach.Exporters {
 		sinks[id] = strings.Join(path, " > ")
 	}
 	return destinations{runtime: "collector", sinks: sinks, configured: c.Collector.Sinks, derived: reach.Derived, exempt: c.Collector.Derived,
-		derivedWhy: "turns these logs into another signal; removing lines changes its output"}, nil
+		derivedWhy: "turns these logs into another signal; removing lines changes its output", rewrites: rewrites}, nil
 }
 
 func (c *Config) vectorDestinations() (destinations, error) {

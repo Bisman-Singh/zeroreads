@@ -32,3 +32,33 @@ func TestRewritesAfterTheEnforcementPointAreGaps(t *testing.T) {
 		}
 	}
 }
+
+// The same for the Collector: a processor after the enforcement point is a gap unless it is known to
+// pass records on unchanged. The e2e pipeline, a drain processor after the point, has none.
+func TestCollectorRewritesAfterTheEnforcementPointAreGaps(t *testing.T) {
+	d := t.TempDir()
+	col := filepath.Join(d, "collector.yaml")
+	for _, c := range []struct {
+		processors, want string
+	}{
+		{"[transform/prep, drain, batch]", ""},
+		{"[transform/prep, drain, transform/enrich]", "rewrite:transform/enrich"},
+	} {
+		yaml := "receivers: {otlp: {protocols: {grpc: {}}}}\nprocessors: {transform/prep: {}, drain: {}, batch: {}, transform/enrich: {}}\n" +
+			"exporters: {otlp_http/loki: {endpoint: http://loki/otlp}}\n" +
+			"service: {pipelines: {logs: {receivers: [otlp], processors: " + c.processors + ", exporters: [otlp_http/loki]}}}\n"
+		if err := os.WriteFile(col, []byte(yaml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg := &Config{Runtime: "collector", Scope: ScopeConfig{OTelAttribute: "service.name"},
+			Collector: CollectorConfig{ConfigFiles: []string{col}, Pipeline: "logs", After: "transform/prep", Sinks: map[string]Sink{"otlp_http/loki": {Loki: true}}}}
+		gaps, err := cfg.topologyGaps(&Report{})
+		var keys []string
+		for _, g := range gaps {
+			keys = append(keys, g.Key)
+		}
+		if err != nil || strings.Join(keys, ",") != c.want {
+			t.Errorf("%s: %v %v, want %q", c.processors, err, keys, c.want)
+		}
+	}
+}

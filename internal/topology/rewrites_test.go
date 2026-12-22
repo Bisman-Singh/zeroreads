@@ -2,6 +2,7 @@ package topology
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -66,4 +67,52 @@ func mustVector(t *testing.T, conf string) *VectorConfig {
 		t.Fatal(err)
 	}
 	return c
+}
+
+// A Collector processor after the enforcement point, in its pipeline or one the records reach through
+// a connector, can change the body or the attribute the rules are scoped by, unless it is one known
+// not to. Found by the 0.1.3 checks: none was reported.
+func TestCollectorRewritesAfterTheEnforcementPoint(t *testing.T) {
+	c, err := Load([]byte(`
+receivers: {otlp: {protocols: {grpc: {}}}}
+processors:
+  transform/prep: {}
+  batch: {}
+  batch/2: {}
+  memory_limiter: {}
+  k8sattributes: {}
+  drain: {}
+  transform/enrich: {}
+  resource/tags: {attributes: [{key: team, value: pay, action: upsert}]}
+  resource/rename: {attributes: [{key: service.name, value: other, action: upsert}]}
+  resource/drop: {attributes: [{pattern: "^service\\..*", action: delete}]}
+  resourcedetection: {detectors: [env]}
+  resourcedetection/keep: {detectors: [env], override: false}
+  attributes: {}
+  transform/metrics: {}
+connectors: {forward: {}, count: {}}
+exporters: {otlp_http/loki: {endpoint: http://loki}, otlp_http/m: {endpoint: http://m}}
+service:
+  pipelines:
+    logs: {receivers: [otlp], processors: [transform/enrich, transform/prep, batch, memory_limiter, k8sattributes, drain, resource/tags, resource/rename], exporters: [forward, count]}
+    logs/out: {receivers: [forward], processors: [batch/2, resource/drop, resourcedetection, resourcedetection/keep, attributes], exporters: [otlp_http/loki]}
+    metrics: {receivers: [count], processors: [transform/metrics], exporters: [otlp_http/m]}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.Rewrites("logs", 1, "service.name")
+	want := []string{"attributes", "resource/drop", "resource/rename", "resourcedetection"}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v %v, want %v", got, err, want)
+	}
+	if got, err := c.Rewrites("logs", 1, "team"); err != nil || !slices.Contains(got, "resource/tags") || slices.Contains(got, "resource/rename") {
+		t.Fatalf("scoped by team: %v %v", got, err)
+	}
+	if got, _ := c.Rewrites("logs", -1, "service.name"); !slices.Contains(got, "transform/enrich") || !slices.Contains(got, "transform/prep") {
+		t.Fatalf("straight after the receivers: %v", got)
+	}
+	if _, err := c.Rewrites("logs", 9, "service.name"); err == nil {
+		t.Fatal("a processor index outside the pipeline was accepted")
+	}
 }

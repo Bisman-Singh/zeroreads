@@ -238,3 +238,70 @@ func SinkKind(exporterID string) string {
 	}
 	return "other"
 }
+
+// collectorPassThrough are the processor types that pass every log record on with its body and its
+// resource attributes as they were, as their sources at the tested Collector release show: batch
+// regroups records and memory_limiter refuses whole batches, k8sattributes only sets resource
+// attributes that are missing or empty, and drain only adds log attributes.
+var collectorPassThrough = map[string]bool{"batch": true, "memory_limiter": true, "k8sattributes": true, "drain": true}
+
+// Rewrites returns the processors that can change a record after processor index after of pipeline
+// (-1: straight after the receivers), there and in every pipeline of the same signal the records
+// reach through connectors: what they pass on is not the record the rules matched, so the evidence,
+// which describes what is stored, may not describe it. scope is the resource attribute rules are
+// scoped by. resource and resourcedetection change only resource attributes, so they pass when they
+// cannot change scope: no action of a resource processor names it, or may through a pattern, and
+// resourcedetection is told not to override attributes a record already has. Any other type,
+// unknown ones included, can change the record.
+func (c *Config) Rewrites(pipeline string, after int, scope string) ([]string, error) {
+	reach, err := c.Downstream(pipeline, after)
+	if err != nil {
+		return nil, err
+	}
+	signal := c.Pipelines[pipeline].Signal
+	seen := map[string]bool{}
+	var out []string
+	for _, pid := range reach.Pipelines {
+		p := c.Pipelines[pid]
+		if p.Signal != signal {
+			continue // another signal's processors see what a connector made of the records, not them
+		}
+		from := 0
+		if pid == pipeline {
+			from = after + 1
+		}
+		for _, x := range p.Processors[from:] {
+			if !seen[x] && c.mayRewrite(x, scope) {
+				out = append(out, x)
+			}
+			seen[x] = true
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func (c *Config) mayRewrite(id, scope string) bool {
+	cfg := asMap(c.Processors[id])
+	switch typ := Type(id); {
+	case collectorPassThrough[typ]:
+		return false
+	case typ == "resourcedetection":
+		override, set := cfg["override"].(bool)
+		return !set || override
+	case typ == "resource":
+		actions, ok := cfg["attributes"].([]any)
+		if !ok {
+			return true
+		}
+		for _, a := range actions {
+			am := asMap(a)
+			key, _ := am["key"].(string)
+			if _, pattern := am["pattern"]; key == "" || key == scope || pattern {
+				return true
+			}
+		}
+		return false
+	}
+	return true
+}
