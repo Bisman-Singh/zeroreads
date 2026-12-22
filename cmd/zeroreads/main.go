@@ -217,6 +217,9 @@ func runEmit(args []string, stderr io.Writer) error {
 	if err := app.CheckEmit(cfg, rf, *format); err != nil {
 		return err
 	}
+	if old := app.OldRules(cfg, rf, time.Now()); old != "" {
+		_, _ = fmt.Fprintf(stderr, "emit: %s\n", old) // a failed write to stderr cannot be reported anywhere
+	}
 	if len(rf.Rules) == 0 {
 		_, _ = fmt.Fprintf(stderr, "emit: %s\n", noRuleLeft(*format)) // a failed write to stderr cannot be reported anywhere
 	}
