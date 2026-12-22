@@ -38,9 +38,13 @@ type Report struct {
 	Skipped         []Skipped                `json:"skipped"`
 	Gaps            []analyze.Gap            `json:"gaps"`
 	Notes           []string                 `json:"notes"`
-	Evidence        EvidenceSummary          `json:"evidence"`
-	Pricing         pricing.Price            `json:"pricing"`
-	RemovedPerDay   float64                  `json:"removed_bytes_per_day"`
+	// NoLines says, per service without a log line in the window, what was looked for and which
+	// settings to check. LabelHint is what the scope label holds in this Loki, "" when it is not known.
+	NoLines       []string        `json:"no_lines,omitempty"`
+	LabelHint     string          `json:"label_hint,omitempty"`
+	Evidence      EvidenceSummary `json:"evidence"`
+	Pricing       pricing.Price   `json:"pricing"`
+	RemovedPerDay float64         `json:"removed_bytes_per_day"`
 	// MonthlyCost is the saving per month at the operator's prices, 0 when none were given.
 	MonthlyCost float64 `json:"monthly_cost"`
 	// UpperBoundPerDay and UpperBoundMonthlyCost are the parts of RemovedPerDay and MonthlyCost that
@@ -160,11 +164,16 @@ func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
 		services = v
 	}
 	rep.Services = services
+	listed := len(c.Scope.Services) == 0
 
 	var cands []analyze.Candidate
 	var slow patience
 	for _, svc := range services {
 		cs, skipped, notes, err := c.discover(ctx, lc, svc, start, now, &slow)
+		if errors.Is(err, errNoLines) {
+			rep.NoLines = append(rep.NoLines, c.noLines(svc, listed))
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("service %s: %w", svc, err)
 		}
@@ -174,6 +183,9 @@ func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
 	}
 	if err := slow.none(); err != nil {
 		return nil, err
+	}
+	if len(rep.NoLines) > 0 || len(services) == 0 {
+		rep.LabelHint = c.labelHint(ctx, lc, now)
 	}
 
 	queries, scoped, gaps := c.evidence(ctx, now, services, rep)
@@ -344,12 +356,16 @@ func split(start, end time.Time, n int) []Window {
 	return out
 }
 
-// discover samples one service, templates it, infers languages and measures each exactly.
+// discover samples one service, templates it, infers languages and measures each exactly. It fails with
+// errNoLines when the service has no line in the window.
 func (c *Config) discover(ctx context.Context, lc *loki.Client, svc string, start, end time.Time, slow *patience) ([]analyze.Candidate, []Skipped, []string, error) {
 	field := c.Scope.Structured[svc]
 	entries, span, err := c.sample(ctx, lc, svc, start, end)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("sampling: %w", err)
+	}
+	if span == 0 {
+		return nil, nil, nil, errNoLines
 	}
 	names, err := lc.LabelNames(ctx, c.selector(svc), start, end)
 	if err != nil {

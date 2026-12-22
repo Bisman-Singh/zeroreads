@@ -56,7 +56,7 @@ func TestLeftoverArgumentsAreRefused(t *testing.T) {
 	deployed := filepath.Join(t.TempDir(), "deployed.yaml") // does not exist: verify must stop before reading anything
 	two := func(_ int, err error) error { return err }
 	for name, err := range map[string]error{
-		"analyze":   runAnalyze(ctx, []string{"-c", "missing.yaml", "extra"}),
+		"analyze":   runAnalyze(ctx, []string{"-c", "missing.yaml", "extra"}, io.Discard),
 		"emit":      runEmit([]string{"-c", "missing.yaml", "-rules", "r.json", "extra"}, io.Discard),
 		"verify":    two(runVerify(ctx, []string{"-c", "missing.yaml", "-rules", "r.json", "-drift", "false", "-deployed", deployed})),
 		"rewrite":   two(runRewrite(ctx, []string{"-c", "missing.yaml", "-rules", "r.json", "-apply", "false"})),

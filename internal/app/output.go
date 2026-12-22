@@ -157,6 +157,15 @@ func Markdown(rep *Report) string {
 	fmt.Fprintf(&b, "# zeroreads report\n\nGenerated %s. Discovery window %s, evidence window %s, drain %s.\n\n",
 		rep.GeneratedAt.Format(time.RFC3339), windowText(rep.Window), windowText(rep.EvidenceWindow), rep.DrainVersion)
 	b.WriteString(headline(rep))
+	for _, n := range rep.NoLines {
+		fmt.Fprintf(&b, "- %s\n", Code(n))
+	}
+	if rep.LabelHint != "" {
+		fmt.Fprintf(&b, "- %s\n", Code(rep.LabelHint))
+	}
+	if len(rep.NoLines) > 0 || rep.LabelHint != "" {
+		b.WriteString("\n")
+	}
 	b.WriteString("## Evidence\n\n")
 	fmt.Fprintf(&b, "- Query log: %s; %d distinct queries from %d lines, oldest %s\n", Code(rep.Evidence.QueryLogLive), rep.Evidence.QueryLogQueries, rep.Evidence.QueryLogLines, rep.Evidence.QueryLogOldest.Format(time.RFC3339))
 	fmt.Fprintf(&b, "- Loki ruler: %d rules\n- Grafana: %d stored queries against this Loki\n", rep.Evidence.RulerRules, rep.Evidence.GrafanaQueries)
