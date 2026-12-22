@@ -274,10 +274,14 @@ func CheckRules(rules []Rule) error {
 
 // checkDisjoint proves no two rules in the same scope and field can match the same line.
 func checkDisjoint(rules []Rule, languages []*automaton.Pattern) error {
+	words := make([]automaton.Words, len(rules))
+	for i := range rules {
+		words[i] = automaton.WordsOf(languages[i])
+	}
 	for i := range rules {
 		for j := i + 1; j < len(rules); j++ {
 			a, b := rules[i], rules[j]
-			if a.ScopeAttr != b.ScopeAttr || a.ScopeValue != b.ScopeValue || a.Field != b.Field {
+			if a.ScopeAttr != b.ScopeAttr || a.ScopeValue != b.ScopeValue || a.Field != b.Field || automaton.Apart(words[i], words[j]) {
 				continue
 			}
 			w, found, err := automaton.Intersects(languages[i], languages[j], 0)
