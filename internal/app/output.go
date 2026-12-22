@@ -326,6 +326,9 @@ type VerifyOptions struct {
 // Verify re-reads every evidence source, the topology and the drain version, and reports enforced
 // rules that are no longer safe.
 func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt VerifyOptions) (*VerifyResult, error) {
+	if err := c.checkScope(rf, c.Runtime); err != nil {
+		return nil, err
+	}
 	decisions, cancel := c.decisions(ctx, time.Now())
 	defer cancel()
 	ev := &evaluation{ctx: decisions}
@@ -350,6 +353,7 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 	res.Unchecked = c.unacknowledged(outages, text)
 	forEveryRule := c.unacknowledged(missing, text)
 	forEveryRule = append(forEveryRule, c.drainChanges(rf)...)
+	forEveryRule = append(forEveryRule, c.scopeChanges(rf, c.Runtime)...)
 	if opt.Deployed != nil {
 		if res.DeployedMode, res.DeployedDiffs, err = DeployedDiff(c, rf, opt.Deployed); err != nil {
 			return nil, err

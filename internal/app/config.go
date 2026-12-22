@@ -91,7 +91,8 @@ type LokiConfig struct {
 	BearerTokenEnv string `yaml:"bearer_token_env"`
 }
 
-// ScopeConfig says how a rule's scope is named in the pipeline and in Loki.
+// ScopeConfig says how a rule's scope is named in the pipeline and in Loki. OTelAttribute and LokiLabel
+// must name the same thing: readers are judged by the label, and lines are removed by the attribute.
 type ScopeConfig struct {
 	OTelAttribute string   `yaml:"otel_attribute"` // e.g. service.name
 	LokiLabel     string   `yaml:"loki_label"`     // e.g. service_name
@@ -102,6 +103,9 @@ type ScopeConfig struct {
 	// SeverityKeys are the fields that carry a line's level in Loki (labels, structured metadata) and
 	// in structured records. Sampled lines at warning or above there block their template's rule.
 	SeverityKeys []string `yaml:"severity_keys"`
+
+	// unset names otel_attribute or loki_label when it was left to its default and the other was not.
+	unset string
 }
 
 // DiscoveryConfig bounds template discovery and volume measurement.
@@ -309,12 +313,7 @@ func LoadConfig(path string) (*Config, error) {
 }
 
 func (c *Config) defaults() {
-	if c.Scope.OTelAttribute == "" {
-		c.Scope.OTelAttribute = "service.name"
-	}
-	if c.Scope.LokiLabel == "" {
-		c.Scope.LokiLabel = "service_name"
-	}
+	c.Scope.defaults()
 	// Configured level fields add to the defaults: an empty or partial list must never hide a level.
 	for _, k := range []string{"level", "severity", "severity_text", "detected_level", "lvl", "loglevel", "log.level"} {
 		if !slices.Contains(c.Scope.SeverityKeys, k) {

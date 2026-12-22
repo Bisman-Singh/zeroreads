@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -22,6 +23,12 @@ func CheckEmit(c *Config, rf *RulesFile, format string) error {
 	if format != "policy" && format != c.Runtime {
 		return fmt.Errorf("-format %s, but the configuration's runtime is %s: the rules were checked against the destinations of the %s pipeline, not of a %s one; set runtime: %s and run analyze again",
 			format, c.Runtime, c.Runtime, format, format)
+	}
+	if err := c.checkScope(rf, format); err != nil {
+		return err
+	}
+	if changed := c.scopeChanges(rf, format); len(changed) > 0 {
+		return errors.New(strings.Join(changed, "; "))
 	}
 	errorLike, err := c.errorLike()
 	if err != nil {

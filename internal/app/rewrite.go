@@ -37,6 +37,9 @@ type RewriteOutcome struct {
 // being overwritten; Loki ruler groups are written back through the ruler API. rf.RewritesAppliedAt
 // is set when every rewrite was applied.
 func Rewrites(ctx context.Context, c *Config, rf *RulesFile, dir string, apply bool, now time.Time) ([]RewriteOutcome, error) {
+	if err := c.checkScope(rf, c.Runtime); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(dir, outputDir); err != nil {
 		return nil, err
 	}

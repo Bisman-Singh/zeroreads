@@ -143,6 +143,9 @@ func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
 		return nil, err
 	}
 	start := now.Add(-c.Discovery.Window.Duration)
+	if why := c.Scope.mismatch(); why != "" && removesByAttribute(c.Runtime) {
+		rep.Notes = append(rep.Notes, why+", then run analyze again: emit, verify and rewrite refuse these rules until then")
+	}
 
 	services := c.Scope.Services
 	if len(services) == 0 {
