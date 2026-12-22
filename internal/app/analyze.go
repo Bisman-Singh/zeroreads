@@ -701,7 +701,7 @@ func (c *Config) queryLogEvidence(ctx context.Context, from, now time.Time, rep 
 	if err != nil {
 		return nil, []analyze.Gap{queryLogUnread("querylog-unreadable", err)}
 	}
-	ql := &loki.QueryLog{Logs: logs, Selector: c.Evidence.QueryLog.Selector, Silence: maxQueryLogSilence}
+	ql := &loki.QueryLog{Logs: logs, Selector: c.Evidence.QueryLog.Selector, Silence: maxQueryLogSilence, ScopeLabel: c.Scope.LokiLabel}
 	gaps := c.proveQueryLog(ctx, ql, target, rep)
 	res, err := ql.Read(ctx, from, now)
 	if err != nil {
@@ -712,6 +712,10 @@ func (c *Config) queryLogEvidence(ctx context.Context, from, now time.Time, rep 
 	rep.Evidence.QueryLogOldest = res.Oldest
 	if res.Unparsed > 0 {
 		gaps = append(gaps, queryLogGap("querylog-unparsed", fmt.Sprintf("%d query-log lines did not parse", res.Unparsed)))
+	}
+	if res.Foreign > 0 {
+		gaps = append(gaps, queryLogGap("querylog-tag-reused", fmt.Sprintf("%d logged queries carry the tag zeroreads sends its own queries with, "+
+			"but select streams zeroreads never queries: another client sends that tag, and its reads are left out of the evidence", res.Foreign)))
 	}
 	// Loki's own logs arrive in batches, so the oldest line trails the window start a little even
 	// when the log covers it: allow 1% of the window, between a minute and an hour.

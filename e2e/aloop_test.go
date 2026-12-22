@@ -136,6 +136,8 @@ spec:
 }
 
 // nsLines reads every line Loki holds for a loop namespace, waiting until the count is stable.
+// It reads with zeroreads' query tag, so its reads stay out of the evidence; the loop configs
+// acknowledge querylog-tag-reused for it.
 func (e *loopEnv) nsLines(ns string, atLeast int) []loki.Entry {
 	e.t.Helper()
 	c := &loki.Client{Base: e.loki}
@@ -287,7 +289,7 @@ collector:
     otlp_http/loki: {loki: true}
     file/logs: {exempt: "e2e local copy"}
 policy:
-  acknowledge: ["grafana-queryhistory:grafana.zeroreads-system.svc:3000", querylog-window]
+  acknowledge: ["grafana-queryhistory:grafana.zeroreads-system.svc:3000", querylog-window, querylog-tag-reused]
 `, gen.IPMaskName, gen.IPMaskPattern)
 	values := map[string]any{
 		"image":  map[string]any{"repository": "zeroreads/zeroreads", "tag": "e2e", "pullPolicy": "Never"},
@@ -385,7 +387,7 @@ collector:
 policy:
   actions: [dedupe, sample]
   sample_percent: 30
-  acknowledge: ["%s", querylog-window]
+  acknowledge: ["%s", querylog-window, querylog-tag-reused]
 `, e.loki, gen.IPMaskName, gen.IPMaskPattern, grafanaURL, userPath, grafanaGap("queryhistory", grafanaURL))), 0o644)
 	os.Setenv("E2E_GRAFANA_PASSWORD", grafanaPass)
 	e.bin = filepath.Join(e.work, "zeroreads")

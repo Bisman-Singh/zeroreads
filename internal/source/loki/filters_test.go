@@ -1,0 +1,239 @@
+package loki
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Bisman-Singh/zeroreads/internal/logfmt"
+)
+
+// The filters the query log is read through, written out here so that a change to any of them is a
+// query the fakes below refuse.
+const (
+	pinnedLines  = ` |~ "caller=metrics\\.go|starting to tail logs|path=/loki/api/v1/patterns "`
+	pinnedLabels = ` | logfmt --strict zeroreads_caller="caller", zeroreads_source="source", zeroreads_msg="msg", zeroreads_path="path"`
+	pinnedNotOwn = pinnedLabels + ` | __error__!="" or zeroreads_msg="starting to tail logs" or zeroreads_path="/loki/api/v1/patterns"` +
+		` or zeroreads_caller!~"(?s)metrics\\.go.*" or zeroreads_source!="zeroreads"`
+	pinnedOwn = pinnedLabels + ` | __error__="" | zeroreads_msg!="starting to tail logs" | zeroreads_path!="/loki/api/v1/patterns"` +
+		` | zeroreads_caller=~"(?s)metrics\\.go.*" | zeroreads_source="zeroreads"`
+	pinnedLive = ` | logfmt --strict | __error__="" | caller=~"(?s)metrics\\.go.*" or msg="starting to tail logs"` +
+		` or path="/loki/api/v1/patterns"`
+)
+
+var (
+	queryLogLine  = regexp.MustCompile(`caller=metrics\.go|starting to tail logs|path=/loki/api/v1/patterns `)
+	metricsCaller = regexp.MustCompile(`\A(?s:metrics\.go.*)\z`)
+	countOf       = regexp.MustCompile(`\Asum\(count_over_time\((.*) \[[0-9]+s\]\)\)\z`)
+)
+
+// fields parses a line as logfmt --strict does for these fakes. zeroreads' parser refuses a little
+// more than Loki does; the live test runs the real filters.
+func fields(line string) (map[string]string, bool) {
+	m, err := logfmt.Parse(line)
+	return m, err == nil
+}
+
+// filters are what each pinned filter keeps, written as Go.
+var filters = map[string]func(string) bool{
+	"evidence": func(string) bool { return true },
+	"notOwn": func(l string) bool {
+		m, ok := fields(l)
+		return !ok || m["msg"] == "starting to tail logs" || m["path"] == "/loki/api/v1/patterns" ||
+			!metricsCaller.MatchString(m["caller"]) || m["source"] != "zeroreads"
+	},
+	"own": func(l string) bool {
+		m, ok := fields(l)
+		return ok && m["msg"] != "starting to tail logs" && m["path"] != "/loki/api/v1/patterns" &&
+			metricsCaller.MatchString(m["caller"]) && m["source"] == "zeroreads"
+	},
+	"live": func(l string) bool {
+		m, ok := fields(l)
+		return ok && (metricsCaller.MatchString(m["caller"]) || m["msg"] == "starting to tail logs" || m["path"] == "/loki/api/v1/patterns")
+	},
+}
+
+// filterOf names the pinned filter of a query-log expression on selector sel.
+func filterOf(sel, expr string) (string, bool) {
+	rest, ok := strings.CutPrefix(expr, sel+pinnedLines)
+	if !ok {
+		return "", false
+	}
+	for name, f := range map[string]string{"evidence": "", "notOwn": pinnedNotOwn, "own": pinnedOwn, "live": pinnedLive} {
+		if rest == f {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+// asked is what a queryLogFake served: lines by filter, in pages and in one-line reads.
+type asked struct {
+	mu             sync.Mutex
+	paged, singles map[string]int
+}
+
+func (a *asked) add(filter string, limit, n int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if limit == 1 {
+		a.singles[filter] += n
+	} else {
+		a.paged[filter] += n
+	}
+}
+
+// queryLogFake is a Loki whose query log on selector sel holds lines. It reads the filter from the
+// query it is asked, keeps the lines Loki would, and fails the test on any query it does not know.
+func queryLogFake(t *testing.T, sel string, lines []fakeLine) (*httptest.Server, *asked) {
+	t.Helper()
+	a := &asked{paged: map[string]int{}, singles: map[string]int{}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		expr := q.Get("query")
+		if m := countOf.FindStringSubmatch(expr); m != nil {
+			expr = m[1]
+		}
+		name, ok := filterOf(sel, expr)
+		if !ok {
+			t.Errorf("unexpected query %q", q.Get("query"))
+			http.Error(w, "parse error", http.StatusBadRequest)
+			return
+		}
+		var kept []fakeLine
+		for _, l := range lines {
+			if queryLogLine.MatchString(l.line) && filters[name](l.line) {
+				kept = append(kept, l)
+			}
+		}
+		rec := httptest.NewRecorder()
+		fakeLokiHandler(t, kept, new(int))(rec, r)
+		if q.Get("step") == "" {
+			var body struct {
+				Data struct {
+					Result []struct{ Values [][2]string } `json:"result"`
+				} `json:"data"`
+			}
+			_ = json.Unmarshal(rec.Body.Bytes(), &body)
+			n := 0
+			for _, s := range body.Data.Result {
+				n += len(s.Values)
+			}
+			limit, _ := strconv.Atoi(q.Get("limit"))
+			a.add(name, limit, n)
+		}
+		w.WriteHeader(rec.Code)
+		_, _ = w.Write(rec.Body.Bytes())
+	}))
+	t.Cleanup(srv.Close)
+	return srv, a
+}
+
+// The fake keeps what the filters keep: the pinned copies are the read's.
+func TestPinnedFiltersAreTheReads(t *testing.T) {
+	q := &QueryLog{Selector: `{s="loki"}`}
+	for name, expr := range map[string]string{"evidence": q.EvidenceExpr(), "live": q.liveExpr(),
+		"notOwn": q.Selector + queryLogLines + notOwn, "own": q.Selector + queryLogLines + own} {
+		if got, ok := filterOf(q.Selector, expr); !ok || got != name {
+			t.Fatalf("%s: %q is not the pinned filter", name, expr)
+		}
+	}
+}
+
+// ownQuery is a frontend query line tagged as the analyzer's.
+func ownQuery(component, query string) string {
+	return `level=info caller=metrics.go:285 component=` + component + ` org_id=fake query_type=filter query=` + strconv.Quote(query) + ` source=zeroreads`
+}
+
+// A query tagged as the analyzer's that selects streams it never queries was sent by another client
+// with its tag: it is counted, so the hidden reads do not go unseen. The analyzer selects one service
+// by the scope label alone, or the query log. With a frontend, its lines are the ones checked.
+func TestQueryLogCountsOwnTagsOnOtherQueries(t *testing.T) {
+	base := time.Now().Add(-time.Hour).UnixNano()
+	queries := []struct {
+		query   string
+		foreign bool
+	}{
+		{`{service_name="checkout"}`, false},
+		{`{service_name="checkout"} |~ "\\Aheartbeat ok\\z"`, false},
+		{`count(sum by (service_name) (count_over_time({service_name="checkout"} !~ "x" | json zeroreads_f0="msg" | zeroreads_f0!~"y" | __error__="" [5h])))`, false},
+		{`sum(bytes_over_time({service_name="checkout"} |~ "a" [1h])) + sum(count_over_time({service_name="auth"} [1h]))`, false},
+		{`{s="loki"} |= "zeroreads_probe_x"`, false},
+		{`{zeroreads_probe="zeroreads_probe_0123"}`, false},
+		{`vector(1)`, false},
+		{`{app="payments"} |= "card"`, true},
+		{`{service_name="checkout", level="error"}`, true},
+		{`{service_name=~"checkout|auth"}`, true},
+		{`sum(count_over_time({service_name="checkout"} [1h])) / sum(count_over_time({namespace="prod"} [1h]))`, true},
+		{`{service_name="checkout"`, true},
+	}
+	var lines []fakeLine
+	want := 0
+	for i, q := range queries {
+		lines = append(lines, fakeLine{"loki", base + int64(i), ownQuery("frontend", q.query)})
+		if q.foreign {
+			want++
+		}
+	}
+	// A querier leg of a query the frontend logged is not checked twice.
+	lines = append(lines, fakeLine{"loki", base + 100, ownQuery("querier", `{app="payments"} |= "card"`)})
+	srv, _ := queryLogFake(t, `{s="loki"}`, lines)
+	read := func(scope string) Result {
+		t.Helper()
+		res, err := (&QueryLog{Logs: &Client{Base: srv.URL}, Selector: `{s="loki"}`, ScopeLabel: scope}).Read(context.Background(), time.Unix(0, base-1), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if res := read("service_name"); res.Foreign != want || len(res.Queries) != 0 || res.Lines != 0 || !res.Oldest.Equal(time.Unix(0, base)) {
+		t.Fatalf("foreign %d, want %d; queries %v, lines %d, oldest %v", res.Foreign, want, res.Queries, res.Lines, res.Oldest)
+	}
+	if res := read(""); res.Foreign != 0 {
+		t.Fatalf("without a scope label nothing is checked: foreign %d", res.Foreign)
+	}
+	// Without a frontend the querier logs each query as it was sent.
+	srv, _ = queryLogFake(t, `{s="loki"}`, []fakeLine{{"loki", base, ownQuery("querier", `{app="payments"}`)}, {"loki", base + 1, ownQuery("querier", `{service_name="checkout"}`)}})
+	if res := read("service_name"); res.Foreign != 1 {
+		t.Fatalf("querier only: foreign %d, want 1", res.Foreign)
+	}
+}
+
+// A line Loki parses as one of the analyzer's own but zeroreads cannot parse cannot be told apart, so
+// it is counted as unparsed.
+func TestOwnLineZeroreadsCannotParseIsUnparsed(t *testing.T) {
+	r := &logReader{byComponent: map[string]executions{}, other: executions{}, foreign: map[string]int{}}
+	at := time.Unix(0, 1000)
+	_ = r.ownLine(Entry{TS: at, Line: `level=info caller=metrics.go:285 source=zeroreads component="fron"tend query="{a=\"5\"}"`})
+	if r.res.Unparsed != 1 || r.res.Lines != 1 || !r.res.Oldest.IsZero() {
+		t.Fatalf("unparsed %d, lines %d, oldest %v", r.res.Unparsed, r.res.Lines, r.res.Oldest)
+	}
+}
+
+// Only an own query line moves Oldest: the own read takes no tail, pattern, empty query or other
+// caller's line even when one is tagged.
+func TestOwnReadTakesOnlyQueryLines(t *testing.T) {
+	r := &logReader{byComponent: map[string]executions{}, other: executions{}, foreign: map[string]int{}}
+	for i, l := range []string{
+		`level=info caller=tail.go:110 msg="starting to tail logs" selectors="{service_name=\"checkout\"}" source=zeroreads`,
+		`level=info caller=stats.go:1 path=/loki/api/v1/patterns param_query="{service_name=\"checkout\"}" source=zeroreads`,
+		`level=info caller=metrics.go:285 component=frontend query_type=labels query="" source=zeroreads`,
+		`level=info caller=roundtrip.go:364 org_id=fake msg="executing query" query="{service_name=\"checkout\"}" source=zeroreads`,
+	} {
+		_ = r.ownLine(Entry{TS: time.Unix(0, int64(100+i)), Line: l})
+	}
+	if !r.res.Oldest.IsZero() {
+		t.Fatalf("oldest %v from a line that is not a query", r.res.Oldest)
+	}
+	_ = r.ownLine(Entry{TS: time.Unix(0, 500), Line: ownQuery("frontend", `{service_name="checkout"}`)})
+	if !r.res.Oldest.Equal(time.Unix(0, 500)) {
+		t.Fatalf("oldest %v, want the own query line", r.res.Oldest)
+	}
+}

@@ -253,8 +253,8 @@ func TestQuietQueryLogIsNoGap(t *testing.T) {
 			}
 		}
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var read []logLine // the read without the analyzer's own queries finds none
-			if strings.Contains(r.URL.Query().Get("query"), `zeroreads_source="zeroreads"`) {
+			var read []logLine // the read without the analyzer's own queries finds none; its own read and the edges find them
+			if !strings.Contains(r.URL.Query().Get("query"), `zeroreads_source!="zeroreads"`) {
 				read = own
 			}
 			answerRange(w, r, read, own)
@@ -547,5 +547,55 @@ func TestVerifyStopsDecidingWhenStopped(t *testing.T) {
 	res, err := Verify(ctx, c, rf, time.Now(), VerifyOptions{})
 	if took := time.Since(start); !errors.Is(err, context.Canceled) || took > 30*time.Second {
 		t.Fatalf("after %v: %+v, %v", took, res, err)
+	}
+}
+
+// ownTagged is a Loki whose query log holds user queries and queries tagged as zeroreads' own, each
+// served to the read the query-log filter sends it to.
+func ownTagged(t *testing.T, users, own []logLine) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		read := append(slices.Clone(users), own...) // the liveness edges
+		switch q := r.URL.Query().Get("query"); {
+		case strings.Contains(q, `zeroreads_source!="zeroreads"`):
+			read = users
+		case strings.Contains(q, `zeroreads_source="zeroreads"`):
+			read = own
+		}
+		answerRange(w, r, read, append(slices.Clone(users), own...))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// A query tagged as zeroreads' own that selects streams zeroreads never queries is a gap: another
+// client sends the tag, and its reads are hidden. zeroreads' own queries are not one.
+func TestQueryLogTagReusedIsAGap(t *testing.T) {
+	now := time.Now()
+	from := now.Add(-24 * time.Hour)
+	for _, c := range []struct {
+		query string
+		gap   bool
+	}{
+		{`sum(count_over_time({service_name="checkout"} |~ "x" [1h]))`, false},
+		{`{service_name="loki"} |= "zeroreads_probe_0a"`, false},
+		{`{app="payments"} |= "card"`, true},
+		{`{service_name="checkout", level="error"}`, true},
+	} {
+		tagged := []logLine{{now.Add(-time.Hour), `level=info caller=metrics.go:285 component=frontend org_id=fake query_type=filter query=` + strconv.Quote(c.query) + ` source=zeroreads`}}
+		cfg := verifyConfig(t, ownTagged(t, queriesEvery(from, now, 10*time.Minute), tagged).URL)
+		_, _, gaps := cfg.evidence(context.Background(), now, []string{"checkout"}, &Report{})
+		var reused []string
+		for _, g := range gaps {
+			if g.Key == "querylog-tag-reused" {
+				reused = append(reused, g.Reason)
+				if g.Outage || !strings.HasPrefix(g.Reason, "1 logged queries carry the tag") {
+					t.Fatalf("%s: %+v", c.query, g)
+				}
+			}
+		}
+		if (len(reused) == 1) != c.gap || len(reused) > 1 {
+			t.Fatalf("%s: querylog-tag-reused gaps %v", c.query, reused)
+		}
 	}
 }

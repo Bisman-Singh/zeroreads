@@ -30,6 +30,9 @@ type QueryLog struct {
 	Selector string
 	// Silence is the shortest stretch without a query-log line that Read reports; 0 means an hour.
 	Silence time.Duration
+	// ScopeLabel is the label the analyzer selects services by. An own-tagged query that selects
+	// streams any other way, the query log aside, was sent by another client. Empty: not checked.
+	ScopeLabel string
 }
 
 // ExecutedQuery is one distinct query text seen in the query log.
@@ -59,6 +62,9 @@ type Result struct {
 	Metadata int
 	// Tails and Patterns count live tails and pattern requests (Logs Drilldown) read as usage.
 	Tails, Patterns int
+	// Foreign counts query lines that carry the analyzer's tag but select streams it never queries:
+	// another client sends the tag, so its reads, and any that look like the analyzer's, are hidden.
+	Foreign int
 	// Silences are the stretches after Oldest, up to the end of the window, longer than
 	// QueryLog.Silence without any query-log line: the log cannot tell whether nobody queried or
 	// nothing was logged.
@@ -71,16 +77,15 @@ type Silence struct{ Start, End time.Time }
 // defaultSilence is the shortest silence reported when QueryLog.Silence is not set.
 const defaultSilence = time.Hour
 
-// silences finds the stretches of [start, end) longer than q.Silence without any line the query log
-// is read from, the analyzer's own included: they show the log was written and collected as much as
-// anyone's, so leaving them out of the read must not make a quiet log look silent. Loki counts the
-// lines in steps of half that length, so every such stretch holds at least one whole step without a
-// line; the lines on each side of a run of empty steps are then found exactly, through the same two
-// filters as the read, so no line read is one of the analyzer's own unless it is the one that ends
-// a silence. The stretch before the first line is the window check's.
+// silences finds the stretches of [start, end) longer than q.Silence without a line that shows the
+// query log was written, the analyzer's own included: they show the log was written and collected
+// as much as anyone's, so leaving them out of the read must not make a quiet log look silent. Loki
+// counts the lines in steps of half that length, so every such stretch holds at least one whole step
+// without a line; the lines on each side of a run of empty steps are then found exactly, through the
+// same filter. The stretch before the first line is the window check's.
 func (q *QueryLog) silences(ctx context.Context, start, end time.Time) ([]Silence, error) {
 	shortest := cmp.Or(q.Silence, defaultSilence)
-	steps, err := q.Logs.BusySteps(ctx, q.EvidenceExpr(), start, end, max((shortest/2).Truncate(time.Second), time.Second))
+	steps, err := q.Logs.BusySteps(ctx, q.liveExpr(), start, end, max((shortest/2).Truncate(time.Second), time.Second))
 	if err != nil {
 		return nil, fmt.Errorf("counting query-log lines: %w", err)
 	}
@@ -124,24 +129,17 @@ func (q *QueryLog) silences(ctx context.Context, start, end time.Time) ([]Silenc
 }
 
 // edge is the time of the last line before end when backward, otherwise of the first from start, of
-// every line the query log is read from, or zero when there is none: the later or the earlier of the
-// analyzer's own lines and everyone else's.
+// the lines that show the query log was written, or zero when there is none.
 func (q *QueryLog) edge(ctx context.Context, start, end time.Time, near time.Duration, backward bool) (time.Time, error) {
-	var found time.Time
-	for _, filter := range []string{notOwn, own} {
-		read := q.Logs.FirstLine
-		if backward {
-			read = q.Logs.LastLine
-		}
-		ts, err := read(ctx, q.Selector+queryLogLines+filter, start, end, near)
-		if err != nil {
-			return time.Time{}, fmt.Errorf("reading the query log around a silence: %w", err)
-		}
-		if !ts.IsZero() && (found.IsZero() || ts.After(found) == backward) {
-			found = ts
-		}
+	read := q.Logs.FirstLine
+	if backward {
+		read = q.Logs.LastLine
 	}
-	return found, nil
+	ts, err := read(ctx, q.liveExpr(), start, end, near)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("reading the query log around a silence: %w", err)
+	}
+	return ts, nil
 }
 
 // queryLogLines selects the three kinds of query-log line: metrics.go lines are range and instant
@@ -154,44 +152,51 @@ const queryLogLines = ` |~ "caller=metrics\\.go|starting to tail logs|path=/loki
 // any of them would hide the reads it records, so no rule may.
 func (q *QueryLog) EvidenceExpr() string { return q.Selector + queryLogLines }
 
+// liveExpr selects the lines that show the query log was written.
+func (q *QueryLog) liveExpr() string { return q.Selector + queryLogLines + liveLines }
+
 // ownLabels parses what tells the analyzer's own queries apart, under names no stream carries, so
 // a stream or metadata label of the same name cannot stand in for the line's own key. Like
 // logfmt.Parse, Loki keeps the last of a repeated key.
 const ownLabels = ` | logfmt --strict zeroreads_caller="caller", zeroreads_source="source", zeroreads_msg="msg", zeroreads_path="path"`
 
-// notOwn drops the analyzer's own queries in Loki, so they never fill the pages: after a few runs
-// most of a query log can be its own reads. A line is dropped only when logReader would skip it as
-// one: a line Loki cannot parse strictly, a tail, a pattern request and any other caller or source
-// stay. Loki keeps tag values as sent, so only the exact value Tag sends is the analyzer's.
+// liveLines keeps the lines whose own fields make them a query, a tail or a pattern request. A line
+// that only quotes one, in the text of a query say, does not show the query log was written. It
+// filters on the keys' own names: Loki 3.7.8 extracts nothing for a renamed key in a sum of counts.
+// A stream label of the same name moves the line's key to <name>_extracted, so such a line does not
+// count, and the log looks silent rather than alive.
+const liveLines = ` | logfmt --strict | __error__="" | caller=~"(?s)metrics\\.go.*" or msg="starting to tail logs"` +
+	` or path="/loki/api/v1/patterns"`
+
+// notOwn leaves the analyzer's own queries in Loki, so they never fill the pages: after a few runs
+// most of a query log can be its own reads. A line Loki cannot parse strictly, a tail, a pattern
+// request and any other caller or source stay. Loki keeps tag values as sent, so only the exact value
+// Tag sends is the analyzer's. The own lines are read on their own.
 const notOwn = ownLabels + ` | __error__!="" or zeroreads_msg="starting to tail logs" or zeroreads_path="/loki/api/v1/patterns"` +
 	` or zeroreads_caller!~"(?s)metrics\\.go.*" or zeroreads_source!="` + ownSource + `"`
 
-// own is every line notOwn drops.
+// own is every line notOwn leaves out.
 const own = ownLabels + ` | __error__="" | zeroreads_msg!="starting to tail logs" | zeroreads_path!="/loki/api/v1/patterns"` +
 	` | zeroreads_caller=~"(?s)metrics\\.go.*" | zeroreads_source="` + ownSource + `"`
-
-// errSeen stops a read at the line it was looking for.
-var errSeen = errors.New("seen")
 
 // Read collects executed queries between start and end. Queries the analyzer itself sent (tagged
 // with Tag) are excluded.
 func (q *QueryLog) Read(ctx context.Context, start, end time.Time) (Result, error) {
 	// Executions are folded per component as they stream in: a query log can hold millions of lines.
-	r := &logReader{byComponent: map[string]executions{}, other: executions{}}
+	r := &logReader{byComponent: map[string]executions{}, other: executions{}, scopeLabel: q.ScopeLabel, foreign: map[string]int{}}
+	if sel, err := logql.Parse(q.Selector); err == nil && len(sel.Selections) == 1 {
+		r.logSel = sel.Selections[0].Matchers
+	}
 	if err := q.Logs.EachWindow(ctx, q.Selector+queryLogLines+notOwn, start, end, MaxLines, r.line); err != nil {
 		return Result{}, err
 	}
-	// The analyzer's own queries still show the query log was written when they ran: only the
-	// oldest one before every other line can move Oldest back.
-	until := end
-	if !r.res.Oldest.IsZero() {
-		until = r.res.Oldest
-	}
-	err := q.Logs.EachWindow(ctx, q.Selector+queryLogLines+own, start, until, 1, r.ownLine) // the first line is all it needs
-	if err != nil && !errors.Is(err, errSeen) {
+	// The analyzer's own queries still show the query log was written when they ran, and one it
+	// never sends shows another client uses its tag.
+	if err := q.Logs.EachWindow(ctx, q.Selector+queryLogLines+own, start, end, MaxLines, r.ownLine); err != nil {
 		return Result{}, err
 	}
 	res := r.result()
+	var err error
 	if res.Silences, err = q.silences(ctx, start, end); err != nil {
 		return Result{}, err
 	}
@@ -227,6 +232,10 @@ type logReader struct {
 	res         Result
 	byComponent map[string]executions // range and instant queries, by the component that logged them
 	other       executions            // tails and pattern requests: logged once each, by one component
+	scopeLabel  string                // the label own queries select services by; empty: not checked
+	logSel      []logql.Matcher       // the query-log selector's matchers
+	foreign     map[string]int        // own-tagged queries the analyzer does not send, by component
+	ownFrontend bool                  // an own query was logged by the frontend
 }
 
 func (r *logReader) line(e Entry) error {
@@ -251,19 +260,72 @@ func (r *logReader) line(e Entry) error {
 		}
 	case strings.HasPrefix(m["caller"], "metrics.go") && m["query"] != "":
 		r.seen(e.TS)
-		r.query(m, e.TS)
+		if isOwnQuery(m["source"]) {
+			r.own(m)
+		} else {
+			r.query(m, e.TS)
+		}
 	}
 	return nil
 }
 
-// ownLine takes the first of the analyzer's own query lines that line would have counted as seen.
+// ownLine reads one of the lines Loki parses as the analyzer's own queries. One that logfmt.Parse
+// refuses cannot be told apart, so it is counted as unparsed.
 func (r *logReader) ownLine(e Entry) error {
 	m, err := logfmt.Parse(e.Line)
-	if err != nil || !strings.HasPrefix(m["caller"], "metrics.go") || m["query"] == "" {
+	if err != nil {
+		r.res.Lines++
+		r.res.Unparsed++
+		return nil
+	}
+	if !strings.HasPrefix(m["caller"], "metrics.go") || m["query"] == "" {
 		return nil
 	}
 	r.seen(e.TS)
-	return errSeen
+	r.own(m)
+	return nil
+}
+
+// own checks one of the analyzer's own query lines: a query it never sends came from another client.
+func (r *logReader) own(m map[string]string) {
+	if m["component"] == "frontend" {
+		r.ownFrontend = true
+	}
+	if r.scopeLabel != "" && !indexOnly(m) && !isProbe(m["query"]) && !r.sends(m["query"]) {
+		r.foreign[m["component"]]++
+	}
+}
+
+// sends reports whether query is one the analyzer sends: each selection selects one service by the
+// scope label alone, or the query log. Matchers on Loki's internal __ labels are left aside.
+func (r *logReader) sends(query string) bool {
+	q, err := logql.Parse(query)
+	if err != nil {
+		return false // the analyzer sends only queries it parses
+	}
+	for _, sel := range q.Selections {
+		ms := slices.DeleteFunc(slices.Clone(sel.Matchers), func(m logql.Matcher) bool { return strings.HasPrefix(m.Name, "__") })
+		service := len(ms) == 1 && ms[0].Name == r.scopeLabel && ms[0].Op == "="
+		if !service && !sameMatchers(ms, r.logSel) {
+			return false
+		}
+	}
+	return true
+}
+
+// sameMatchers reports whether a and b hold the same matchers in any order.
+func sameMatchers(a, b []logql.Matcher) bool {
+	key := func(m logql.Matcher) string { return m.Name + "\x00" + m.Op + "\x00" + m.Value }
+	ka, kb := make([]string, len(a)), make([]string, len(b))
+	for i, m := range a {
+		ka[i] = key(m)
+	}
+	for i, m := range b {
+		kb[i] = key(m)
+	}
+	slices.Sort(ka)
+	slices.Sort(kb)
+	return slices.Equal(ka, kb)
 }
 
 // seen extends how far back the query log is known to reach.
@@ -275,8 +337,8 @@ func (r *logReader) seen(ts time.Time) {
 
 // query records one range or instant query line.
 func (r *logReader) query(m map[string]string, ts time.Time) {
-	if isOwnQuery(m["source"]) || isProbe(m["query"]) {
-		return // the analyzer's own reads and liveness markers are not usage
+	if isProbe(m["query"]) {
+		return // liveness markers are not usage
 	}
 	if indexOnly(m) {
 		// These read the index, never a line: label names and values, series label sets, size
@@ -353,6 +415,14 @@ func (r *logReader) result() Result {
 		merge(own)
 	}
 	merge(r.other)
+	// The frontend logs a query once, as sent: when there is one, its lines are the ones checked.
+	if hasFrontend || r.ownFrontend {
+		res.Foreign = r.foreign["frontend"]
+	} else {
+		for _, n := range r.foreign {
+			res.Foreign += n
+		}
+	}
 	for _, eq := range distinct {
 		res.Queries = append(res.Queries, *eq)
 	}

@@ -1,0 +1,122 @@
+//go:build lokilive
+
+package loki
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"testing"
+	"time"
+)
+
+// The query log's filters run inside Loki, so only a real Loki shows which lines they keep. Run with
+// -tags lokilive and ZR_LIVE_LOKI set to the base URL of a Loki 3.x that accepts pushes.
+
+// livePush writes lines, oldest first, to a new stream of service_name="loki" and returns the
+// selector of that stream.
+func livePush(t *testing.T, base string, at []time.Time, lines []string) string {
+	t.Helper()
+	run := fmt.Sprint(time.Now().UnixNano())
+	var values [][2]string
+	for i, l := range lines {
+		values = append(values, [2]string{fmt.Sprint(at[i].UnixNano()), l})
+	}
+	body, _ := json.Marshal(map[string]any{"streams": []any{map[string]any{"stream": map[string]string{"service_name": "loki", "zr_run": run}, "values": values}}})
+	resp, err := http.Post(base+"/loki/api/v1/push", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		t.Fatalf("push: %s", resp.Status)
+	}
+	return `{service_name="loki", zr_run="` + run + `"}`
+}
+
+func liveBase(t *testing.T) string {
+	t.Helper()
+	base := os.Getenv("ZR_LIVE_LOKI")
+	if base == "" {
+		t.Fatal("ZR_LIVE_LOKI is not set")
+	}
+	return base
+}
+
+// readUntil reads the query log until it holds at least n lines or 10 s pass.
+func readUntil(t *testing.T, ql *QueryLog, start time.Time, n int) Result {
+	t.Helper()
+	var res Result
+	var err error
+	for i := 0; i < 20; i++ {
+		if res, err = ql.Read(context.Background(), start, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if res.Lines >= n {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return res
+}
+
+// The read keeps every line that is not the analyzer's own, a line Loki cannot parse strictly
+// included, and counts an own-tagged line zeroreads cannot parse as unparsed. An own-tagged query
+// zeroreads never sends is counted as another client's; the analyzer's own query is not usage, and
+// it still moves Oldest.
+func TestQueryLogFiltersOnRealLoki(t *testing.T) {
+	base := liveBase(t)
+	now := time.Now()
+	q := `level=info caller=metrics.go:285 component=frontend org_id=fake query_type=filter query="{service_name=\"checkout\"} |= \"%s\""`
+	lines := []string{
+		fmt.Sprintf(q, "own") + " source=zeroreads",
+		fmt.Sprintf(q, "grafana") + " source=grafana",
+		fmt.Sprintf(q, "case") + " source=ZeroReads",
+		// Truncated: Loki cannot parse it strictly, so it reaches the read and is counted.
+		`level=info caller=metrics.go:285 component=frontend source=zeroreads query="{service_name=\"checkout\"} |= \"cut`,
+		// Loki parses this strictly, zeroreads does not.
+		`level=info caller=metrics.go:285 source=zeroreads id=brokenmid component="fron"tend query="{a=\"5\"}"`,
+		`level=info caller=metrics.go:285 component=frontend org_id=fake query_type=filter query="{app=\"payments\"} |= \"card\"" source=zeroreads`,
+	}
+	var at []time.Time
+	for i := range lines {
+		at = append(at, now.Add(-10*time.Minute+time.Duration(i)*time.Second))
+	}
+	ql := &QueryLog{Logs: &Client{Base: base}, Selector: livePush(t, base, at, lines), ScopeLabel: "service_name"}
+	res := readUntil(t, ql, now.Add(-time.Hour), 4)
+	if res.Lines != 4 || res.Unparsed != 2 || len(res.Queries) != 2 || res.Foreign != 1 {
+		t.Fatalf("lines %d, unparsed %d, foreign %d, queries %+v; want the grafana and ZeroReads queries, the two lines zeroreads "+
+			"cannot parse and one other client's query with the tag, not the own one", res.Lines, res.Unparsed, res.Foreign, res.Queries)
+	}
+	if !res.Oldest.Equal(time.Unix(0, at[0].UnixNano())) {
+		t.Fatalf("oldest %v, want the own query", res.Oldest)
+	}
+}
+
+// A line of Loki's that quotes caller=metrics.go in a query's text is not a query-log line: a hole in
+// the real query-log lines stays a silence however many such lines fill it.
+func TestQueryLogSilenceOnRealLoki(t *testing.T) {
+	base := liveBase(t)
+	now := time.Now().Truncate(time.Second)
+	query := `level=info caller=metrics.go:285 component=frontend org_id=fake query_type=filter query="{service_name=\"checkout\"}" source=grafana`
+	quoted := `level=info caller=roundtrip.go:364 org_id=fake msg="executing query" type=range query="{service_name=\"checkout\"} |= \"caller=metrics.go:285\"" length=1h0m0s`
+	var at []time.Time
+	var lines []string
+	// Within Loki's default query_ingesters_within of 3h, so every line can be read at once.
+	for m := 150; m >= 5; m -= 5 {
+		line := query
+		if m < 145 && m > 60 {
+			line = quoted
+		}
+		at, lines = append(at, now.Add(-time.Duration(m)*time.Minute)), append(lines, line)
+	}
+	ql := &QueryLog{Logs: &Client{Base: base}, Selector: livePush(t, base, at, lines), Silence: 30 * time.Minute}
+	res := readUntil(t, ql, now.Add(-155*time.Minute), len(lines))
+	want := Silence{now.Add(-145 * time.Minute).UTC(), now.Add(-60 * time.Minute).UTC()}
+	if len(res.Silences) != 1 || !res.Silences[0].Start.Equal(want.Start) || !res.Silences[0].End.Equal(want.End) {
+		t.Fatalf("silences %v, want only %v (lines %d)", res.Silences, want, res.Lines)
+	}
+}

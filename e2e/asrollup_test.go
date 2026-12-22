@@ -107,7 +107,7 @@ collector:
 policy:
   actions: [rollup]
   experimental_rollup: true
-  acknowledge: ["%s", querylog-window]
+  acknowledge: ["%s", querylog-window, querylog-tag-reused]
 `, e.loki, gen.IPMaskName, gen.IPMaskPattern, grafanaURL, userPath, grafanaGap("queryhistory", grafanaURL))), 0o644)
 	os.Setenv("E2E_GRAFANA_PASSWORD", grafanaPass)
 	e.bin = filepath.Join(e.work, "zeroreads")
