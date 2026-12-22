@@ -111,14 +111,14 @@ type Policy struct {
 var severe = regexp.MustCompile(emit.SeverePattern)
 
 // DefaultErrorPattern flags any language that can contain an error-like word, a level of warning or
-// above in any common spelling, or a klog or Telegraf level prefix. Plain-text levels come as words
-// such as WARNING, SEVERE and CRITICAL; as short tokens: WRN ERR FTL PNC from zerolog and Serilog,
-// ERRO FATA PANI from logrus, EROR CRIT from log15, DPANIC from zap, fail and crit from .NET; or as a
-// prefix letter: klog and glog W1221 10:02:11, Telegraf W! and E!. A JSON body's numeric level counts
-// too, as emit.SevereJSONLevel reads it. Every line emit.SevereLinePattern matches also matches it, so
-// the runtime guard never stops a rule decided with it.
-const DefaultErrorPattern = `(?i)(?:\b|_)(?:err|error|errors|eror|erro|warn|warning|wrn|fatal|fata|ftl|crit|critical|panic|pani|pnc|dpanic|severe|exception|fail|failed|failure|denied|refused|timeout|timed out|unavailable|declined|emerg|emergency|alert)(?:\b|_)` +
-	`|\b[wef]\d{4} \d\d:\d\d:\d\d|\b[we]! |` + emit.SevereJSONLevel
+// above in any common spelling, an exception's class name or a crash, as emit.SevereNames lists them. Plain-text levels come as words such as WARNING, SEVERE and CRITICAL; as short tokens:
+// WRN ERR FTL PNC from zerolog and Serilog, ERRO FATA PANI from logrus, EROR CRIT from log15, DPANIC
+// from zap, fail and crit from .NET; or as a prefix: klog and glog W1221 10:02:11, Telegraf W! and
+// E!, the kernel's <3>, [E]. A colour code before any of them does not hide it. A JSON body's numeric level
+// counts too, as emit.SevereJSONLevel reads it. Every line emit.SevereLinePattern matches also matches
+// it, so the runtime guard never stops a rule decided with it.
+const DefaultErrorPattern = `(?i)` + emit.WordStart + `(?:(?:err|error|errors|eror|erro|warn|warning|wrn|fatal|fata|ftl|crit|critical|panic|pani|pnc|dpanic|severe|exception|fail|failed|failure|denied|refused|timeout|timed out|deadline[ _]exceeded|unavailable|declined|emerg|emergency|alert|` + emit.SevereNames + `)` + emit.WordEnd +
+	`|` + emit.SeverePrefix + `)|` + emit.SevereLetter + `|` + emit.SevereAnywhere
 
 // DefaultPolicy keeps every line recoverable as a count and never drops outright.
 func DefaultPolicy() Policy {
