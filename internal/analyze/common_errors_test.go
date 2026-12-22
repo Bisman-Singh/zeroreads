@@ -63,6 +63,12 @@ var commonErrorLines = []string{
 	`{"PRIORITY":"3","MESSAGE":"disk sda1 lost sector 7","_COMM":"kernel"}`,
 	`{"PRIORITY":4,"MESSAGE":"disk sda1 slow"}`,
 	`{"level":"E","msg":"ledger write lost"}`,
+	`{"message":"Deprecated call","level":300}`, // Monolog and Google Cloud
+	`{"message":"Route lost","level":400}`,
+	`{"message":"Route lost","level":"500"}`,
+	`{"message":"Route lost","level":550}`,
+	`{"message":"Route lost","level":600}`,
+	`{"message":"Uncaught PHP Exception RuntimeException","level":200,"level_name":"INFO"}`, // an error word at an info level
 	`{"t":{"$date":"2026-12-22T03:00:01.123+00:00"},"s":"E","c":"STORAGE","msg":"journal lost"}`,
 }
 
@@ -103,6 +109,10 @@ func TestOrdinaryLinesStayRemovable(t *testing.T) {
 		`{"level":"I","msg":"tick"}`,
 		`{"s":3,"msg":"tick"}`,
 		`{"severityNumber":9,"body":"tick"}`,
+		`{"message":"Notified event","level":100,"level_name":"DEBUG"}`,
+		`{"message":"Matched route","level":200,"level_name":"INFO"}`,
+		`{"message":"Cache cold","level":250,"level_name":"NOTICE"}`,
+		`{"severity":200,"message":"tick"}`,
 	} {
 		if r := decideLine(t, line); r.Action != "aggregate" {
 			t.Errorf("%q: action %s, blockers %v", line, r.Action, r.Blockers)

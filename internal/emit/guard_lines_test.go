@@ -3,6 +3,7 @@ package emit
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"testing"
 )
 
@@ -60,6 +61,14 @@ var consoleLines = []guardCase{
 	{text: `{"PRIORITY":"6","MESSAGE":"disk sda1 mounted"}`, removed: true},
 	{text: `{"level":"I","msg":"tick"}`, removed: true},
 	{text: `{"s":3,"msg":"tick"}`, removed: true},
+	{text: `{"message":"Notified event","level":100,"level_name":"DEBUG"}`, removed: true},
+	{text: `{"message":"Matched route","level":200,"level_name":"INFO"}`, removed: true},
+	{text: `{"message":"Cache cold","level":250,"level_name":"NOTICE"}`, removed: true},
+	{text: `{"message":"Deprecated call","level":300}`},
+	{text: `{"message":"Route lost","level":400}`},
+	{text: `{"message":"Route lost","level":"500"}`},
+	{text: `{"message":"Route lost","level":550}`},
+	{text: `{"message":"Route lost","level":600}`},
 }
 
 func TestCollectorGuardsConsoleLines(t *testing.T) { collectorGuard(t, anyLine, consoleLines) }
@@ -79,6 +88,14 @@ func levelFields() []guardCase {
 			add(k, 3, false)
 			add(k, 6, true)
 		}
+	}
+	for _, n := range []int{100, 200, 250, 299} { // Monolog and Google Cloud, below a warning
+		add("level", n, true)
+		add("severity", strconv.Itoa(n), true)
+	}
+	for _, n := range []int{40, 50, 99, 300, 400, 500, 550, 600, 1000} {
+		add("level", n, false)
+		add("severity", strconv.Itoa(n), false)
 	}
 	add("level", "\x1b[31merror\x1b[39m", false) // winston's colorize over a JSON format
 	add("level", "\x1b[32minfo\x1b[39m", true)

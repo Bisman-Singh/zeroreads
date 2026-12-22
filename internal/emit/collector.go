@@ -75,11 +75,11 @@ const SeverePattern = `(?i)\A` + severeValue
 
 const severeValue = `(?:\s|` + colour + `)*[\[(]?(?:` + colour + `)*(?:warn|wrn|err|eror|fata|ftl|crit|alert|emerg|pani|pnc|dpanic|severe|fail|[wef]\b|` + severeNumber + `)`
 
-// severeNumber is a numeric level of warning or above: 40 and up, as pino and bunyan write warn,
-// error and fatal, or 0 to 4, the syslog and GELF levels emergency to warning. Their info and debug
-// numbers, 10 to 30 and 5 to 7, stay removable. A runtime that holds the level as a number checks
-// its decimal text.
-const severeNumber = `(?:[0-4]|[4-9][0-9]|[1-9][0-9]{2,})\b`
+// severeNumber is a numeric level of warning or above: 0 to 4, the syslog and GELF levels emergency to
+// warning; 40 to 99, as pino and bunyan write warn, error and fatal; or 300 and up, as Monolog and
+// Google Cloud do. Their info and debug numbers, 5 to 7, 10 to 30 and 100 to 299, stay removable. A
+// runtime that holds the level as a number checks its decimal text.
+const severeNumber = `(?:[0-4]|[4-9][0-9]+|3[0-9]{2,}|[12][0-9]{3,})\b`
 
 // SevereJSONLevel matches a JSON level field holding a severe number, quoted or not, or the letter W,
 // E or F, anywhere in a line: the level of a JSON body that no parser has split into fields. journald's

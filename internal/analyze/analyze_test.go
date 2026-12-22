@@ -383,7 +383,7 @@ const lineLevels = `(?i)\A[^\n]{0,64}?(?:(?:\b|_)(?:warn|warning|wrn|err|error|e
 	`panic|pani|pnc|dpanic|severe|alert|emerg|emergency|fail)(?:\b|_)|\b[wef]\d{4} \d\d:\d\d:\d\d|\b[we]! )`
 
 // jsonLevels is a JSON level field holding a number of warning or above, anywhere in a line.
-const jsonLevels = `(?i)"(?:level|lvl|severity|loglevel|log\.level)"\s*:\s*"?(?:[0-4]|[4-9][0-9]|[1-9][0-9]{2,})\b`
+const jsonLevels = `(?i)"(?:level|lvl|severity|loglevel|log\.level)"\s*:\s*"?(?:[0-4]|[4-9][0-9]|[3-9][0-9]{2}|[1-9][0-9]{3,})\b`
 
 // The runtime guard's line check only adds to the default analysis: no rule the default policy lets
 // act carries a line the guard would keep, so enforcement removes what shadow mode measured. And both
