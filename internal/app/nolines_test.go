@@ -99,3 +99,13 @@ func TestReportNamesServicesWithoutLines(t *testing.T) {
 		})
 	}
 }
+
+// A gap in policy.acknowledge is marked, and the text over the gaps does not say that it blocks.
+func TestReportMarksAcknowledgedGaps(t *testing.T) {
+	const blocks = "Each blocks every rule until fixed or acknowledged"
+	some := Markdown(analysedScope(t, "services: [s]", "policy: {acknowledge: [ruler-not-checked]}\n", nothing))
+	contains(t, some, blocks, "- `ruler-not-checked`, acknowledged (", "- `querylog-disabled` (")
+	all := Markdown(analysedScope(t, "services: [s]", "policy: {acknowledge: [ruler-not-checked, querylog-disabled, grafana-not-configured]}\n", nothing))
+	contains(t, all, "All are acknowledged in `policy.acknowledge`, so they block no rule.", "- `querylog-disabled`, acknowledged (")
+	lacks(t, all, blocks)
+}

@@ -176,9 +176,18 @@ func Markdown(rep *Report) string {
 		fmt.Fprintf(&b, "- Sink %s\n", Code(s))
 	}
 	if len(rep.Gaps) > 0 {
-		b.WriteString("\n## Evidence gaps\n\nEach blocks every rule until fixed or acknowledged in `policy.acknowledge`.\n\n")
+		b.WriteString("\n## Evidence gaps\n\n")
+		if slices.ContainsFunc(rep.Gaps, func(g analyze.Gap) bool { return !g.Acknowledged }) {
+			b.WriteString("Each blocks every rule until fixed or acknowledged in `policy.acknowledge`.\n\n")
+		} else {
+			b.WriteString("All are acknowledged in `policy.acknowledge`, so they block no rule.\n\n")
+		}
 		for _, g := range rep.Gaps {
-			fmt.Fprintf(&b, "- %s (%s %s): %s\n", Code(g.Key), g.Source, Code(g.Origin), Code(g.Reason))
+			mark := ""
+			if g.Acknowledged {
+				mark = ", acknowledged"
+			}
+			fmt.Fprintf(&b, "- %s%s (%s %s): %s\n", Code(g.Key), mark, g.Source, Code(g.Origin), Code(g.Reason))
 		}
 	}
 	markdownReaders(&b, rep.Readers)

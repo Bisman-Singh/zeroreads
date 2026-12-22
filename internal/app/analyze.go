@@ -197,6 +197,9 @@ func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
 		return nil, err
 	}
 	gaps = append(gaps, topoGaps...)
+	for i := range gaps {
+		gaps[i].Acknowledged = slices.Contains(c.Policy.Acknowledge, gaps[i].Key)
+	}
 	rep.Gaps = gaps
 
 	pol := analyze.Policy{Actions: c.Policy.Actions, SamplePercent: c.Policy.SamplePercent, Acknowledged: c.Policy.Acknowledge,

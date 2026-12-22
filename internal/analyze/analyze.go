@@ -100,6 +100,8 @@ type Gap struct {
 	// enforced one it is a check that failed, not a reason to revert. An answer that came and could
 	// not be read is no outage: it may hold a reader.
 	Outage bool `json:",omitempty"`
+	// Acknowledged means the policy accepts the gap, so it blocks no rule. analyze sets it for the report.
+	Acknowledged bool `json:",omitempty"`
 }
 
 // Policy is the operator's settings.
