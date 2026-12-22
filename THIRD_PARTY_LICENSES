@@ -2,7 +2,7 @@ zeroreads includes the Go standard library and runtime, and the modules below. E
 with its version, followed by its licence and notice files as published.
 
 ================================================================================
-Go 1.27.3: LICENSE
+Go 1.27.5: LICENSE
 ================================================================================
 
 Copyright 2009 The Go Authors.

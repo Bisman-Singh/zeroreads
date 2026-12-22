@@ -1,6 +1,6 @@
 module github.com/Bisman-Singh/zeroreads
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/open-telemetry/opentelemetry-collector-contrib/connector/signaltometricsconnector v0.161.0
