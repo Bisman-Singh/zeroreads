@@ -390,7 +390,7 @@ func TestFluentBitSeverityGuard(t *testing.T) {
 }
 
 // Fluent Bit expands ${NAME} anywhere in its configuration and has no escape for it: values from
-// the logs must reach it only as regex escapes. Found by the v1 audit.
+// the logs must reach it only as regex escapes.
 func TestFluentBitWritesDollarLiterally(t *testing.T) {
 	svc, text := "svc${SECRET}", "cost ${SECRET} x"
 	rules := []Rule{{ID: "r-dollar", ScopeAttr: "service.name", ScopeValue: svc, Language: `\A` + regexp.QuoteMeta(text) + `\z`, Action: "drop"}}

@@ -61,7 +61,7 @@ var (
 
 // An alert or a correlation on a datasource these credentials cannot list may read Loki: a typed Loki
 // reference may run against any Loki, and an untyped one is a gap, as for a panel in the same spot.
-// Found by the bug hunt: both were dropped with no gap and no note.
+// Neither is dropped without a gap or a note.
 func TestReferencesToUnseenDatasources(t *testing.T) {
 	expr := `sum(count_over_time({service_name="auth"} |= "login" [5m]))`
 	res := readDocs(t, map[string]any{
@@ -95,8 +95,8 @@ func TestReferencesToUnseenDatasources(t *testing.T) {
 }
 
 // A Logs Drilldown link shows the streams its filters select. Its stream filters are read; line,
-// field and level filters only narrow what it shows, so leaving them out widens the reader. Found by
-// the bug hunt: such links were skipped with no gap.
+// field and level filters only narrow what it shows, so leaving them out widens the reader. Such a
+// link is never skipped without a gap.
 func TestDrilldownShortLinks(t *testing.T) {
 	link := func(params string) string { return "a/grafana-lokiexplore-app/explore/service/checkout/logs?" + params }
 	res := readDocs(t, map[string]any{
@@ -121,8 +121,8 @@ func TestDrilldownShortLinks(t *testing.T) {
 	}
 }
 
-// A classic annotation without a datasource runs on the default datasource, as a panel does. Found
-// by the bug hunt: it was dropped.
+// A classic annotation without a datasource runs on the default datasource, as a panel does, so its
+// query is read.
 func TestAnnotationOnTheDefaultDatasource(t *testing.T) {
 	res := readDocs(t, map[string]any{
 		"/api/datasources": []any{lokiDS},
@@ -155,9 +155,8 @@ func mustParse(t *testing.T, res Result, origin string) logql.Matcher {
 }
 
 // A dashboard's datasource variables belong to that dashboard. A link, an alert or a history entry
-// read after it that names a datasource by a variable may mean any Loki. Found while fixing the bug
-// hunt's Grafana items: the last dashboard's variables were still applied, and a Prometheus variable
-// of the same name dropped the link's query.
+// read after it that names a datasource by a variable may mean any Loki: the last dashboard's
+// variables do not apply to it, and a Prometheus variable of the same name does not drop its query.
 func TestDashboardVariablesStayInTheirDashboard(t *testing.T) {
 	panes, _ := json.Marshal(map[string]any{"a": map[string]any{"datasource": "$ds", "queries": []any{map[string]any{"refId": "A", "expr": `{service_name="checkout"}`}}}})
 	res := readDocs(t, map[string]any{

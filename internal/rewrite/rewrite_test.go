@@ -90,7 +90,7 @@ func TestSeconds(t *testing.T) {
 }
 
 // Rollup records must never be counted as ordinary lines: the rewritten query excludes them from
-// its first term, and a query that could select them is detected. Found by an external review.
+// its first term, and a query that could select them is detected.
 func TestRollupRecordsNotCountedTwice(t *testing.T) {
 	res, err := Query(`sum(count_over_time({service_name="checkout"} != "/healthz" [5m]))`, []Rule{cache}, streams)
 	if err != nil || !res.Changed {
@@ -123,8 +123,8 @@ func TestRollupRecordsNotCountedTwice(t *testing.T) {
 	}
 }
 
-// A query read by many rolled-up rules is rewritten once for all of them. Found by the v1 audit:
-// the text grew about fourfold per rule, to megabytes at seven rules.
+// A query read by many rolled-up rules is rewritten once for all of them, so its text does not grow
+// with each rule.
 func TestRewriteSizeIsLinear(t *testing.T) {
 	var rules []Rule
 	size := map[int]int{}
@@ -143,8 +143,8 @@ func TestRewriteSizeIsLinear(t *testing.T) {
 
 // Before enforcement every line must be counted by exactly one raw-line term (X or Z), or the
 // rewritten query's numbers differ from the original. Rules in different scopes can share a
-// language (two services with the same health check), and one selector can span both. Found by
-// the v1 audit: each rule had its own Z, so such lines were counted once per rule.
+// language (two services with the same health check), and one selector can span both. Such lines
+// are counted once, not once per rule.
 func TestEveryLineCountedOnce(t *testing.T) {
 	health := `\AGET /healthz\z`
 	a := Rule{ID: "r-00000000000a", Language: health, Scope: map[string]string{"service_name": "a"}}

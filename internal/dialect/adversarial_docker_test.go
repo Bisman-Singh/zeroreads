@@ -2,7 +2,7 @@
 
 package dialect
 
-// Adversarial regex checks contributed by an external audit: each pattern, printed for Vector, must
+// Adversarial regex checks: each pattern, printed for Vector, must
 // agree with Go on every input under real VRL; and the same harness must see disagreements when
 // patterns are not translated, so it can detect a dialect difference at all.
 

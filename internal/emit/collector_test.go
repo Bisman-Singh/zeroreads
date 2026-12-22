@@ -206,8 +206,8 @@ func runFilter(t *testing.T, m map[string]any, recs []record) map[[2]string]bool
 }
 
 // Service names come from the logs, and the Collector expands ${...} in its configuration before
-// OTTL reads it: every value must stay literal. Found by the v1 audit: a service named
-// "svc${env:X}" made the emitted rule read the environment variable X.
+// OTTL reads it: every value must stay literal, so a service named "svc${env:X}" never makes the
+// emitted rule read the environment variable X.
 func TestCollectorWritesDollarLiterally(t *testing.T) {
 	t.Setenv("ZEROREADS_TEST_SECRET", "leaked")
 	svc := "svc${env:ZEROREADS_TEST_SECRET}$${ZEROREADS_TEST_SECRET}$HOME"
@@ -833,8 +833,8 @@ func TestCheckRules(t *testing.T) {
 	}
 }
 
-// Configured level fields add to the defaults. Found by the v1 audit: the documented
-// "severity_paths: []" decodes as an empty list, not nil, and turned the level-field guard off.
+// Configured level fields add to the defaults. The documented "severity_paths: []" decodes as an
+// empty list, not nil, and leaves the level-field guard on.
 func TestSeverityGuardKeepsDefaults(t *testing.T) {
 	r := Rule{ID: "r-x", ScopeAttr: "service.name", ScopeValue: "a", Language: `\Ax\z`, Field: "msg"}
 	for _, configured := range [][]string{nil, {}, {"custom"}} {

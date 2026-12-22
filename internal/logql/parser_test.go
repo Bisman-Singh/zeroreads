@@ -29,8 +29,8 @@ func TestUnmodelledStages(t *testing.T) {
 }
 
 // Grafana fills template variables in before Loki runs a query, so a variable may name a matcher's
-// label. Found in the public dashboard corpus, where such queries failed to parse and so blocked
-// every rule. Anywhere else a variable outside a string is still an error.
+// label. Public dashboards hold such queries, and one that does not parse blocks every rule. Anywhere
+// else a variable outside a string is still an error.
 func TestVariableLabelNames(t *testing.T) {
 	q, err := Parse(`{$label_name=~"$label_value", job=~"$job"} | json | line_format "{{.status}}"`)
 	if err != nil {
@@ -227,8 +227,8 @@ func TestCanonical(t *testing.T) {
 	}
 }
 
-// Query text comes from anyone who can save a dashboard. Found by the v1 audit: Canonical stripped
-// parentheses in quadratic time (5 s for 50,000 levels) and nothing bounded the text.
+// Query text comes from anyone who can save a dashboard, so its size is bounded, and parsing it and
+// stripping its parentheses take time linear in that size.
 func TestParseIsBounded(t *testing.T) {
 	half := MaxQueryBytes/2 - 16
 	for name, q := range map[string]string{

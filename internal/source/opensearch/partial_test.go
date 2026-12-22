@@ -13,8 +13,7 @@ import (
 
 // OpenSearch answers a search or a count with 200 from the shards that worked and counts the others in
 // _shards.failed, or stops at its timeout with timed_out. Either answer is partial: what the other
-// shards hold is unseen, so it must be a gap. Found by the bug hunt: two of five shards failed on every
-// search and no gap said so.
+// shards hold is unseen, so it must be a gap, also when two of five shards fail on every search.
 func TestPartialAnswersAreGaps(t *testing.T) {
 	srv := partialServer(t)
 	c := &Client{Base: srv.URL}

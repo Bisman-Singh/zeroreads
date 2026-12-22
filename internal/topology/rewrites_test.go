@@ -7,7 +7,7 @@ import (
 )
 
 // A transform or filter after the enforcement point that can change the text makes Loki store other
-// lines than the ones the rules match there. Found by the bug hunt: nothing reported it.
+// lines than the ones the rules match there, so each one is reported.
 func TestRewritesAfterTheEnforcementPoint(t *testing.T) {
 	v, err := LoadVector([]byte(`
 sources: {in: {type: stdin}}
@@ -71,7 +71,7 @@ func mustVector(t *testing.T, conf string) *VectorConfig {
 
 // A Collector processor after the enforcement point, in its pipeline or one the records reach through
 // a connector, can change the body or the attribute the rules are scoped by, unless it is one known
-// not to. Found by the 0.1.3 checks: none was reported.
+// not to. Each such processor is reported.
 func TestCollectorRewritesAfterTheEnforcementPoint(t *testing.T) {
 	c, err := Load([]byte(`
 receivers: {otlp: {protocols: {grpc: {}}}}

@@ -258,8 +258,8 @@ func TestFluentBitArchive(t *testing.T) {
 }
 
 // With no rule to enforce, which analysis often concludes, every emitter returns the user's
-// configuration unchanged. Found on a real Collector: an empty measurement connector stopped it from
-// starting, taking the pipeline down.
+// configuration unchanged. An empty measurement connector would stop a real Collector from starting,
+// taking the pipeline down.
 func TestNoRulesLeaveTheConfigUnchanged(t *testing.T) {
 	same := func(t *testing.T, got []byte, user string) {
 		t.Helper()

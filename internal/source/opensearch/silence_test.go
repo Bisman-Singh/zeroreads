@@ -10,8 +10,7 @@ import (
 
 // An audit log that is old enough can still miss hours inside the window: audit logging turned off
 // and on again, or a day's index deleted. A stretch of six hours or more without any entry is a gap,
-// whether it is inside the window or at its end. Found by the bug hunt: only the oldest entry was
-// checked.
+// whether it is inside the window or at its end; the oldest entry alone does not show it.
 func TestAuditSilenceIsAGap(t *testing.T) {
 	end := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	start := end.Add(-30 * 24 * time.Hour)

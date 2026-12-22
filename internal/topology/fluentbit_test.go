@@ -44,9 +44,8 @@ func TestFluentBitDownstream(t *testing.T) {
 	}
 }
 
-// Fluent Bit reads property names case-insensitively (5.1.2 routes an output written
-// "Match: app"). Found by the v1 audit: such an output was classed as receiving nothing, so it
-// needed no evidence and was never a gap.
+// Fluent Bit reads property names case-insensitively, and 5.1.2 routes an output written
+// "Match: app". Such an output receives records, so it needs evidence or is a gap.
 func TestFluentBitPropertyNamesIgnoreCase(t *testing.T) {
 	c, err := LoadFluentBit([]byte(`
 pipeline:

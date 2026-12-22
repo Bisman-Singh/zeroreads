@@ -18,9 +18,9 @@ func oneRule() *RulesFile {
 		Rule: emit.Rule{ID: id, ScopeAttr: "service.name", ScopeValue: "a", Language: lang, Action: "dedupe"}, Service: "a", Template: "order placed id=<*>"}}}
 }
 
-// emit checks the rules against the configuration as it is now, not as analyze read it. Found by the
-// bug hunt: a rule exempted after analysis was still emitted, and -format vector under runtime:
-// collector enforced in front of a sink nobody had checked.
+// emit checks the rules against the configuration as it is now, not as analyze read it: a rule
+// exempted after analysis is not emitted, and -format vector with runtime: collector does not
+// enforce in front of a sink nobody has checked.
 func TestEmitChecksTheCurrentConfiguration(t *testing.T) {
 	d := t.TempDir()
 	col := filepath.Join(d, "collector.yaml")

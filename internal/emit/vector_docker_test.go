@@ -319,7 +319,7 @@ func TestVectorSeverityGuard(t *testing.T) {
 
 // Service names come from the logs. VRL reads {{ }} in a string as a template, and Vector can expand
 // $NAME and ${NAME} anywhere in its configuration: with interpolation on or off (the default), the
-// rule must match exactly the service it names. Found by the v1 audit.
+// rule must match exactly the service it names.
 func TestVectorWritesValuesLiterally(t *testing.T) {
 	svc := "svc${SECRET}$HOME{{ x }}caf\u00e9\"\\"
 	rules := []Rule{{ID: "r-dollar", ScopeAttr: "service.name", ScopeValue: svc, Language: `\Acost \$HOME ok\z`, Action: "drop"}}

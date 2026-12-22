@@ -227,7 +227,7 @@ func TestOrgFallbackAndAuth(t *testing.T) {
 }
 
 // Credentials that cannot list orgs (Grafana 13.2.2 answers a service account token 403, "orgs:read")
-// read their own org and leave a gap for the others. Found by the v1 audit: the fallback was silent.
+// read their own org and leave a gap for the others, so the fallback is never silent.
 // Any other failure is an error, and every page of orgs is read, whether pages are numbered from 0
 // (Grafana 13.2.2) or from 1.
 func TestOrgsListing(t *testing.T) {
@@ -280,8 +280,8 @@ func TestOrgsListing(t *testing.T) {
 	}
 }
 
-// A datasource reference's uid can hold the datasource's name. Found by the v1 audit: a map
-// reference {"uid": "<Loki name>"} resolved to nothing and its query was dropped.
+// A datasource reference's uid can hold the datasource's name: a map reference
+// {"uid": "<Loki name>"} resolves to that Loki, and its query is kept.
 func TestResolveMapReferenceByName(t *testing.T) {
 	r := &orgReader{lokiByUID: map[string]bool{"l1": true}, lokiByName: map[string]string{"Loki": "l1"}}
 	for _, c := range []struct {
@@ -301,9 +301,8 @@ func TestResolveMapReferenceByName(t *testing.T) {
 }
 
 // A datasource variable lists only datasources of its plugin type, so a panel on a Prometheus one
-// never runs against Loki; any other variable may name any datasource. Found by measuring the public
-// dashboard corpus: every Prometheus panel on a $datasource variable was read as a Loki query that
-// does not parse, which blocks every rule.
+// never runs against Loki; any other variable may name any datasource. Otherwise every Prometheus
+// panel on a $datasource variable reads as a Loki query that does not parse, which blocks every rule.
 func TestResolveDatasourceVariables(t *testing.T) {
 	r := &orgReader{lokiByUID: map[string]bool{"l1": true}, lokiByName: map[string]string{},
 		dsVars: map[string]string{"datasource": "prometheus", "logs": "loki", "templated": "$plugin"}}
@@ -355,8 +354,8 @@ func TestDashboardDatasourceVariables(t *testing.T) {
 }
 
 // Grafana converts a classic panel that names its datasource by a variable or a name into a v2 query
-// with an empty group. Found on a public dashboard whose Loki panels read nothing in v2 and so were
-// missed whenever the classic list lagged: such a query is resolved like a classic panel's.
+// with an empty group. Such a query is resolved like a classic panel's, or a dashboard's Loki panels
+// read nothing in v2 and are missed whenever the classic list lags.
 func TestV2QueriesWithoutAGroup(t *testing.T) {
 	r := &orgReader{res: &Result{}, lokiByUID: map[string]bool{"l1": true}, lokiByName: map[string]string{"Logs": "l1"}, libraries: map[string]bool{}}
 	r.defaultDS.uid, r.defaultDS.typ = "l1", "loki"

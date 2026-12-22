@@ -387,8 +387,8 @@ func (t Target) checkExporters(rules []Rule, exporters map[string]any) error {
 
 // keepsTotals reports an exporter that turns delta sums into running totals by itself. signal_to_metrics
 // stamps each batch's delta with the time the batch began and no start time, so such an exporter
-// restarts its total at nearly every batch (found on a real Collector: 4 where 60 lines were
-// measured), and delta_to_cumulative drops the batches that arrive out of order.
+// restarts its total at nearly every batch, so a real Collector shows 4 where 60 lines were measured,
+// and delta_to_cumulative drops the batches that arrive out of order.
 func keepsTotals(exporter string) bool {
 	typ, _, _ := strings.Cut(exporter, "/")
 	return typ == "prometheus" || typ == "prometheus_remote_write" || typ == "prometheusremotewrite"

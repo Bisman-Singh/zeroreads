@@ -277,9 +277,9 @@ func TestRepresentative(t *testing.T) {
 	}
 }
 
-// Time is bounded, not only states: patterns of many Unicode classes make every state expensive.
-// Found by the v1 audit: the limit counted states only, and this question took 3m19s without
-// reaching it. Exceeding the work bound is ErrLimit, which callers treat as "reads".
+// Time is bounded, not only states: patterns of many Unicode classes make every state expensive, and
+// under a bound on states alone this question runs for minutes without reaching it. Exceeding the
+// work bound is ErrLimit, which callers treat as "reads".
 func TestWorkIsBounded(t *testing.T) {
 	class := `[\p{Greek}\p{Cyrillic}\p{Han}\p{Arabic}\p{Hebrew}\p{Thai}\p{Lu}\p{Nd}\p{Devanagari}\p{Hangul}]`
 	a := MustCompile(`\A(?:` + class + `|a){0,150}b\z`)

@@ -17,7 +17,7 @@ import (
 )
 
 // "-apply false" reads as "do not apply", but Go's flag package takes -apply as true and stops at
-// "false". Found by the bug hunt: the dashboard was written.
+// "false". Such a command is refused, and the dashboard is not written.
 func TestApplyFalseIsRefused(t *testing.T) {
 	writes := 0
 	old, nw := `sum(count_over_time({service_name="a"}[1m]))`, `sum(count_over_time({service_name="a"} |= "x" [1m]))`

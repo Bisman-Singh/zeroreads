@@ -242,7 +242,7 @@ func TestCompensatedQueryOnlyAllowsRollup(t *testing.T) {
 }
 
 // An OpenSearch reader cannot be rewritten: with one present a rule never rolls up, even when every
-// Loki reader could be rewritten. Found by an external review.
+// Loki reader could be rewritten.
 func TestScopedReaderBlocksRollup(t *testing.T) {
 	c := cache
 	c.StreamLabels = map[string]bool{"service_name": true}

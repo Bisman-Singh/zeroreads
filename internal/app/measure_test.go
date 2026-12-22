@@ -13,9 +13,8 @@ import (
 	"github.com/Bisman-Singh/zeroreads/internal/source/loki"
 )
 
-// Found by the 0.1.3 checks: a pattern Loki could not parse made it answer 400 to the query measuring
-// one template, and the whole analysis stopped. Only that template is skipped now, with the reason;
-// any other failure still stops the analysis.
+// A pattern Loki cannot parse makes it answer 400 to the query measuring one template. Only that
+// template is skipped, with the reason, and the analysis goes on; any other failure still stops it.
 func TestRefusedPatternSkipsOnlyItsTemplate(t *testing.T) {
 	status := http.StatusBadRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

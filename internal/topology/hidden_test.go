@@ -6,8 +6,7 @@ import (
 )
 
 // Fluent Bit's YAML includes pull in other files, and an output or filter there gets the records too.
-// zeroreads does not follow includes, so a configuration with any is refused. Found by the bug hunt:
-// includes were ignored.
+// zeroreads does not follow includes, so a configuration with any is refused.
 func TestFluentBitIncludesAreRefused(t *testing.T) {
 	_, err := LoadFluentBit([]byte(`
 pipeline:
@@ -22,8 +21,8 @@ includes: [audit-output.yaml]
 
 // A pipeline the collector reads from a ${file:...} or another provider is not expanded here, so a
 // connector that feeds it seems to lead nowhere. The collector refuses a connector nothing receives
-// from, so one here means part of the configuration is unseen: refused. Found by the bug hunt: such a
-// connector was dropped silently, and with it every exporter behind it.
+// from, so one here means part of the configuration is unseen: refused, not dropped silently with
+// every exporter behind it.
 func TestHiddenCollectorPipelinesAreRefused(t *testing.T) {
 	for name, conf := range map[string]string{
 		"pipeline from a provider": `

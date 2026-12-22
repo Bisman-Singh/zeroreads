@@ -371,8 +371,8 @@ func down(t *testing.T) *httptest.Server {
 	return srv
 }
 
-// Found by the 0.1.2 reviews: with Grafana unreachable, verify said "8 of 8 rules must be reverted";
-// following it mid-incident sends every removed line back. An outage is a check that failed.
+// An outage is a check that failed, not a reason to revert: with Grafana unreachable, "8 of 8 rules
+// must be reverted" would send every removed line back mid-incident.
 func TestVerifyGrafanaOutageRevertsNothing(t *testing.T) {
 	c, rf := verifySetup(t, queryLogLoki(t).URL, down(t).URL, false)
 	res, err := Verify(context.Background(), c, rf, time.Now(), VerifyOptions{})

@@ -214,7 +214,7 @@ func TestReasonsMentionIgnored(t *testing.T) {
 }
 
 // unpack replaces the line with the packed _entry value, like line_format: a filter after it sees a
-// different text, so it cannot exclude the rule's lines. Found by an external review against Loki.
+// different text, so it cannot exclude the rule's lines, as in Loki.
 func TestUnpackRewritesTheLine(t *testing.T) {
 	packed := Rule{ID: "packed", Scope: map[string]string{"service_name": "checkout"},
 		Language: automaton.MustCompile(`\A\{"_entry":"hello","x":"1"\}\z`)}

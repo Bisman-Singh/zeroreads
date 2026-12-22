@@ -46,7 +46,7 @@ func TestConfigValidation(t *testing.T) {
 		{"bad dedupe interval", "loki: {url: http://l}\ncollector: {config_files: [c.yaml], pipeline: logs, dedupe_interval: soon}\n", "dedupe_interval"},
 		{"negative min bytes", "loki: {url: http://l}\ncollector: {config_files: [c.yaml], pipeline: logs}\npolicy: {min_daily_bytes: -1}\n", "min_daily_bytes"},
 		{"days duration", "loki: {url: http://l}\ncollector: {config_files: [c.yaml], pipeline: logs}\nevidence: {window: 30d}\n", ""},
-		// Found by the v1 audit: "%dd" accepted a prefix, so 7d12h read as 7 days and 5dxyz passed.
+		// A day count must be the whole value: 7d12h and 5dxyz are refused, not read as 7 and 5 days.
 		{"days and hours", "loki: {url: http://l}\ncollector: {config_files: [c.yaml], pipeline: logs}\nevidence: {window: 7d12h}\n", "duration"},
 		{"days trailing text", "loki: {url: http://l}\ncollector: {config_files: [c.yaml], pipeline: logs}\nevidence: {window: 5dxyz}\n", "duration"},
 		{"too many days", "loki: {url: http://l}\ncollector: {config_files: [c.yaml], pipeline: logs}\nevidence: {window: 200000d}\n", "duration"},

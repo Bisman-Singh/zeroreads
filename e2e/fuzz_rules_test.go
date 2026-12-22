@@ -2,7 +2,7 @@
 
 package e2e
 
-// A soundness fuzz contributed by an external audit: real rules (corpus -> Drain -> rule.Infer), lines
+// A soundness fuzz: real rules (corpus -> Drain -> rule.Infer), lines
 // generated from each rule's whole language (not only lines seen in the corpus), random queries over
 // every pipeline stage kind, checked against the real Loki.
 

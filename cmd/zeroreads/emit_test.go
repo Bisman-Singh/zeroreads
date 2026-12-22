@@ -11,9 +11,9 @@ import (
 	"github.com/Bisman-Singh/zeroreads/internal/emit"
 )
 
-// emit refuses what the configuration no longer allows. Found by the bug hunt: -format vector under
-// runtime: collector exited 0 and enforced in front of an S3 sink no evidence covers, and a rule
-// added to policy.exempt after analysis was still emitted.
+// emit refuses what the configuration no longer allows: -format vector with runtime: collector fails
+// rather than enforce in front of an S3 sink no evidence covers, and a rule added to policy.exempt
+// after analysis is not emitted.
 func TestEmitRefusesWhatTheConfigurationNoLongerAllows(t *testing.T) {
 	d := t.TempDir()
 	col, vec, rules := filepath.Join(d, "collector.yaml"), filepath.Join(d, "vector.yaml"), filepath.Join(d, "rules.json")

@@ -50,8 +50,8 @@ func TestCannotRead(t *testing.T) {
 		{"constant score", Use{Indices: []string{"logs-*"}, Query: json.RawMessage(`{"constant_score":{"filter":{"term":{"service.name":"auth"}}}}`)}, true},
 		{"match on service field is not exact", Use{Indices: []string{"logs-*"}, Query: json.RawMessage(`{"match":{"service.name":"auth"}}`)}, false},
 		{"other field term", Use{Indices: []string{"logs-*"}, Query: json.RawMessage(`{"term":{"level":"error"}}`)}, false},
-		// A name the cluster no longer has may have been an alias over the scope during the window.
-		// Found by the v1 audit: it was judged by its name alone.
+		// A name the cluster no longer has may have been an alias over the scope during the window,
+		// so it is not judged by its name alone.
 		{"removed alias", Use{Source: "audit", Indices: []string{"everything"}}, false},
 		{"removed alias, other service term", Use{Source: "audit", Indices: []string{"everything"}, Query: json.RawMessage(`{"term":{"service.name":"auth"}}`)}, true},
 		{"removed alias beside a known index", Use{Source: "audit", Indices: []string{"metrics-1", "everything"}}, false},
@@ -119,8 +119,8 @@ func TestDSLQuery(t *testing.T) {
 	}
 }
 
-// Each dashboard refresh sends a new time range. Found by the v1 audit: every refresh was a use of
-// its own. Ranges are emptied where decisions look, and nothing else changes.
+// Each dashboard refresh sends a new time range, and is not a use of its own. Ranges are emptied
+// where decisions look, and nothing else changes.
 func TestWithoutRanges(t *testing.T) {
 	a := withoutRanges(json.RawMessage(`{"bool":{"filter":[{"range":{"@timestamp":{"gte":"2026-09-01"}}},{"term":{"service.name":"auth"}}]}}`))
 	b := withoutRanges(json.RawMessage(`{"bool":{"filter":[{"range":{"@timestamp":{"gte":"2026-09-02"}}},{"term":{"service.name":"auth"}}]}}`))

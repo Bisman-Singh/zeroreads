@@ -70,7 +70,7 @@ func verifyAgainstOneDashboard(t *testing.T, show bool) *VerifyResult {
 
 // verify's output goes to CI logs and step summaries, which may be public, so the queries it names
 // and the lines it quotes are left out unless the config asks for them; the reason still says which
-// reader it is and where. Found by the security review: users' queries and stored lines were printed.
+// reader it is and where.
 func TestVerifyLeavesOutQueriesAndLines(t *testing.T) {
 	res := verifyAgainstOneDashboard(t, false)
 	reason, summary := res.Violations[0].Reasons[0], StepSummary(res, 1)

@@ -8,7 +8,7 @@ import (
 )
 
 // Each transform or filter after the enforcement point that can change the text is a gap with its own
-// key. Found by the bug hunt: a remap rewriting the message after the point was not reported.
+// key, such as a remap rewriting the message after the point.
 func TestRewritesAfterTheEnforcementPointAreGaps(t *testing.T) {
 	d := t.TempDir()
 	vec, fb := filepath.Join(d, "vector.yaml"), filepath.Join(d, "fluent-bit.yaml")

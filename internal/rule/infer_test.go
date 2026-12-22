@@ -133,8 +133,8 @@ func TestCorpusGolden(t *testing.T) {
 	}
 }
 
-// The traps the audits named, decided exactly.
-func TestAuditTraps(t *testing.T) {
+// Filters that nearly match a rule's lines, or nearly miss them, are decided exactly.
+func TestNearMatchesAreDecidedExactly(t *testing.T) {
 	langs, _ := corpusLanguages(t, 11, 3000)
 	req := automaton.MustCompile(langs["checkout|INFO request <*> status <*> took <*>"].Regex)
 	login := automaton.MustCompile(langs["auth|INFO user <*> logged in"].Regex)

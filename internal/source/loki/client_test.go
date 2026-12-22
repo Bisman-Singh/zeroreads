@@ -422,8 +422,8 @@ func TestQueryLogFoldsLegsOfFrontendQueries(t *testing.T) {
 }
 
 // Only the ruler's own "no rule groups found" means no rules. A 404 from anything that does not
-// route the ruler API (Loki 3.7.8 answers "404 page not found") leaves the rules unknown. Found by
-// the v1 audit: every 404 read as "no rules", so the ruler's alerts went unseen with no gap.
+// route the ruler API (Loki 3.7.8 answers "404 page not found") leaves the rules unknown, so the
+// ruler's alerts are never taken as absent without a gap.
 func TestRulesOnlyTrustTheRulersOwn404(t *testing.T) {
 	for body, empty := range map[string]bool{"no rule groups found\n": true, "404 page not found\n": false, "": false} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -442,9 +442,8 @@ func TestRulesOnlyTrustTheRulersOwn404(t *testing.T) {
 }
 
 // A querier line is folded into a frontend query only when the frontend query reads everything it
-// reads. Found by the v1 audit: {a="b"} |= "x" appears, token for token, inside
-// {a="b"} |= "x" |= "y", so it was folded into it and disappeared as a reader, although it reads
-// lines without "y".
+// reads. {a="b"} |= "x" appears, token for token, inside {a="b"} |= "x" |= "y", but it reads lines
+// without "y", so it is not folded into it and stays a reader.
 func TestQueryLogKeepsQueriesThatReadMoreThanTheirHost(t *testing.T) {
 	now := time.Now().Add(-10 * time.Minute)
 	at := func(d time.Duration) int64 { return now.Add(d).UnixNano() }
@@ -477,7 +476,7 @@ func TestQueryLogKeepsQueriesThatReadMoreThanTheirHost(t *testing.T) {
 }
 
 // A proxy or cache that answers with lines outside the requested range must not send the paging
-// cursor backwards. Found by the v1 audit: nothing checked, and such a page repeated forever.
+// cursor backwards, or such a page repeats forever.
 func TestEachRefusesLinesOutsideTheRange(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var vals [][2]string
@@ -503,8 +502,8 @@ func TestEachRefusesLinesOutsideTheRange(t *testing.T) {
 	}
 }
 
-// One transient failure must not turn a multi-day query-log read into a gap. Found by the v1 audit:
-// a single 503 failed the whole read.
+// One transient failure must not turn a multi-day query-log read into a gap: a single 503 is retried
+// and the read goes on.
 func TestTransientFailuresAreRetried(t *testing.T) {
 	calls := 0
 	lines := []fakeLine{{"a", 10, "x"}, {"a", 20, "y"}}
@@ -534,7 +533,6 @@ func TestTransientFailuresAreRetried(t *testing.T) {
 }
 
 // A live tail over TLS uses the HTTP client's TLS settings (its CA), and stops when the context does.
-// Found by the v1 audit: the dial ignored both.
 func TestOpenTailOverTLS(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Scope-OrgID") != "t1" || r.Header.Get("Upgrade") != "websocket" {
@@ -662,8 +660,8 @@ func wantExactly(t *testing.T, got []Entry, lines []fakeLine) {
 	}
 }
 
-// Found by the 0.1.2 reviews: pages of 5,000 lines are larger than Loki's default gRPC limit once
-// lines average about 840 bytes, and every such read failed.
+// Pages of 5,000 lines are larger than Loki's default gRPC limit once lines average about 840 bytes,
+// so pages are sized to fit it and such reads succeed.
 func TestPagesFitLokisMessageLimit(t *testing.T) {
 	lines := longLines()
 	srv, asked := limitedLoki(t, lines, grpcLimit, exhausted)
@@ -740,9 +738,9 @@ func TestQueryLogFitsLokisMessageLimit(t *testing.T) {
 	}
 }
 
-// Found by the 0.1.2 reviews: after a handful of runs, 4.5 of the 4.7 MB a query-log read brought
-// back were the analyzer's own queries. Loki drops them now; the fake does what the filter does. Only
-// single lines of them are read: the oldest, and the one on each side of a silence.
+// After a handful of runs, 4.5 of the 4.7 MB a query-log read brings back can be the analyzer's own
+// queries. Loki drops them; the fake does what the filter does. Only single lines of them are read:
+// the oldest, and the one on each side of a silence.
 func TestQueryLogLeavesOwnQueriesInLoki(t *testing.T) {
 	base := time.Now().Add(-time.Hour).UnixNano()
 	line := func(tags, query string) string {

@@ -14,9 +14,9 @@ import (
 	"testing"
 )
 
-// A server, or a proxy in front of it, can answer a refused request with the request's own headers.
-// None of the credentials it carried may reach the excerpt, in any form the body may spell them.
-// Found by the security review: a 401 echoing the Authorization header reached a step summary.
+// A server, or a proxy in front of it, can answer a refused request with the request's own headers,
+// such as a 401 echoing the Authorization header. None of the credentials it carried may reach the
+// excerpt, in any form the body may spell them.
 func TestExcerptHidesTheRequestsCredentials(t *testing.T) {
 	const password = `pw"<&>/ +x` // escaped differently by JSON and by URLs
 	pair := "viewer:" + password
