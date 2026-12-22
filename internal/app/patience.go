@@ -14,12 +14,15 @@ const maxTimeouts = 3
 // patience decides when measurements that time out are Loki's failure rather than one query's.
 type patience struct {
 	answered int   // measurements that finished
-	row      int   // timeouts since the last one that did
+	row      int   // timeouts since the last measurement that did not time out
 	last     error // the last timeout
 }
 
 // answer records a measurement that finished.
 func (p *patience) answer() { p.answered, p.row = p.answered+1, 0 }
+
+// refuse records one that Loki refused or that was never sent: no measurement, but no timeout either.
+func (p *patience) refuse() { p.row = 0 }
 
 // timeout records one that timed out, and returns an error once too many did in a row.
 func (p *patience) timeout(err error) error {

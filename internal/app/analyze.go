@@ -389,10 +389,10 @@ func (c *Config) discover(ctx context.Context, lc *loki.Client, svc string, star
 			return nil, nil, nil, err
 		case skip != nil:
 			skipped = append(skipped, *skip)
-			if skip.timeout != nil {
-				if err := slow.timeout(skip.timeout); err != nil {
-					return nil, nil, nil, err
-				}
+			if skip.timeout == nil {
+				slow.refuse()
+			} else if err := slow.timeout(skip.timeout); err != nil {
+				return nil, nil, nil, err
 			}
 		default:
 			cand.ErrorFields = slices.Sorted(maps.Keys(errorsBy[tpl]))
