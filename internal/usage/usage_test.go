@@ -414,3 +414,29 @@ func decideAll(t *testing.T, q string) (Verdict, uint64) {
 	t.Logf("%d bytes: used=%v in %v, %d MiB allocated: %.100s", len(q), v.Used, time.Since(start), alloc>>20, v.Reason)
 	return v, alloc
 }
+
+// A run decides each selection once per rule. A verdict its context cut short is "used", says it
+// was stopped, and is not remembered.
+func TestMemoDecidesOncePerRule(t *testing.T) {
+	q, _ := logql.Parse(`{service_name="checkout"} |= "GET /healthz"`)
+	sel := q.Selections[0]
+	var m Memo
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	if v := m.Evaluate(ctx, sel, health); !v.Used || !v.Stopped || v.Reason != "not decided before the evaluation deadline; treated as used" {
+		t.Fatalf("out of time: %+v", v)
+	}
+	if len(m.verdicts) != 0 {
+		t.Fatalf("a stopped verdict was kept: %v", m.verdicts)
+	}
+	v := m.Evaluate(context.Background(), sel, health)
+	if !v.Used || v.Stopped || v.Witness == "" || len(m.verdicts) != 1 {
+		t.Fatalf("decided: %+v, %d kept", v, len(m.verdicts))
+	}
+	if again := m.Evaluate(ctx, sel, health); again.Stopped || again.Witness != v.Witness {
+		t.Fatalf("a decided pair is answered from the memo: %+v", again)
+	}
+	if other := m.Evaluate(context.Background(), sel, request); other.Used || len(m.verdicts) != 2 {
+		t.Fatalf("another rule is its own pair: %+v", other)
+	}
+}

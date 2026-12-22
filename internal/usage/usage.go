@@ -48,6 +48,9 @@ type Verdict struct {
 	// exact: the witness is a line the query really selects. A "not used" verdict is a proof either
 	// way, so it never carries any.
 	Widened []string
+	// Stopped is true when the caller's context ended before the selection was decided: the verdict
+	// is "used" without having looked. A run that must tell "could not look" apart reads it.
+	Stopped bool
 }
 
 // limit bounds each automaton question. Exceeding it yields "used".
@@ -68,9 +71,12 @@ func EvaluateContext(ctx context.Context, sel logql.Selection, r Rule) Verdict {
 }
 
 func evaluate(parent context.Context, sel logql.Selection, r Rule, budget time.Duration) Verdict {
+	v := Verdict{Counting: sel.Counting}
+	if parent.Err() != nil {
+		return stopped(parent, v)
+	}
 	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
-	v := Verdict{Counting: sel.Counting}
 	if why := tooComplex(sel); why != "" {
 		v.Used = true
 		v.Reason = why + "; treated as used"
@@ -119,13 +125,13 @@ func evaluate(parent context.Context, sel logql.Selection, r Rule, budget time.D
 		}
 	}
 	w, found, err := automaton.WitnessContext(ctx, terms, limit)
+	if parent.Err() != nil {
+		return stopped(parent, v)
+	}
 	switch {
 	case err != nil && ctx.Err() != nil:
 		v.Used = true
 		v.Reason = "not decided within the " + budget.String() + " budget; treated as used"
-		if parent.Err() != nil {
-			v.Reason = "deciding was stopped: " + parent.Err().Error() + "; treated as used"
-		}
 		widened = append(widened, v.Reason)
 	case errors.Is(err, automaton.ErrLimit):
 		v.Used = true
@@ -149,6 +155,46 @@ func evaluate(parent context.Context, sel logql.Selection, r Rule, budget time.D
 		v.Widened = slices.Concat(widened, sel.Unmodelled, ignored, approximate)
 	}
 	return v
+}
+
+// stopped is the verdict for a selection left undecided because parent ended.
+func stopped(parent context.Context, v Verdict) Verdict {
+	v.Used, v.Stopped = true, true
+	v.Reason = "deciding was stopped: " + parent.Err().Error() + "; treated as used"
+	if errors.Is(parent.Err(), context.DeadlineExceeded) {
+		v.Reason = "not decided before the evaluation deadline; treated as used"
+	}
+	v.Widened = []string{v.Reason}
+	return v
+}
+
+// Memo remembers the verdicts of one run by selection and rule, so a selection that many queries
+// share is decided once for each rule. A verdict cut short by the caller's context is not kept.
+type Memo struct{ verdicts map[string]Verdict }
+
+// Evaluate is EvaluateContext, answered from the memo when this selection and rule were decided.
+func (m *Memo) Evaluate(ctx context.Context, sel logql.Selection, r Rule) Verdict {
+	key := memoKey(sel, r)
+	if v, ok := m.verdicts[key]; ok {
+		return v
+	}
+	v := EvaluateContext(ctx, sel, r)
+	if !v.Stopped {
+		if m.verdicts == nil {
+			m.verdicts = map[string]Verdict{}
+		}
+		m.verdicts[key] = v
+	}
+	return v
+}
+
+// memoKey is everything a verdict depends on: the selection and the rule's scope and language.
+func memoKey(sel logql.Selection, r Rule) string {
+	scope := slices.Sorted(maps.Keys(r.Scope))
+	for i, k := range scope {
+		scope[i] = k + "=" + r.Scope[k]
+	}
+	return fmt.Sprintf("%#v\x00%q\x00%q\x00%v", sel, scope, r.Language.String(), r.Structured)
 }
 
 // tooComplex is why the selection is not decided, or "" when it can be: its regexes, in stream

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -27,12 +28,12 @@ func TestVerifyQueryWithoutSelectorReadsNothing(t *testing.T) {
 	rf := &RulesFile{LokiLabel: "service_name"}
 	r := EnforcedRule{Rule: emit.Rule{ID: "r-x", Language: `\AINFO heartbeat ok\z`, Action: "aggregate"}, Service: "checkout"}
 	queries := parseQueries([]analyze.UsageQuery{{Source: "loki-querylog", Origin: "query-log (frontend)", Expr: `vector(1)+vector(1)`}})
-	reasons, err := rf.readersOf(r, queries, nil, nil, &disclosure{})
+	reasons, err := rf.readersOf(r, queries, nil, nil, &disclosure{}, &evaluation{ctx: context.Background()})
 	if err != nil || len(reasons) != 0 {
 		t.Fatalf("reasons %v, err %v", reasons, err)
 	}
 	queries = parseQueries([]analyze.UsageQuery{{Source: "grafana", Origin: "p", Expr: `vector($x)`}})
-	if reasons, err = rf.readersOf(r, queries, nil, nil, &disclosure{}); err != nil || len(reasons) != 1 {
+	if reasons, err = rf.readersOf(r, queries, nil, nil, &disclosure{}, &evaluation{ctx: context.Background()}); err != nil || len(reasons) != 1 {
 		t.Fatalf("reasons %v, err %v", reasons, err)
 	}
 }
@@ -490,5 +491,61 @@ func TestVerifyErrorLikeExampleOnlyWhenShown(t *testing.T) {
 		if !strings.Contains(why, "error-like") || strings.Contains(why, "Retrying sync") != show || res.TextHidden == show {
 			t.Fatalf("show_text %v: %q, text hidden %v", show, why, res.TextHidden)
 		}
+	}
+}
+
+// slowQueries are n distinct query-log queries that each take seconds to decide against any rule.
+func slowQueries(n int) []string {
+	var qs []string
+	for i := range n {
+		qs = append(qs, `{service_name="checkout"} |~ "`+strings.Repeat(`(?:.*a|b.*)`, 20)+`.{12}z" != "v`+strconv.Itoa(i)+`"`)
+	}
+	return qs
+}
+
+// One deadline bounds every decision of a run, so slow queries cannot keep verify past its Job's
+// deadline. The queries it left undecided are named, and they are not readers: nothing is reverted.
+func TestVerifyDeadlineNamesUndecidedQueries(t *testing.T) {
+	qs := slowQueries(3)
+	c, rf := verifySetup(t, queryLogLoki(t, qs...).URL, down(t).URL, false)
+	c.Evaluation.Deadline.Duration = 300 * time.Millisecond
+	start := time.Now()
+	res, err := Verify(context.Background(), c, rf, time.Now(), VerifyOptions{})
+	took := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("took %v, unchecked %q", took, res.Unchecked)
+	if took > 30*time.Second {
+		t.Fatalf("verify took %v with a 300ms deadline", took)
+	}
+	if len(res.Violations) != 0 || len(res.Keep.Rules) != len(rf.Rules) {
+		t.Fatalf("undecided queries are not readers: violations %v, kept %d", res.Violations, len(res.Keep.Rules))
+	}
+	var deadline string
+	for _, u := range res.Unchecked {
+		if strings.HasPrefix(u, "evaluation.deadline of 300ms ran out before ") {
+			deadline = u
+		}
+	}
+	for _, q := range qs {
+		if !strings.Contains(deadline, (&disclosure{}).query("loki-querylog", "query-log (frontend)", q)) {
+			t.Fatalf("%q does not name %q", deadline, q)
+		}
+	}
+	if strings.Contains(deadline, "(?:") || !res.TextHidden {
+		t.Fatalf("query text printed with show_text false: %q", deadline)
+	}
+}
+
+// Stopping verify, as Ctrl-C does, stops its decisions too, and reports nothing as checked.
+func TestVerifyStopsDecidingWhenStopped(t *testing.T) {
+	c, rf := verifySetup(t, queryLogLoki(t, slowQueries(3)...).URL, down(t).URL, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(300*time.Millisecond, cancel)
+	start := time.Now()
+	res, err := Verify(ctx, c, rf, time.Now(), VerifyOptions{})
+	if took := time.Since(start); !errors.Is(err, context.Canceled) || took > 30*time.Second {
+		t.Fatalf("after %v: %+v, %v", took, res, err)
 	}
 }

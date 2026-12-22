@@ -1,6 +1,8 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 
@@ -36,6 +38,17 @@ func (d *disclosure) readerReason(source, origin, expr, witness string, widened 
 		msg += fmt.Sprintf(" (assumed: %d parts of the query are not modelled)", len(widened))
 	}
 	return msg
+}
+
+// query names one query: its source and origin, and its text only when shown, else a short hash
+// that tells two queries of one origin apart.
+func (d *disclosure) query(source, origin, expr string) string {
+	if d.show {
+		return fmt.Sprintf("%s %s: %s", source, origin, expr)
+	}
+	d.hidden = true
+	h := sha256.Sum256([]byte(expr))
+	return fmt.Sprintf("%s %s, query %s", source, origin, hex.EncodeToString(h[:6]))
 }
 
 // rollupReason is why a query would count or show a rollup's records.

@@ -328,6 +328,9 @@ type VerifyOptions struct {
 // Verify re-reads every evidence source, the topology and the drain version, and reports enforced
 // rules that are no longer safe.
 func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt VerifyOptions) (*VerifyResult, error) {
+	decisions, cancel := c.decisions(ctx, time.Now())
+	defer cancel()
+	ev := &evaluation{ctx: decisions}
 	rep := &Report{}
 	queries, scoped, gaps := c.evidence(ctx, now, rf.services(), rep)
 	topoGaps, err := c.topologyGaps(rep)
@@ -374,7 +377,7 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 		return nil, err
 	}
 	for _, r := range rf.Rules {
-		reasons, err := rf.readersOf(r, parsed, scoped, languages, text)
+		reasons, err := rf.readersOf(r, parsed, scoped, languages, text, ev)
 		if err != nil {
 			return nil, err
 		}
@@ -394,6 +397,12 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 		}
 		res.Keep.Rules = append(res.Keep.Rules, r)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err // stopped: what was not decided proves nothing either way
+	}
+	if len(ev.undecided) > 0 {
+		res.Unchecked = append(res.Unchecked, ev.report(c.deadline(), text))
+	}
 	res.TextHidden = text.hidden
 	return res, nil
 }
@@ -410,6 +419,39 @@ func (c *Config) errorLike() (*automaton.Pattern, error) {
 		return nil, fmt.Errorf("policy.error_pattern: %w", err)
 	}
 	return p, nil
+}
+
+// evaluation decides verify's queries against its rules until the evaluation deadline.
+type evaluation struct {
+	ctx       context.Context
+	verdicts  usage.Memo
+	undecided []parsedQuery // queries not decided against every rule, in the order first met
+}
+
+// miss records that p was not decided against some rule.
+func (ev *evaluation) miss(p parsedQuery) {
+	if !slices.ContainsFunc(ev.undecided, func(u parsedQuery) bool {
+		return u.UsageQuery.Source == p.Source && u.Origin == p.Origin && u.Expr == p.Expr
+	}) {
+		ev.undecided = append(ev.undecided, p)
+	}
+}
+
+// listedUndecided is how many undecided queries verify names; the rest are counted.
+const listedUndecided = 10
+
+// report names the queries the deadline left undecided. None of them is proven to read a rule, so
+// they fail the check without failing a rule.
+func (ev *evaluation) report(deadline time.Duration, text *disclosure) string {
+	var names []string
+	for _, p := range ev.undecided[:min(len(ev.undecided), listedUndecided)] {
+		names = append(names, text.query(p.Source, p.Origin, p.Expr))
+	}
+	if more := len(ev.undecided) - len(names); more > 0 {
+		names = append(names, fmt.Sprintf("and %d more", more))
+	}
+	return fmt.Sprintf("evaluation.deadline of %s ran out before %d queries were decided against every rule, so whether they read them is unknown: %s",
+		deadline, len(ev.undecided), strings.Join(names, "; "))
 }
 
 // errorLikeRule is why rule r's lines can be error-like, or "" when none can.
@@ -478,7 +520,7 @@ func parseQueries(queries []analyze.UsageQuery) []parsedQuery {
 // readersOf is why rule r is no longer safe to enforce: every query that reads its lines (a query
 // that does not parse reads everything), every query that would count or show its rollup records,
 // and every other store's reader of its service.
-func (rf *RulesFile) readersOf(r EnforcedRule, queries []parsedQuery, scoped []analyze.ScopedReader, languages map[string]string, text *disclosure) ([]string, error) {
+func (rf *RulesFile) readersOf(r EnforcedRule, queries []parsedQuery, scoped []analyze.ScopedReader, languages map[string]string, text *disclosure, ev *evaluation) ([]string, error) {
 	lang, err := automaton.Compile(r.Language)
 	if err != nil {
 		return nil, fmt.Errorf("rule %s: %w", r.ID, err)
@@ -498,7 +540,7 @@ func (rf *RulesFile) readersOf(r EnforcedRule, queries []parsedQuery, scoped []a
 		if p.Source == "loki-querylog" && replaced[logql.Canonical(p.Expr)] && !rf.RewritesAppliedAt.IsZero() && p.Last.Before(rf.RewritesAppliedAt) {
 			continue
 		}
-		if why, ok := readsRule(p, r, ur, languages, text); ok {
+		if why, ok := readsRule(p, r, ur, languages, text, ev); ok {
 			reasons = append(reasons, why)
 		}
 	}
@@ -511,16 +553,26 @@ func (rf *RulesFile) readersOf(r EnforcedRule, queries []parsedQuery, scoped []a
 }
 
 // readsRule reports whether a parsed query reads rule r's lines or, for a rollup, its records; a
-// rollup's own compensated raw-line term is not a reader.
-func readsRule(p parsedQuery, r EnforcedRule, ur usage.Rule, languages map[string]string, text *disclosure) (string, bool) {
+// rollup's own compensated raw-line term is not a reader. A query the deadline leaves undecided is
+// recorded in ev and is not a reader: nothing shows it reads the lines.
+func readsRule(p parsedQuery, r EnforcedRule, ur usage.Rule, languages map[string]string, text *disclosure, ev *evaluation) (string, bool) {
 	for _, sel := range p.query.Selections {
+		if ev.ctx.Err() != nil {
+			ev.miss(p)
+			return "", false
+		}
 		if r.Action == "rollup" && rewrite.Compensated(p.query, sel, r.ID, languages) {
 			continue
 		}
 		if r.Action == "rollup" && rewrite.ReadsRollups(sel, r.ID, ur.Scope) {
 			return text.rollupReason(p.Source, p.Origin, p.Expr), true
 		}
-		if v := usage.Evaluate(sel, ur); v.Used {
+		v := ev.verdicts.Evaluate(ev.ctx, sel, ur)
+		if v.Stopped {
+			ev.miss(p)
+			return "", false
+		}
+		if v.Used {
 			return text.readerReason(p.Source, p.Origin, p.Expr, v.Witness, v.Widened), true
 		}
 	}

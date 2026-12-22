@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func write(t *testing.T, s string) string {
@@ -43,6 +44,7 @@ func TestConfigValidation(t *testing.T) {
 		{"negative slices", "loki: {url: http://l}\ncollector: {config_files: [c.yaml], pipeline: logs}\ndiscovery: {slices: -1}\n", "discovery.slices"},
 		{"negative samples", "loki: {url: http://l}\ncollector: {config_files: [c.yaml], pipeline: logs}\ndiscovery: {min_samples: -5}\n", "discovery.min_samples"},
 		{"negative window", "loki: {url: http://l}\ncollector: {config_files: [c.yaml], pipeline: logs}\ndiscovery: {window: -1h}\n", "discovery.window"},
+		{"negative deadline", "loki: {url: http://l}\ncollector: {config_files: [c.yaml], pipeline: logs}\nevaluation: {deadline: -1m}\n", "evaluation.deadline"},
 		{"bad dedupe interval", "loki: {url: http://l}\ncollector: {config_files: [c.yaml], pipeline: logs, dedupe_interval: soon}\n", "dedupe_interval"},
 		{"negative min bytes", "loki: {url: http://l}\ncollector: {config_files: [c.yaml], pipeline: logs}\npolicy: {min_daily_bytes: -1}\n", "min_daily_bytes"},
 		{"days duration", "loki: {url: http://l}\ncollector: {config_files: [c.yaml], pipeline: logs}\nevidence: {window: 30d}\n", ""},
@@ -139,6 +141,18 @@ func TestScopeSeverityKeysKeepDefaults(t *testing.T) {
 	cfg, err = LoadConfig(write(t, "loki: {url: http://l}\nscope: {severity_keys: [sev]}\ncollector: {config_files: [c.yaml], pipeline: logs}\n"))
 	if err != nil || !slices.Contains(cfg.Scope.SeverityKeys, "sev") || !slices.Contains(cfg.Scope.SeverityKeys, "level") {
 		t.Fatalf("%v %v", err, cfg.Scope.SeverityKeys)
+	}
+}
+
+// The default deadline fits inside the chart's 15-minute Job deadline with time left to report.
+func TestEvaluationDeadlineDefault(t *testing.T) {
+	cfg, err := LoadConfig(write(t, "loki: {url: http://l}\ncollector: {config_files: [c.yaml], pipeline: logs}\n"))
+	if err != nil || cfg.Evaluation.Deadline.Duration != 10*time.Minute {
+		t.Fatalf("%v %v", err, cfg.Evaluation.Deadline)
+	}
+	cfg, err = LoadConfig(write(t, "loki: {url: http://l}\ncollector: {config_files: [c.yaml], pipeline: logs}\nevaluation: {deadline: 3m}\n"))
+	if err != nil || cfg.Evaluation.Deadline.Duration != 3*time.Minute {
+		t.Fatalf("%v %v", err, cfg.Evaluation.Deadline)
 	}
 }
 

@@ -1,6 +1,7 @@
 package analyze
 
 import (
+	"context"
 	"regexp"
 	"strings"
 	"testing"
@@ -401,5 +402,22 @@ func TestDefaultPatternCoversTheLineGuard(t *testing.T) {
 		if ok, w, err := automaton.Subset(levels, automaton.MustCompile(DefaultErrorPattern), limit); err != nil || !ok {
 			t.Fatalf("subset %v, err %v: %q names a level and the default error pattern misses it", ok, err, w)
 		}
+	}
+}
+
+// A query left undecided when the run's deadline passes reads the candidate's lines.
+func TestDecideContextCountsUndecidedQueriesAsReaders(t *testing.T) {
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	q := []UsageQuery{{Source: "grafana", Origin: "d/x", Expr: `{service_name="checkout"} |= "never in a heartbeat"`}}
+	recs, err := DecideContext(ctx, []Candidate{heartbeat}, q, nil, nil, DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recs[0].Action != "none" || len(recs[0].Readers) != 1 || recs[0].Readers[0].Reason != "not decided before the evaluation deadline; treated as used" {
+		t.Fatalf("%+v", recs[0])
+	}
+	if recs, _ := Decide([]Candidate{heartbeat}, q, nil, nil, DefaultPolicy()); len(recs[0].Readers) != 0 {
+		t.Fatalf("decided in time, the query reads nothing: %+v", recs[0].Readers)
 	}
 }
