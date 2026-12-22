@@ -64,6 +64,10 @@ type Result struct {
 // /loki/api/v1/patterns.
 const queryLogLines = ` |~ "caller=metrics\\.go|starting to tail logs|path=/loki/api/v1/patterns "`
 
+// EvidenceExpr selects every line the query log is read from, the marker lines included. Removing
+// any of them would hide the reads it records, so no rule may.
+func (q *QueryLog) EvidenceExpr() string { return q.Selector + queryLogLines }
+
 // Read collects executed queries between start and end. Queries the analyzer itself sent (tagged
 // with Tag) are excluded.
 func (q *QueryLog) Read(ctx context.Context, start, end time.Time) (Result, error) {

@@ -579,10 +579,21 @@ func (c *Config) evidence(ctx context.Context, now time.Time, services []string,
 		logQueries = withoutRulerExecutions(logQueries, rep)
 	}
 	grafanaQueries, grafanaGaps := c.grafanaEvidence(ctx, rep)
-	qs := append(append(logQueries, rulerQueries...), grafanaQueries...)
+	qs := append(append(append(logQueries, rulerQueries...), grafanaQueries...), c.ownEvidenceReads()...)
 	gaps = append(append(logGaps, gaps...), grafanaGaps...)
 	scoped, og := c.openSearchEvidence(ctx, from, now, services, rep)
 	return qs, scoped, append(gaps, og...)
+}
+
+// ownEvidenceReads are the reads zeroreads itself makes of logs: the query log. A rule removing
+// those lines would remove the evidence of every read they record, and verify would stay green, so
+// they are read like any user's lines.
+func (c *Config) ownEvidenceReads() []analyze.UsageQuery {
+	if !c.Evidence.QueryLog.Enabled {
+		return nil
+	}
+	ql := loki.QueryLog{Selector: c.Evidence.QueryLog.Selector}
+	return []analyze.UsageQuery{{Source: "zeroreads", Origin: "evidence.query_log", Expr: ql.EvidenceExpr()}}
 }
 
 // withoutRulerExecutions drops the ruler's own executions from the query log once the ruler's rules

@@ -150,3 +150,52 @@ func TestVerifyFailsErrorLikeRules(t *testing.T) {
 		t.Fatalf("violations %v, keep %+v", v, res.Keep.Rules)
 	}
 }
+
+// Lines of Loki's own logs, shaped as Loki 3.7.8 writes them. The tail line is query-log evidence;
+// the flush line is not.
+const (
+	tailLine  = `level=info ts=2026-12-21T10:02:11.123456Z caller=tail.go:110 org_id=fake msg="starting to tail logs" selectors="{service_name=\"checkout\"}"`
+	tailLang  = `\Alevel=info ts=2026-12-2[0-9]T[0-9:.]+Z caller=tail\.go:110 org_id=fake msg="starting to tail logs" selectors="\{service_name=\\"checkout\\"\}"\z`
+	flushLang = `\Alevel=info ts=2026-12-2[0-9]T[0-9:.]+Z caller=flush\.go:285 component=ingester msg="flushing stream" total_comp=[0-9]+ avg_comp=[0-9]+\z`
+)
+
+// The query-log lines zeroreads reads its evidence from are read: a rule over them would remove the
+// evidence of every read they record. Other lines of the same streams are not.
+func TestQueryLogLinesAreRead(t *testing.T) {
+	now := time.Now()
+	srv := fakeOwnLogs(t, queriesEvery(now.Add(-24*time.Hour), now, 30*time.Minute))
+	c := verifyConfig(t, srv.URL)
+	queries, scoped, gaps := c.evidence(context.Background(), now, []string{"loki"}, &Report{})
+	tail := analyze.Candidate{Service: "loki", Scope: map[string]string{"service_name": "loki"}, Template: "tail", Language: tailLang,
+		Lines: 100, Bytes: 9000, Window: 24 * time.Hour}
+	flush := tail
+	flush.Template, flush.Language = "flush", flushLang
+	pol := analyze.DefaultPolicy()
+	pol.Acknowledged = c.Policy.Acknowledge
+	recs, err := analyze.Decide([]analyze.Candidate{tail, flush}, queries, scoped, gaps, pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range recs {
+		read := len(r.Readers) == 1 && r.Readers[0].Source == "zeroreads"
+		if want := r.Candidate.Template == "tail"; read != want || (r.Action == "none") != want {
+			t.Errorf("%s: action %s, readers %+v, blockers %v", r.Candidate.Template, r.Action, r.Readers, r.Blockers)
+		}
+	}
+}
+
+// verify fails a rule over the query-log lines, so enforcing one is reverted.
+func TestVerifyFailsRuleOverQueryLogLines(t *testing.T) {
+	now := time.Now()
+	srv := fakeOwnLogs(t, append(queriesEvery(now.Add(-24*time.Hour), now, 30*time.Minute), logLine{now.Add(-time.Hour), strings.ReplaceAll(tailLine, "checkout", "auth")}))
+	c := verifyConfig(t, srv.URL)
+	rf := rulesFor(t, c, enforced("r-tail", "loki", tailLang), enforced("r-flush", "loki", flushLang), enforced("r-beat", "checkout", `\AINFO heartbeat ok\z`))
+	res, err := Verify(context.Background(), c, rf, now, VerifyOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := violations(res)
+	if !strings.Contains(v["r-tail"], "zeroreads evidence.query_log reads these lines") || len(v) != 1 || len(res.Keep.Rules) != 2 {
+		t.Fatalf("violations %v, keep %+v", v, res.Keep.Rules)
+	}
+}
