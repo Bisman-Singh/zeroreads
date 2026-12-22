@@ -94,7 +94,7 @@ func TestVerifyLeavesOutQueryTextInErrors(t *testing.T) {
 		"short link path": {queryLogLoki(t).URL, grafanaWithShortLink(t).URL, false, []string{"shorturl:s1", "bad path: a URL does not parse"}},
 		"ruler yaml": {lokiHandling(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(secretText)) }, nil).URL,
 			grafanaWithShortLink(t).URL, false, []string{"ruler-unreadable", "does not have the expected shape"}},
-		"drift query": {lokiHandling(t, nil, echo).URL, grafanaWithShortLink(t).URL, true, []string{"drift could not be measured", "loki: HTTP 400"}},
+		"drift query": {lokiHandling(t, nil, echo).URL, grafanaWithShortLink(t).URL, true, []string{"drift_unmeasured", "loki: HTTP 400"}},
 	} {
 		cfg, rf := verifySetup(t, c.loki, c.grafana, false)
 		rf.Rules[0].Template = "heartbeat ok for " + secretText

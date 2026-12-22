@@ -284,9 +284,13 @@ type VerifyResult struct {
 	// DeployedMode and DeployedDiffs compare the deployed pipeline config with the emitted one.
 	DeployedMode  string   `json:"deployed_mode,omitempty"`
 	DeployedDiffs []string `json:"deployed_diffs,omitempty"`
-	// Unchecked is why some evidence could not be read: an outage. It proves no rule unsafe, so it
-	// fails the check without adding a violation; reverting on it would send every removed line back.
+	// Unchecked is why some evidence could not be looked at: a source, or a part of one, that did not
+	// answer. It proves no rule unsafe, so it fails the check without adding a violation; reverting on
+	// it would send every removed line back.
 	Unchecked []string `json:"unchecked,omitempty"`
+	// DriftUnmeasured is why drift was asked for and could not be measured. Every rule's readers were
+	// still checked, so it fails the check without adding a violation or naming any rule unchecked.
+	DriftUnmeasured string `json:"drift_unmeasured,omitempty"`
 	// TextHidden says that log lines and query text were left out of the reasons and drift.
 	TextHidden bool `json:"text_hidden,omitempty"`
 }
@@ -356,7 +360,7 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 	if opt.Drift {
 		// Drift never fails a rule, and Loki being unreachable must not hide the readers found elsewhere.
 		if res.Drift, err = c.Drift(ctx, rf, now); err != nil {
-			res.Unchecked = append(res.Unchecked, "drift could not be measured: "+text.err(err))
+			res.DriftUnmeasured = text.err(err)
 		}
 		text.drift(res.Drift)
 	}
@@ -564,6 +568,8 @@ func StepSummary(res *VerifyResult, total int) string {
 		fmt.Fprintf(&b, "%d of %d enforced rules are no longer safe.\n\n", len(res.Violations), total)
 	case len(res.Unchecked) > 0:
 		fmt.Fprintf(&b, "Could not check the %d enforced rules. None is proven unsafe, so there is nothing to revert.\n\n", total)
+	case res.DriftUnmeasured != "":
+		fmt.Fprintf(&b, "The readers of all %d enforced rules were checked and none is unsafe, but drift could not be measured.\n\n", total)
 	default:
 		fmt.Fprintf(&b, "All %d enforced rules are still safe.\n", total)
 		return b.String()
@@ -581,6 +587,12 @@ func StepSummary(res *VerifyResult, total int) string {
 		for _, u := range res.Unchecked {
 			fmt.Fprintf(&b, "- %s\n", Code(u))
 		}
+	}
+	if res.DriftUnmeasured != "" {
+		if len(res.Violations)+len(res.Unchecked) > 0 {
+			b.WriteString("\nDrift could not be measured:\n\n")
+		}
+		fmt.Fprintf(&b, "- %s\n", Code(res.DriftUnmeasured))
 	}
 	if res.TextHidden {
 		fmt.Fprintf(&b, "\nNote: %s.\n", HiddenTextNote)

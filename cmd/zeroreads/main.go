@@ -345,6 +345,10 @@ func runVerify(ctx context.Context, args []string) (int, error) {
 			fmt.Printf("verify: could not check the %d enforced rules; none is proven unsafe, so there is nothing to revert\n", len(rf.Rules))
 			return 1, nil
 		}
+		if res.DriftUnmeasured != "" {
+			fmt.Printf("verify: the readers of all %d enforced rules were checked and none is unsafe, but drift could not be measured\n", len(rf.Rules))
+			return 1, nil
+		}
 		fmt.Printf("verify: all %d enforced rules are still safe\n", len(rf.Rules))
 		return 0, nil
 	}
@@ -383,6 +387,9 @@ func printFindings(res *app.VerifyResult) {
 	}
 	for _, u := range res.Unchecked {
 		fmt.Printf("verify: could not check: %s\n", app.Printable(u))
+	}
+	if res.DriftUnmeasured != "" {
+		fmt.Printf("verify: drift could not be measured: %s\n", app.Printable(res.DriftUnmeasured))
 	}
 }
 
