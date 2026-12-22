@@ -52,7 +52,7 @@ type Result struct {
 	// Unparsed counts query-log lines whose logfmt could not be parsed. They are reported, and any
 	// such line makes the evidence incomplete.
 	Unparsed int
-	// Metadata counts labels, series and stats requests: they read the index, not lines.
+	// Metadata counts labels, series, stats and volume requests: they read the index, not lines.
 	Metadata int
 	// Tails and Patterns count live tails and pattern requests (Logs Drilldown) read as usage.
 	Tails, Patterns int
@@ -145,11 +145,10 @@ func (r *logReader) query(m map[string]string, ts time.Time) {
 	if isOwnQuery(m["source"]) || isProbe(m["query"]) {
 		return // the analyzer's own reads and liveness markers are not usage
 	}
-	switch m["query_type"] {
-	case "labels", "series", "stats":
-		// These read the index, never a line: label names and values, series label sets and size
-		// estimates. Removal changes them only by emptying a stream, which analysis checks
-		// directly. They carry no query tags, so the analyzer's own cannot be told apart anyway.
+	if indexOnly(m) {
+		// These read the index, never a line: label names and values, series label sets, size
+		// estimates and volumes. Removal changes them only by emptying a stream, which analysis
+		// checks directly. They carry no query tags, so the analyzer's own cannot be told apart anyway.
 		r.res.Metadata++
 		return
 	}
@@ -161,6 +160,23 @@ func (r *logReader) query(m map[string]string, ts time.Time) {
 	if src := m["source"]; src != "" && !slices.Contains(eq.Sources, src) {
 		eq.Sources = append(eq.Sources, src)
 	}
+}
+
+// indexOnly reports whether a query-log line is a request that reads only the index. Loki 3.7.8 logs
+// query_type=volume for /index/volume and /index/volume_range, but also for detected_labels, with
+// api=detected_labels, and for detected_fields: only the volume line carries step and limit, and
+// anything else stays a reader.
+func indexOnly(m map[string]string) bool {
+	switch m["query_type"] {
+	case "labels", "series", "stats":
+		return true
+	case "volume":
+		_, step := m["step"]
+		_, limit := m["limit"]
+		_, api := m["api"]
+		return step && limit && !api
+	}
+	return false
 }
 
 // result folds every component's executions into distinct queries. The frontend logs each query

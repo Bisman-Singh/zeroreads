@@ -204,6 +204,32 @@ func TestQueryLogSkipsIndexOnlyRequests(t *testing.T) {
 	}
 }
 
+// Volume requests read the index, as labels, series and stats do. The lines are shaped as Loki
+// 3.7.8 logs /index/volume, /index/volume_range and detected_labels; the last line is shaped as its
+// detected_fields line, which reads lines. Both detected_* lines say query_type=volume and stay readers.
+func TestQueryLogSkipsVolumeRequests(t *testing.T) {
+	base := time.Now().Add(-time.Minute).UnixNano()
+	all := `query="{service_name=~\".+\"}" query_hash=961019704`
+	checkout := `query="{service_name=\"checkout\"}" query_hash=3949125695`
+	lines := []fakeLine{
+		{"loki", base, `level=info caller=metrics.go:533 component=frontend org_id=fake latency=fast query_type=volume ` + all + ` range_type=instant step=0s limit=100 length=1h1m0s duration=3ms status=200 splits=1 total_entries=1`},
+		{"loki", base + 1, `level=info caller=metrics.go:533 org_id=fake latency=fast query_type=volume ` + all + ` range_type=instant step=0s limit=100 length=59s duration=1ms status=200 splits=0 total_entries=1`},
+		{"loki", base + 2, `level=info caller=metrics.go:533 component=frontend org_id=fake latency=fast query_type=volume ` + all + ` range_type=range step=1m0s limit=100 length=1h1m0s duration=17ms status=200 splits=62 total_entries=1`},
+		{"loki", base + 3, `level=info caller=metrics.go:713 component=frontend org_id=fake api=detected_labels latency=fast query_type=volume ` + checkout + ` range_type=range length=1h1m0s duration=1ms status=200 splits=0 total_entries=1`},
+		{"loki", base + 4, `level=info caller=metrics.go:576 org_id=fake latency=fast query_type=volume ` + checkout + ` length=1h0m0s status=200`},
+	}
+	calls := 0
+	srv := fakeLoki(t, lines, &calls)
+	defer srv.Close()
+	res, err := (&QueryLog{Logs: &Client{Base: srv.URL}, Selector: `{s="loki"}`}).Read(context.Background(), time.Unix(0, base-1), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Metadata != 3 || len(res.Queries) != 1 || res.Queries[0].Query != `{service_name="checkout"}` || res.Queries[0].Count != 2 {
+		t.Fatalf("metadata %d, queries %+v", res.Metadata, res.Queries)
+	}
+}
+
 func TestQueryLogWithoutFrontend(t *testing.T) {
 	base := time.Now().Add(-time.Minute).UnixNano()
 	lines := []fakeLine{
