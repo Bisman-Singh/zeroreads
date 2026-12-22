@@ -167,7 +167,7 @@ func (o savedObject) searchSource() searchSource {
 
 var (
 	// namedSource finds the indices a PPL or SQL query names itself, which can be others than its dataset.
-	namedSource = regexp.MustCompile("(?i)(?:\\b(?:source|index)\\s*=|\\bfrom\\s)\\s*([^\\s|,;()\\[\\]]+(?:\\s*,\\s*[^\\s|,;()\\[\\]]+)*)")
+	namedSource = regexp.MustCompile(`(?i)(?:\b(?:source|index)\s*=|\bfrom\s)\s*([^\s|,;()\[\]]+(?:\s*,\s*[^\s|,;()\[\]]+)*)`)
 	quoted      = regexp.MustCompile(`'[^']*'|"[^"]*"`)
 	// moreSources finds the commands that name further indices in other places.
 	moreSources = regexp.MustCompile(`(?i)\b(?:join|lookup|graphlookup|multisearch|union|append|appendcols|appendpipe)\b`)

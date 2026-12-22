@@ -49,7 +49,7 @@ func (r *orgReader) drilldownLink(origin, path string, q url.Values) {
 	}
 }
 
-var errDrilldown = errors.New("Logs Drilldown link without a stream filter that can be read, so the streams it shows are unknown")
+var errDrilldown = errors.New("a Logs Drilldown link without a stream filter that can be read, so the streams it shows are unknown")
 
 // drilldown adds the query of a Logs Drilldown link and reports whether it could be read.
 func (r *orgReader) drilldown(origin, path string, q url.Values) bool {
