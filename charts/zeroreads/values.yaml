@@ -1,7 +1,8 @@
 image:
   repository: ghcr.io/bisman-singh/zeroreads
   tag: ""          # defaults to the chart appVersion
-  digest: ""       # sha256:... runs exactly the image a release published and signed, whatever the tag
+  digest: ""       # sha256:... runs exactly the image a release published and signed, whatever the tag.
+                   # Change it, or tag, in the same upgrade as the chart
   pullPolicy: IfNotPresent
 
 # How often enforced rules are re-checked. Removal is experimental. A failed Job with exit code 3 means
@@ -20,7 +21,9 @@ activeDeadlineSeconds: 900
 
 # config, rules, files and deployed are stored in one ConfigMap: keep credentials out of them and pass
 # them through env or envFrom instead, as the *_env settings and the pipelines' ${env:...} expect. A
-# ConfigMap holds 1 MiB, and each enforced Collector rule adds about 11 kB to deployed.
+# ConfigMap holds 1 MiB, and each enforced Collector rule adds about 11 kB to deployed. The chart refuses
+# values that are too large. Then leave deployed empty and run verify -deployed where you deploy the
+# pipeline config.
 
 # zeroreads.yaml, verbatim. Paths inside it must point under /etc/zeroreads.
 config: ""
