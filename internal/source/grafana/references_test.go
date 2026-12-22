@@ -172,3 +172,31 @@ func TestDashboardVariablesStayInTheirDashboard(t *testing.T) {
 		t.Fatalf("queries %v", qs)
 	}
 }
+
+// A classic panel on a datasource named only by a UID or name these credentials cannot list has an
+// unknown type. It reads Loki when its query is LogQL that selects streams, and is not Loki otherwise.
+func TestUntypedUnknownDatasourceRunningLogQL(t *testing.T) {
+	panel := func(id int, ds any, expr string) map[string]any {
+		return map[string]any{"id": id, "datasource": ds, "targets": []any{map[string]any{"refId": "A", "expr": expr}}}
+	}
+	res := readDocs(t, map[string]any{
+		"/api/datasources": []any{promDS, lokiDS},
+		"/apis/dashboard.grafana.app/v1/namespaces/default/dashboards": map[string]any{"items": []any{map[string]any{
+			"metadata": map[string]any{"name": "d"}, "spec": map[string]any{"panels": []any{
+				panel(1, "Hidden Loki", `{app="pay"} |= "declined"`),
+				panel(2, map[string]any{"uid": "hidden"}, `sum(count_over_time({app="pay"}[5m]))`),
+				panel(3, map[string]any{"uid": "hidden"}, `rate(http_requests_total{job="pay"}[5m])`),
+				panel(4, map[string]any{"uid": "hidden", "type": "prometheus"}, `{app="pay"}`),
+				panel(5, "Prom", `{app="pay"}`),
+				panel(6, map[string]any{"uid": "-- Grafana --"}, `{app="pay"}`),
+			}}}}},
+	})
+	qs, _ := queriesAndGaps(res)
+	for id, want := range map[string]string{
+		"1": `* {app="pay"} |= "declined"`, "2": `* sum(count_over_time({app="pay"}[5m]))`, "3": "", "4": "", "5": "", "6": "",
+	} {
+		if got := qs["dashboard:d/panel:"+id+"/A"]; got != want {
+			t.Errorf("panel %s: %q, want %q", id, got, want)
+		}
+	}
+}

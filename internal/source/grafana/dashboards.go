@@ -8,7 +8,10 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strings"
 	"time"
+
+	"github.com/Bisman-Singh/zeroreads/internal/logql"
 )
 
 type k8sDashboard struct {
@@ -227,14 +230,40 @@ func (r *orgReader) classicPanels(origin string, panels []any) {
 				continue
 			}
 			expr, _ := tm["expr"].(string)
-			ds, inherit := r.resolve(tm["datasource"])
+			ref := tm["datasource"]
+			ds, inherit := r.resolve(ref)
 			if inherit {
-				ds = panelDS
+				ds, ref = panelDS, pm["datasource"]
+			}
+			if len(ds) == 0 && r.untypedUnknown(ref) && readsStreams(expr) {
+				ds = []string{AnyLoki} // a datasource of unknown type running LogQL may be a Loki these credentials cannot see
 			}
 			hidden, _ := tm["hide"].(bool)
 			r.add(fmt.Sprintf("%s/panel:%s/%v", origin, id, tm["refId"]), ds, expr, hidden)
 		}
 	}
+}
+
+// untypedUnknown reports whether ref names a datasource only by a UID or name the credentials cannot
+// list, so its type is unknown. Grafana's built-in datasources, named "-- Grafana --" and the like,
+// are never listed and never Loki.
+func (r *orgReader) untypedUnknown(ref any) bool {
+	var name, typ string
+	switch v := ref.(type) {
+	case string:
+		name = v
+	case map[string]any:
+		name, _ = v["uid"].(string)
+		typ, _ = v["type"].(string)
+	}
+	return name != "" && typ == "" && !isVariable(name) && !r.listed[name] && !strings.HasPrefix(name, "-- ")
+}
+
+// readsStreams reports whether expr is a LogQL query that selects streams. PromQL and the other query
+// languages either do not parse as LogQL or select no stream.
+func readsStreams(expr string) bool {
+	q, err := logql.Parse(expr)
+	return err == nil && len(q.Selections) > 0
 }
 
 // v2Dashboard walks the v2 schema: elements, and annotations.
