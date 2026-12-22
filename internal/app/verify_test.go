@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,35 +43,71 @@ type logLine struct {
 	line string
 }
 
-// fakeOwnLogs answers query_range as Loki does for its own logs: the lines with start <= ts < end,
-// oldest first, at most limit. Every line stands for a line the query-log selector matches.
+// fakeOwnLogs answers query_range as Loki does for its own logs. Every line stands for a line the
+// query-log selector matches.
 func fakeOwnLogs(t *testing.T, lines []logLine) *httptest.Server {
 	t.Helper()
-	sort.Slice(lines, func(i, j int) bool { return lines[i].ts.Before(lines[j].ts) })
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/loki/api/v1/query_range" {
 			t.Errorf("unexpected request %s", r.URL)
 			http.NotFound(w, r)
 			return
 		}
-		q := r.URL.Query()
-		start, _ := strconv.ParseInt(q.Get("start"), 10, 64)
-		end, _ := strconv.ParseInt(q.Get("end"), 10, 64)
-		limit, _ := strconv.Atoi(q.Get("limit"))
-		var values [][2]string
-		for _, l := range lines {
-			if ns := l.ts.UnixNano(); ns >= start && ns < end && len(values) < limit {
-				values = append(values, [2]string{strconv.FormatInt(ns, 10), l.line})
+		answerRange(w, r, lines, lines)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// countQuery is a sum(count_over_time(... [Ns])) query, as the query-log read counts its lines.
+var countQuery = regexp.MustCompile(`\Asum\(count_over_time\(.* \[([0-9]+)s\]\)\)\z`)
+
+// answerRange answers query_range as Loki does: a count with the counted lines in (t-range, t] at each
+// step from start to end, and no point where there are none; a log query with the read lines that
+// have start <= ts < end, oldest first or, backward, newest first, at most limit.
+func answerRange(w http.ResponseWriter, r *http.Request, read, counted []logLine) {
+	q := r.URL.Query()
+	start, _ := strconv.ParseInt(q.Get("start"), 10, 64)
+	end, _ := strconv.ParseInt(q.Get("end"), 10, 64)
+	if m := countQuery.FindStringSubmatch(q.Get("query")); m != nil {
+		rng, _ := strconv.ParseInt(m[1], 10, 64)
+		step, _ := strconv.ParseInt(q.Get("step"), 10, 64)
+		var values [][2]any
+		for at := start; at <= end; at += step * int64(time.Second) {
+			n := 0
+			for _, l := range counted {
+				if ns := l.ts.UnixNano(); ns > at-rng*int64(time.Second) && ns <= at {
+					n++
+				}
+			}
+			if n > 0 {
+				values = append(values, [2]any{json.Number(strconv.FormatFloat(float64(at)/1e9, 'f', 3, 64)), strconv.Itoa(n)})
 			}
 		}
 		result := []any{}
 		if len(values) > 0 {
-			result = append(result, map[string]any{"stream": map[string]string{"service_name": "loki"}, "values": values})
+			result = append(result, map[string]any{"metric": map[string]string{}, "values": values})
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "streams", "result": result}})
-	}))
-	t.Cleanup(srv.Close)
-	return srv
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "matrix", "result": result}})
+		return
+	}
+	sorted := slices.Clone(read)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].ts.Before(sorted[j].ts) })
+	if q.Get("direction") == "backward" {
+		slices.Reverse(sorted)
+	}
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	var values [][2]string
+	for _, l := range sorted {
+		if ns := l.ts.UnixNano(); ns >= start && ns < end && len(values) < limit {
+			values = append(values, [2]string{strconv.FormatInt(ns, 10), l.line})
+		}
+	}
+	result := []any{}
+	if len(values) > 0 {
+		result = append(result, map[string]any{"stream": map[string]string{"service_name": "loki"}, "values": values})
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "streams", "result": result}})
 }
 
 // queriesEvery is a query-log line for an unrelated query every step from from until to: a query
@@ -200,6 +238,41 @@ func TestVerifyFailsRuleOverQueryLogLines(t *testing.T) {
 	}
 }
 
+// A quiet install's query log holds mostly the analyzer's own queries, which the read leaves in Loki.
+// They still show the log was written and collected, so they are no silence; a stretch without them
+// is.
+func TestQuietQueryLogIsNoGap(t *testing.T) {
+	now := time.Now()
+	from := now.Add(-24 * time.Hour)
+	for _, hole := range []time.Duration{0, 8 * time.Hour} {
+		var own []logLine
+		for _, l := range queriesEvery(from.Add(time.Minute), now, 10*time.Minute) {
+			if hole == 0 || l.ts.Before(from.Add(4*time.Hour)) || !l.ts.Before(from.Add(4*time.Hour+hole)) {
+				own = append(own, logLine{l.ts, l.line + " source=zeroreads"})
+			}
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var read []logLine // the read without the analyzer's own queries finds none
+			if strings.Contains(r.URL.Query().Get("query"), `zeroreads_source="zeroreads"`) {
+				read = own
+			}
+			answerRange(w, r, read, own)
+		}))
+		cfg := verifyConfig(t, srv.URL)
+		_, _, gaps := cfg.evidence(context.Background(), now, []string{"checkout"}, &Report{})
+		srv.Close()
+		var silent []string
+		for _, g := range gaps {
+			if g.Key == "querylog-silent" {
+				silent = append(silent, g.Reason)
+			}
+		}
+		if (len(silent) == 1) != (hole > 0) || len(silent) > 1 {
+			t.Fatalf("hole %s: querylog-silent gaps %v", hole, silent)
+		}
+	}
+}
+
 // A hole in the query log is a gap, wherever it is in the window: the log cannot say who read
 // the lines then. A quiet night is not.
 func TestQueryLogHoleIsAGap(t *testing.T) {
@@ -272,17 +345,15 @@ func queryLogLoki(t *testing.T, queries ...string) *httptest.Server {
 		case "/loki/api/v1/rules":
 			http.Error(w, "no rule groups found", http.StatusNotFound)
 		case "/loki/api/v1/query_range":
-			var values [][]string
+			var lines, read []logLine
 			ts := time.Now().Add(-time.Minute)
-			start, _ := strconv.ParseInt(r.URL.Query().Get("start"), 10, 64)
-			end, _ := strconv.ParseInt(r.URL.Query().Get("end"), 10, 64)
 			for i, q := range queries {
-				if at := ts.Add(time.Duration(i)).UnixNano(); at >= start && at < end && strings.Contains(r.URL.Query().Get("query"), "!~") {
-					values = append(values, []string{strconv.FormatInt(at, 10), `level=info caller=metrics.go:285 component=frontend org_id=fake query_type=filter query=` + strconv.Quote(q)})
-				}
+				lines = append(lines, logLine{ts.Add(time.Duration(i)), `level=info caller=metrics.go:285 component=frontend org_id=fake query_type=filter query=` + strconv.Quote(q)})
 			}
-			json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "streams", "result": []any{
-				map[string]any{"stream": map[string]string{"service_name": "loki"}, "values": values}}}})
+			if strings.Contains(r.URL.Query().Get("query"), "!~") {
+				read = lines // these are other clients' queries, so only the read without the analyzer's own has them
+			}
+			answerRange(w, r, read, lines)
 		default:
 			http.NotFound(w, r)
 		}

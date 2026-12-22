@@ -10,6 +10,8 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -28,7 +30,11 @@ type fakeLine struct {
 // direction=forward, at most limit lines, grouped by stream.
 func fakeLoki(t *testing.T, lines []fakeLine, calls *int) *httptest.Server {
 	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return httptest.NewServer(fakeLokiHandler(t, lines, calls))
+}
+
+func fakeLokiHandler(t *testing.T, lines []fakeLine, calls *int) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		*calls++
 		if r.Header.Get("X-Query-Tags") != Tag {
 			t.Errorf("missing query tag")
@@ -36,6 +42,9 @@ func fakeLoki(t *testing.T, lines []fakeLine, calls *int) *httptest.Server {
 		q := r.URL.Query()
 		start, _ := strconv.ParseInt(q.Get("start"), 10, 64)
 		end, _ := strconv.ParseInt(q.Get("end"), 10, 64)
+		if countLines(w, q, lines) {
+			return
+		}
 		limit, _ := strconv.Atoi(q.Get("limit"))
 		var sel []fakeLine
 		for _, l := range lines {
@@ -44,6 +53,9 @@ func fakeLoki(t *testing.T, lines []fakeLine, calls *int) *httptest.Server {
 			}
 		}
 		sort.SliceStable(sel, func(i, j int) bool { return sel[i].ts < sel[j].ts })
+		if q.Get("direction") == "backward" {
+			slices.Reverse(sel)
+		}
 		if len(sel) > limit {
 			sel = sel[:limit]
 		}
@@ -60,7 +72,41 @@ func fakeLoki(t *testing.T, lines []fakeLine, calls *int) *httptest.Server {
 			out = append(out, res{Stream: map[string]string{"s": s}, Values: v})
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "streams", "result": out}})
-	}))
+	}
+}
+
+// countRange is the range of a sum(count_over_time(... [Ns])) query, as BusySteps sends it.
+var countRange = regexp.MustCompile(`\Asum\(count_over_time\(.* \[([0-9]+)s\]\)\)\z`)
+
+// countLines answers a range count query as Loki does: at each step from start to end, the lines in
+// (t-range, t], and no point where there are none. It reports whether the query was one.
+func countLines(w http.ResponseWriter, q url.Values, lines []fakeLine) bool {
+	m := countRange.FindStringSubmatch(q.Get("query"))
+	if m == nil {
+		return false
+	}
+	rng, _ := strconv.ParseInt(m[1], 10, 64)
+	step, _ := strconv.ParseInt(q.Get("step"), 10, 64)
+	start, _ := strconv.ParseInt(q.Get("start"), 10, 64)
+	end, _ := strconv.ParseInt(q.Get("end"), 10, 64)
+	var values [][2]any
+	for t := start; t <= end; t += step * int64(time.Second) {
+		n := 0
+		for _, l := range lines {
+			if l.ts > t-rng*int64(time.Second) && l.ts <= t {
+				n++
+			}
+		}
+		if n > 0 {
+			values = append(values, [2]any{json.Number(strconv.FormatFloat(float64(t)/1e9, 'f', 3, 64)), strconv.Itoa(n)})
+		}
+	}
+	result := []any{}
+	if len(values) > 0 {
+		result = append(result, map[string]any{"metric": map[string]string{}, "values": values})
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "matrix", "result": result}})
+	return true
 }
 
 func multiset(entries []Entry) map[string]int {
@@ -694,7 +740,8 @@ func TestQueryLogFitsLokisMessageLimit(t *testing.T) {
 }
 
 // Found by the 0.1.2 reviews: after a handful of runs, 4.5 of the 4.7 MB a query-log read brought
-// back were the analyzer's own queries. Loki drops them now; the fake does what the filter does.
+// back were the analyzer's own queries. Loki drops them now; the fake does what the filter does. Only
+// single lines of them are read: the oldest, and the one on each side of a silence.
 func TestQueryLogLeavesOwnQueriesInLoki(t *testing.T) {
 	base := time.Now().Add(-time.Hour).UnixNano()
 	line := func(tags, query string) string {
@@ -713,7 +760,7 @@ func TestQueryLogLeavesOwnQueriesInLoki(t *testing.T) {
 		{"loki", base + 13, `level=info msg="starting to tail logs" selectors="{service_name=\"checkout\"}" source=zeroreads`},
 	}
 	all := append(slices.Clone(own), other...)
-	served := map[string]int{}
+	served, single := map[string]int{}, map[string]int{} // lines served in pages, and by one-line reads
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		lines, kind := all, "unfiltered"
 		switch q := r.URL.Query().Get("query"); {
@@ -733,7 +780,12 @@ func TestQueryLogLeavesOwnQueriesInLoki(t *testing.T) {
 		}
 		defer resp.Body.Close()
 		body, _ := io.ReadAll(resp.Body)
-		served[kind] += strings.Count(string(body), "caller=metrics.go") + strings.Count(string(body), "starting to tail")
+		n := strings.Count(string(body), "caller=metrics.go") + strings.Count(string(body), "starting to tail")
+		if r.URL.Query().Get("limit") == "1" {
+			single[kind] += n
+		} else {
+			served[kind] += n
+		}
 		w.Write(body)
 	}))
 	defer srv.Close()
@@ -741,13 +793,69 @@ func TestQueryLogLeavesOwnQueriesInLoki(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Lines != len(other) || served["unfiltered"] > 0 || served["other"] != len(other) || served["own"] > 2 {
-		t.Fatalf("read %d lines, served %v; want only the %d that are not the analyzer's own, and its oldest own line", res.Lines, served, len(other))
+	if res.Lines != len(other) || served["unfiltered"]+single["unfiltered"] > 0 || served["other"] != len(other) || single["other"] > 1 ||
+		served["own"]+single["own"] > 3 {
+		t.Fatalf("read %d lines, served %v in pages and %v alone; want pages of only the %d that are not the analyzer's own, "+
+			"its oldest own line and the line before the silence at the end", res.Lines, served, single, len(other))
 	}
 	if len(res.Queries) != 5 || res.Tails != 1 {
 		t.Fatalf("want 4 queries and a tail as readers, got tails %d, queries %+v", res.Tails, res.Queries)
 	}
 	if !res.Oldest.Equal(time.Unix(0, base)) {
 		t.Fatalf("oldest %v, want the analyzer's own first query at %v", res.Oldest, time.Unix(0, base))
+	}
+}
+
+// filteredLoki serves own and other lines as Loki does through the read's two filters, and every
+// line to anything else: the counts the silences are found from.
+func filteredLoki(t *testing.T, own, other []fakeLine) *httptest.Server {
+	t.Helper()
+	all := append(slices.Clone(own), other...)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lines := all
+		switch q := r.URL.Query().Get("query"); {
+		case strings.Contains(q, `zeroreads_source!="zeroreads"`):
+			lines = other
+		case strings.Contains(q, `zeroreads_source="zeroreads"`):
+			lines = own
+		}
+		fakeLokiHandler(t, lines, new(int))(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// Leaving the analyzer's own lines out of the read must not make a quiet log look silent: they show
+// it was written and collected. A stretch with no line at all, the analyzer's own included, still is.
+func TestQueryLogOwnLinesKeepItAlive(t *testing.T) {
+	end := time.Now().Truncate(time.Second)
+	start := end.Add(-24 * time.Hour)
+	ownLine := `level=info caller=metrics.go:285 component=frontend org_id=fake query_type=filter query="{a=\"b\"}" source=zeroreads`
+	var own []fakeLine
+	for at := start.Add(time.Minute); at.Before(end); at = at.Add(20 * time.Minute) {
+		if at.Before(start.Add(5*time.Hour)) || at.After(start.Add(13*time.Hour)) {
+			own = append(own, fakeLine{"loki", at.UnixNano(), ownLine})
+		}
+	}
+	other := []fakeLine{{"loki", start.Add(2 * time.Minute).UnixNano(), `level=info caller=metrics.go:285 component=frontend org_id=fake query_type=filter query="{a=\"c\"}" source=grafana`}}
+	srv := filteredLoki(t, own, other)
+	res, err := (&QueryLog{Logs: &Client{Base: srv.URL}, Selector: `{s="loki"}`}).Read(context.Background(), start, end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lastBefore, firstAfter time.Time
+	for _, l := range own {
+		at := time.Unix(0, l.ts).UTC()
+		if at.Before(start.Add(5 * time.Hour)) {
+			lastBefore = at
+		} else if firstAfter.IsZero() {
+			firstAfter = at
+		}
+	}
+	if len(res.Silences) != 1 || !res.Silences[0].Start.Equal(lastBefore) || !res.Silences[0].End.Equal(firstAfter) {
+		t.Fatalf("silences %v, want only %v to %v", res.Silences, lastBefore, firstAfter)
+	}
+	if len(res.Queries) != 1 || res.Lines != 1 {
+		t.Fatalf("read %d lines, queries %+v: the analyzer's own are not usage", res.Lines, res.Queries)
 	}
 }

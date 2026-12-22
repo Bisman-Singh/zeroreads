@@ -343,9 +343,14 @@ func mayBeTooLarge(ctx context.Context, err error) bool {
 
 // page reads one page and returns its lines and the size of the answer.
 func (c *Client) page(ctx context.Context, query string, start, end time.Time, limit int) ([]Entry, int, error) {
+	return c.pageFrom(ctx, query, start, end, limit, "forward")
+}
+
+// pageFrom reads one page from the start of the range (forward) or from its end (backward).
+func (c *Client) pageFrom(ctx context.Context, query string, start, end time.Time, limit int, direction string) ([]Entry, int, error) {
 	q := url.Values{}
 	q.Set("query", query)
-	q.Set("direction", "forward")
+	q.Set("direction", direction)
 	q.Set("limit", strconv.Itoa(limit))
 	q.Set("start", strconv.FormatInt(start.UnixNano(), 10))
 	q.Set("end", strconv.FormatInt(end.UnixNano(), 10))
@@ -403,6 +408,146 @@ func decodeStreams(body []byte) ([]Entry, error) {
 				return nil, fmt.Errorf("loki: timestamp %q: %w", tsStr, err)
 			}
 			out = append(out, Entry{Labels: r.Stream, TS: time.Unix(0, ns).UTC(), Line: line})
+		}
+	}
+	return out, nil
+}
+
+// FirstLine is the time of the first line of query in [start, end), or zero when there is none. The
+// range next to start, up to near, is read first, then the rest one chunk at a time.
+func (c *Client) FirstLine(ctx context.Context, query string, start, end time.Time, near time.Duration) (time.Time, error) {
+	for lo, span := start, cmp.Or(near, c.chunk()); lo.Before(end); lo, span = lo.Add(span), c.chunk() {
+		hi := minTime(lo.Add(span), end)
+		es, _, err := c.pageFrom(ctx, query, lo, hi, 1, "forward")
+		if err != nil {
+			return time.Time{}, err
+		}
+		if len(es) > 0 {
+			return es[0].TS, nil
+		}
+	}
+	return time.Time{}, nil
+}
+
+// LastLine is the time of the last line of query in [start, end), or zero when there is none. The
+// range next to end, back to near, is read first, then the rest one chunk at a time.
+func (c *Client) LastLine(ctx context.Context, query string, start, end time.Time, near time.Duration) (time.Time, error) {
+	for hi, span := end, cmp.Or(near, c.chunk()); hi.After(start); hi, span = hi.Add(-span), c.chunk() {
+		lo := maxTime(hi.Add(-span), start)
+		es, _, err := c.pageFrom(ctx, query, lo, hi, 1, "backward")
+		if err != nil {
+			return time.Time{}, err
+		}
+		if len(es) > 0 {
+			return es[len(es)-1].TS, nil
+		}
+	}
+	return time.Time{}, nil
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+// Steps cuts time into steps of a fixed length since the Unix epoch, as Loki aligns metric queries
+// when asked to: step k is (Start+k*Step, Start+(k+1)*Step], the range count_over_time counts at
+// the step's end.
+type Steps struct {
+	Start time.Time
+	Step  time.Duration
+	Busy  []bool // whether the step holds a line
+}
+
+// End is when step k ends.
+func (s Steps) End(k int) time.Time { return s.Start.Add(time.Duration(k+1) * s.Step) }
+
+// BusySteps counts the lines of query in every step of whole seconds that holds part of [start, end),
+// in requests of at most a chunk each. A count carries no line, so it costs nothing whatever the lines
+// hold.
+func (c *Client) BusySteps(ctx context.Context, query string, start, end time.Time, step time.Duration) (Steps, error) {
+	if step < time.Second || step%time.Second != 0 {
+		return Steps{}, fmt.Errorf("loki: step %s is not whole seconds", step)
+	}
+	ns := start.UnixNano()
+	ns -= ((ns % int64(step)) + int64(step)) % int64(step)
+	s := Steps{Start: time.Unix(0, ns).UTC(), Step: step}
+	n := int((end.Sub(s.Start) + step - 1) / step)
+	s.Busy = make([]bool, max(n, 0))
+	secs := strconv.FormatInt(int64(step/time.Second), 10)
+	expr := "sum(count_over_time(" + query + " [" + secs + "s]))"
+	per := max(int(c.chunk()/step), 1)
+	for k0 := 0; k0 < n; k0 += per {
+		k1 := min(k0+per, n)
+		q := url.Values{}
+		q.Set("query", expr)
+		q.Set("start", strconv.FormatInt(s.End(k0).UnixNano(), 10))
+		q.Set("end", strconv.FormatInt(s.End(k1-1).UnixNano(), 10))
+		q.Set("step", secs)
+		body, err := c.get(ctx, "/loki/api/v1/query_range", q)
+		if err != nil {
+			return Steps{}, err
+		}
+		points, err := decodeMatrix(body)
+		if err != nil {
+			return Steps{}, err
+		}
+		for _, p := range points {
+			k := int((p.at.Sub(s.Start)+step/2)/step) - 1
+			if k < k0 || k >= k1 || p.at.Sub(s.End(k)).Abs() > time.Second {
+				return Steps{}, fmt.Errorf("loki: a count at %s is not at the end of a step asked for", p.at.Format(time.RFC3339Nano))
+			}
+			s.Busy[k] = s.Busy[k] || p.value > 0
+		}
+	}
+	return s, nil
+}
+
+// point is one value of a range metric query.
+type point struct {
+	at    time.Time
+	value float64
+}
+
+// decodeMatrix reads every point of a range metric query's answer.
+func decodeMatrix(body []byte) ([]point, error) {
+	var resp struct {
+		Data struct {
+			ResultType string `json:"resultType"`
+			Result     []struct {
+				Values [][2]json.Number `json:"values"`
+			} `json:"result"`
+		} `json:"data"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if err := dec.Decode(&resp); err != nil {
+		return nil, fmt.Errorf("loki: decode: %w", err)
+	}
+	if resp.Data.ResultType != "matrix" {
+		return nil, fmt.Errorf("loki: expected matrix, got %q", resp.Data.ResultType)
+	}
+	var out []point
+	for _, r := range resp.Data.Result {
+		for _, v := range r.Values {
+			at, err := v[0].Float64()
+			if err != nil {
+				return nil, fmt.Errorf("loki: time %q: %w", v[0], err)
+			}
+			val, err := v[1].Float64()
+			if err != nil {
+				return nil, fmt.Errorf("loki: value %q: %w", v[1], err)
+			}
+			out = append(out, point{at: time.UnixMilli(int64(at*1000 + 0.5)).UTC(), value: val})
 		}
 	}
 	return out, nil

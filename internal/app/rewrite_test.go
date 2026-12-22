@@ -354,25 +354,20 @@ func TestGrafanaGapKeys(t *testing.T) {
 // that execution failed verify for the whole evidence window.
 func TestRulerExecutionsCoveredByItsRules(t *testing.T) {
 	now := time.Now()
-	logLine := func(component, query string) []string {
-		return []string{strconv.FormatInt(now.Add(-time.Minute).UnixNano(), 10),
-			`level=info caller=metrics.go:237 component=` + component + ` org_id=fake query_type=metric query=` + strconv.Quote(query)}
+	executed := func(component, query string) logLine {
+		return logLine{now.Add(-time.Minute), `level=info caller=metrics.go:237 component=` + component + ` org_id=fake query_type=metric query=` + strconv.Quote(query)}
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/loki/api/v1/rules":
 			w.Write([]byte("rules.yaml:\n  - name: g\n    rules:\n      - record: current\n        expr: sum(rate({service_name=\"checkout\"} |= \"new\" [1m]))\n"))
 		case "/loki/api/v1/query_range":
-			values := [][]string{
-				logLine("ruler", `sum(rate({service_name="checkout"} |= "old"[1m]))`),
-				logLine("ruler", `sum(rate({service_name="checkout"} |= "new"[1m]))`),
-				logLine("frontend", `{service_name="checkout"} |= "user"`),
+			lines := []logLine{
+				executed("ruler", `sum(rate({service_name="checkout"} |= "old"[1m]))`),
+				executed("ruler", `sum(rate({service_name="checkout"} |= "new"[1m]))`),
+				executed("frontend", `{service_name="checkout"} |= "user"`),
 			}
-			if end, _ := strconv.ParseInt(r.URL.Query().Get("end"), 10, 64); end <= now.Add(-time.Minute).UnixNano() {
-				values = nil // like Loki, nothing outside the range asked for
-			}
-			json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "streams", "result": []any{
-				map[string]any{"stream": map[string]string{"service_name": "loki"}, "values": values}}}})
+			answerRange(w, r, lines, lines)
 		default:
 			http.NotFound(w, r)
 		}

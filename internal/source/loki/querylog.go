@@ -1,6 +1,7 @@
 package loki
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -27,6 +28,8 @@ type QueryLog struct {
 	Logs *Client
 	// Selector is a LogQL stream selector for Loki's own log streams, e.g. {k8s_container_name="loki"}.
 	Selector string
+	// Silence is the shortest stretch without a query-log line that Read reports; 0 means an hour.
+	Silence time.Duration
 }
 
 // ExecutedQuery is one distinct query text seen in the query log.
@@ -56,58 +59,89 @@ type Result struct {
 	Metadata int
 	// Tails and Patterns count live tails and pattern requests (Logs Drilldown) read as usage.
 	Tails, Patterns int
-	// Silences are the stretches after Oldest, up to the end of the window, longer than an hour
-	// without any query-log line: the log cannot tell whether nobody queried or nothing was logged.
+	// Silences are the stretches after Oldest, up to the end of the window, longer than
+	// QueryLog.Silence without any query-log line: the log cannot tell whether nobody queried or
+	// nothing was logged.
 	Silences []Silence
 }
 
 // Silence is a stretch of the window without any query-log line.
 type Silence struct{ Start, End time.Time }
 
-// silenceBucket is the resolution of the query log's coverage: a stretch longer than it is found
-// exactly, from the first and last line of each bucket.
-const silenceBucket = time.Hour
+// defaultSilence is the shortest silence reported when QueryLog.Silence is not set.
+const defaultSilence = time.Hour
 
-// coverage is when query-log lines were seen: the first and last line of each bucket of the window.
-type coverage struct {
-	start, end  time.Time
-	first, last []int64 // unix nanoseconds; 0 when the bucket has no line
-}
-
-func newCoverage(start, end time.Time) coverage {
-	n := max(int(end.Sub(start)/silenceBucket)+1, 1)
-	return coverage{start: start, end: end, first: make([]int64, n), last: make([]int64, n)}
-}
-
-func (c *coverage) add(ts time.Time) {
-	i := min(max(int(ts.Sub(c.start)/silenceBucket), 0), len(c.first)-1)
-	ns := ts.UnixNano()
-	if c.first[i] == 0 || ns < c.first[i] {
-		c.first[i] = ns
+// silences finds the stretches of [start, end) longer than q.Silence without any line the query log
+// is read from, the analyzer's own included: they show the log was written and collected as much as
+// anyone's, so leaving them out of the read must not make a quiet log look silent. Loki counts the
+// lines in steps of half that length, so every such stretch holds at least one whole step without a
+// line; the lines on each side of a run of empty steps are then found exactly, through the same two
+// filters as the read, so no line read is one of the analyzer's own unless it is the one that ends
+// a silence. The stretch before the first line is the window check's.
+func (q *QueryLog) silences(ctx context.Context, start, end time.Time) ([]Silence, error) {
+	shortest := cmp.Or(q.Silence, defaultSilence)
+	steps, err := q.Logs.BusySteps(ctx, q.EvidenceExpr(), start, end, max((shortest/2).Truncate(time.Second), time.Second))
+	if err != nil {
+		return nil, fmt.Errorf("counting query-log lines: %w", err)
 	}
-	if ns > c.last[i] {
-		c.last[i] = ns
-	}
-}
-
-// silences are the stretches longer than silenceBucket between consecutive lines, and from the
-// last line to the end of the window.
-func (c coverage) silences() []Silence {
+	near := 2 * steps.Step
 	var out []Silence
-	var prev int64
-	for i, f := range c.first {
-		if f == 0 {
+	for k := slices.Index(steps.Busy, true) + 1; k > 0 && k < len(steps.Busy); k++ {
+		if steps.Busy[k] {
 			continue
 		}
-		if prev != 0 && time.Duration(f-prev) > silenceBucket {
-			out = append(out, Silence{time.Unix(0, prev).UTC(), time.Unix(0, f).UTC()})
+		j := k
+		for j < len(steps.Busy) && !steps.Busy[j] {
+			j++
 		}
-		prev = c.last[i]
+		if j == len(steps.Busy) {
+			break // silent to the end of the window: measured from the last line below
+		}
+		prev, err := q.edge(ctx, start, steps.End(k-1).Add(time.Nanosecond), near, true)
+		if err != nil {
+			return nil, err
+		}
+		next, err := q.edge(ctx, steps.End(j-1), end, near, false)
+		if err != nil {
+			return nil, err
+		}
+		if next.IsZero() {
+			break // the step after holds lines only after the window: the end is measured below
+		}
+		if !prev.IsZero() && next.Sub(prev) > shortest {
+			out = append(out, Silence{prev.UTC(), next.UTC()})
+		}
+		k = j
 	}
-	if prev != 0 && c.end.Sub(time.Unix(0, prev)) > silenceBucket {
-		out = append(out, Silence{time.Unix(0, prev).UTC(), c.end.UTC()})
+	last, err := q.edge(ctx, start, end, near, true)
+	if err != nil {
+		return nil, err
 	}
-	return out
+	if !last.IsZero() && end.Sub(last) > shortest {
+		out = append(out, Silence{last.UTC(), end.UTC()})
+	}
+	return out, nil
+}
+
+// edge is the time of the last line before end (backward) or the first from start, of every line the
+// query log is read from, or zero when there is none: the later or the earlier of the analyzer's own
+// lines and everyone else's.
+func (q *QueryLog) edge(ctx context.Context, start, end time.Time, near time.Duration, backward bool) (time.Time, error) {
+	var found time.Time
+	for _, filter := range []string{notOwn, own} {
+		read := q.Logs.FirstLine
+		if backward {
+			read = q.Logs.LastLine
+		}
+		ts, err := read(ctx, q.Selector+queryLogLines+filter, start, end, near)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("reading the query log around a silence: %w", err)
+		}
+		if !ts.IsZero() && (found.IsZero() || ts.After(found) == backward) {
+			found = ts
+		}
+	}
+	return found, nil
 }
 
 // queryLogLines selects the three kinds of query-log line: metrics.go lines are range and instant
@@ -143,7 +177,7 @@ var errSeen = errors.New("seen")
 // with Tag) are excluded.
 func (q *QueryLog) Read(ctx context.Context, start, end time.Time) (Result, error) {
 	// Executions are folded per component as they stream in: a query log can hold millions of lines.
-	r := &logReader{byComponent: map[string]executions{}, other: executions{}, seenAt: newCoverage(start, end)}
+	r := &logReader{byComponent: map[string]executions{}, other: executions{}}
 	if err := q.Logs.EachWindow(ctx, q.Selector+queryLogLines+notOwn, start, end, MaxLines, r.line); err != nil {
 		return Result{}, err
 	}
@@ -157,7 +191,11 @@ func (q *QueryLog) Read(ctx context.Context, start, end time.Time) (Result, erro
 	if err != nil && !errors.Is(err, errSeen) {
 		return Result{}, err
 	}
-	return r.result(), nil
+	res := r.result()
+	if res.Silences, err = q.silences(ctx, start, end); err != nil {
+		return Result{}, err
+	}
+	return res, nil
 }
 
 // executions are the executions of each distinct query text.
@@ -189,7 +227,6 @@ type logReader struct {
 	res         Result
 	byComponent map[string]executions // range and instant queries, by the component that logged them
 	other       executions            // tails and pattern requests: logged once each, by one component
-	seenAt      coverage
 }
 
 func (r *logReader) line(e Entry) error {
@@ -229,12 +266,11 @@ func (r *logReader) ownLine(e Entry) error {
 	return errSeen
 }
 
-// seen extends how far back the query log is known to reach, and when it was written.
+// seen extends how far back the query log is known to reach.
 func (r *logReader) seen(ts time.Time) {
 	if r.res.Oldest.IsZero() || ts.Before(r.res.Oldest) {
 		r.res.Oldest = ts
 	}
-	r.seenAt.add(ts)
 }
 
 // query records one range or instant query line.
@@ -283,7 +319,6 @@ func indexOnly(m map[string]string) bool {
 // frontend is still a query.
 func (r *logReader) result() Result {
 	res := r.res
-	res.Silences = r.seenAt.silences()
 	res.Component = "querier"
 	distinct := map[string]*ExecutedQuery{} // by canonical form
 	merge := func(x executions) {
