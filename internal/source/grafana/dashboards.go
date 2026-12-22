@@ -82,6 +82,7 @@ func (r *orgReader) dashboards(ctx context.Context) {
 			r.gap("dashboard:"+name, "%s", why)
 		}
 	}
+	r.dsVars = nil // a variable in what is read next belongs to no dashboard, so it may name any Loki
 }
 
 // listDashboards adds every dashboard one schema version lists to into.

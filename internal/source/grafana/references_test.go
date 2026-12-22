@@ -153,3 +153,22 @@ func mustParse(t *testing.T, res Result, origin string) logql.Matcher {
 	t.Fatalf("no query at %s", origin)
 	return logql.Matcher{}
 }
+
+// A dashboard's datasource variables belong to that dashboard. A link, an alert or a history entry
+// read after it that names a datasource by a variable may mean any Loki. Found while fixing the bug
+// hunt's Grafana items: the last dashboard's variables were still applied, and a Prometheus variable
+// of the same name dropped the link's query.
+func TestDashboardVariablesStayInTheirDashboard(t *testing.T) {
+	panes, _ := json.Marshal(map[string]any{"a": map[string]any{"datasource": "$ds", "queries": []any{map[string]any{"refId": "A", "expr": `{service_name="checkout"}`}}}})
+	res := readDocs(t, map[string]any{
+		"/api/datasources": []any{lokiDS, promDS},
+		"/apis/dashboard.grafana.app/v1/namespaces/default/dashboards": map[string]any{"items": []any{map[string]any{"metadata": map[string]any{"name": "d"},
+			"spec": map[string]any{"templating": map[string]any{"list": []any{map[string]any{"name": "ds", "type": "datasource", "query": "prometheus"}}}}}}},
+		"/apis/shorturl.grafana.app/v1beta1/namespaces/default/shorturls": map[string]any{"items": []any{
+			map[string]any{"metadata": map[string]any{"name": "s1"}, "spec": map[string]any{"path": "explore?panes=" + url.QueryEscape(string(panes))}}}},
+	})
+	qs, _ := queriesAndGaps(res)
+	if qs["shorturl:s1/a/0"] != AnyLoki+` {service_name="checkout"}` {
+		t.Fatalf("queries %v", qs)
+	}
+}
