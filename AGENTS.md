@@ -5,8 +5,8 @@ Guidance for anyone changing this repository, people and coding agents alike.
 ## What it is
 
 A Go CLI (plus a Helm chart and a GitHub Action) that decides which log lines nobody reads, proves it
-from usage evidence, and writes pipeline configuration that removes them. It is a safety tool first:
-a wrong "unread" removes logs someone needs.
+from usage evidence, and writes pipeline configuration that removes them. The report is the product, and
+removing lines is experimental. It is a safety tool first: a wrong "unread" removes logs someone needs.
 
 ## Stack
 

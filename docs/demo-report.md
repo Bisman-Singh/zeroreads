@@ -1,7 +1,7 @@
 # The OpenTelemetry demo's report
 
-This is the report `zeroreads analyze` wrote for the OpenTelemetry demo run that the numbers in the
-README come from. The demo's services ran on a local kind cluster, logging through the demo's own
+This is the report `zeroreads analyze` wrote for the OpenTelemetry demo run that the demo
+numbers in the README come from. The demo's services ran on a local kind cluster, logging through the demo's own
 Collector into Loki, with one dashboard of five panels, one Grafana alert and three ad-hoc queries
 written for it, plus the three Loki ruler rules the test stack already had. All the traffic came from
 the demo's own load generator, so no real user data is involved.
