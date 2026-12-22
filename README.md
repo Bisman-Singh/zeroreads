@@ -144,7 +144,7 @@ Grafana it is not connected to unless they ran in the window.
    you choose and stay retrievable, each marked with the rule that moved it.
 7. **Warnings and errors are kept.** A rule gets no action when its pattern could match an error-like
    word or a level of warning or above, in words, in short forms such as WRN, FTL and SEVERE, or as a
-   klog or Telegraf prefix such as `W1221 10:02:11` or `E!`. Nor does it when its sampled lines carry
+   prefix such as klog's `W1221 10:02:11` or `E!`. Nor does it when its sampled lines carry
    a warning or error level. And every Collector, Vector and Fluent Bit rule carries a runtime guard:
    a record whose `severity_number`, `severity_text` or level field says warning or worse, or whose
    text names such a level in its first 64 characters, is never measured as removable and never

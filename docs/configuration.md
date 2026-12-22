@@ -39,7 +39,8 @@ drain:
 evidence:
   window: 30d
   query_log:
-    enabled: true                # requires frontend.log_queries_longer_than: -1ns in Loki
+    enabled: true                # Loki's own logs, collected into a Loki; Loki 3.7.8 logs every range
+                                 # and instant query at info level with its default settings
     url: ""                      # a Loki that stores Loki's own logs (default: loki.url)
     selector: '{service_name="loki"}'
     prove_live: true             # send a marker query and wait until it shows up
@@ -51,9 +52,10 @@ evidence:
   grafana:
     - url: http://grafana:3000
       token_env: GRAFANA_TOKEN   # or username + password_env
-      datasources: [loki]        # required: Grafana datasource UIDs that point at loki.url
+      datasources: [loki]        # required: Grafana datasource UIDs, in every org, that point at loki.url
       other_datasources: []      # Loki datasources that point at a different Loki; any Loki datasource
-                                 # in neither list counts as loki.url and is reported as a gap
+                                 # in neither list counts as loki.url and is reported as a gap, and one
+                                 # whose URL is exactly loki.url counts as it in its own org
   opensearch:                    # clusters the pipeline also ships to, referenced by sinks
     - name: search
       url: https://opensearch:9200
@@ -71,7 +73,8 @@ runtime: collector               # collector, vector or fluentbit
 collector:
   config_files: [collector.yaml] # merged in order, like repeated --config flags
   pipeline: logs
-  after: transform/prep          # rules act after this processor
+  after: transform/prep          # rules act after this processor; a later one that can change
+                                 # records is a rewrite:<id> gap
   measure_exporters: [otlp_http/metrics] # receive the per-rule measurement metrics, as delta sums
   aggregate_exporters: [otlp_http/metrics] # receive the counters that replace aggregated lines
                                  # both must accept delta temporality (OTLP to a backend that does,
@@ -127,8 +130,14 @@ policy:
   sample_percent: 10
   acknowledge: []                # evidence gap keys accepted deliberately, from the report
   exempt: []                     # rule IDs (r-...) or template regexes never acted on
-  error_pattern: ""              # default: a case-insensitive list of error-like words
+  error_pattern: ""              # default: case-insensitive error-like words, levels of warning or
+                                 # above in their short forms, and klog-style level prefixes; a
+                                 # pattern here replaces it, and the runtime guard is unchanged
   min_daily_bytes: 0
+
+output:
+  show_text: false               # print log lines and query text in verify's reasons and drift; off
+                                 # by default, since CI logs and step summaries can be public
 
 pricing:                         # what you pay your log service; the report shows volume only without it
   per_gb: 0                      # per gigabyte ingested, from your own invoice or contract
@@ -159,6 +168,35 @@ The saving is reported in money only at prices you give. List prices differ by r
 retention and discount, so no price is built in: take the per-gigabyte (and, if billed, per-event)
 price from your own invoice.
 
+## Pipeline checks
+
+analyze follows the pipeline from the enforcement point (`after`) to every destination. A removal
+counts only when the lines that reach a destination are the lines the rules matched, so every step
+after the enforcement point that can change a record is a `rewrite:<id>` gap. These steps pass:
+
+- Collector: `batch`, `memory_limiter`, `k8sattributes` and `drain` processors; `resource` when every
+  action names a key other than `scope.otel_attribute` and none uses a pattern; `resourcedetection`
+  only with `override: false`, since it overrides by default. The check follows the pipelines of the
+  same signal that the records reach through connectors.
+- Vector: `filter`, `route`, `exclusive_route`, `sample`, `throttle` and `dedupe` transforms, and a
+  `remap` whose program is empty or only `.`. A `log_to_metric` transform is a `derived:<id>` gap.
+- Fluent Bit: `grep`, `throttle` and `expect` filters that can receive the records. `rewrite_tag` and
+  `log_to_metrics` are `derived:<id>` gaps, and an output with log processors is a
+  `rewrite:<output> processors` gap.
+
+Any other step, including one of a type zeroreads does not know, is a gap. Some configurations are
+refused instead, because what they hide cannot be checked:
+
+- a Fluent Bit configuration with `includes`: give one configuration with the included files'
+  contents in it
+- a Vector input that names an environment variable: give the configuration with it expanded
+- a Collector pipeline that is not written out, such as one from a `${file:...}` provider: give the
+  expanded configuration
+- a Collector connector that a pipeline exports to and no pipeline receives from: give the whole
+  configuration
+
+A Fluent Bit `match` or `match_regex` with an environment variable in it is taken to match every tag.
+
 ## Evidence gap keys
 
 Acknowledging a key in `policy.acknowledge` accepts every gap with exactly that key. A gap about one
@@ -178,7 +216,8 @@ instance of that source. Keys can hold colons, so quote them:
 | `querylog-tail-not-visible` | a marker live tail never appeared in Loki's logs (tails need info-level querier logs) |
 | `querylog-patterns-not-visible` | a marker pattern request never appeared (set `frontend.query_stats_enabled: true`) |
 | `querylog-window` | the query log starts after the evidence window starts |
-| `querylog-unreadable`, `querylog-unparsed` | the query log could not be read, or lines did not parse |
+| `querylog-silent` | the query log has a stretch of more than six hours without any line inside the evidence window, the end of the window included, so queries run then are unknown |
+| `querylog-unreadable`, `querylog-unparsed` | the query log could not be read, or lines did not parse; the Loki that stores it must answer `\| logfmt --strict` and range count queries |
 | `ruler-not-checked`, `ruler-unreadable` | Loki ruler rules were not read |
 | `grafana-not-configured`, `grafana-unreadable:<grafana>` | no Grafana, or that one could not be read |
 | `grafana-queryhistory:<grafana>` | only the credentials' own Explore history is readable |
@@ -190,10 +229,10 @@ instance of that source. Keys can hold colons, so quote them:
 | `opensearch-audit-disabled` | audit logging, REST auditing or the AUTHENTICATED category is off |
 | `opensearch-audit-not-live` | the marker search never appeared in the audit log |
 | `opensearch-audit-ignored-users`, `-requests`, `-headers` | the audit log skips these users, requests or headers |
-| `opensearch-audit-window` | the audit log starts after the evidence window starts, or is empty |
-| `opensearch-audit-unreadable`, `opensearch-audit-unparsed` | the audit log could not be read, or entries did not parse |
-| `opensearch-monitors-unreadable`, `opensearch-monitors-unparsed` | alerting monitors could not be read |
-| `opensearch-dashboards-unreadable`, `opensearch-dashboards-unparsed` | Dashboards saved objects could not be read |
+| `opensearch-audit-window` | the audit log starts after the evidence window starts, is empty, or has six hours or more inside the window without a successful REST request |
+| `opensearch-audit-unreadable`, `opensearch-audit-unparsed` | the audit log could not be read, answered only from some shards or timed out, or entries did not parse |
+| `opensearch-monitors-unreadable`, `opensearch-monitors-unparsed` | alerting monitors could not be read, or only in part |
+| `opensearch-dashboards-unreadable`, `opensearch-dashboards-unparsed` | Dashboards saved objects could not be read, or only in part |
 | `opensearch-saved-queries` | Dashboards saved queries exist; they can be applied to any index pattern |
 | `opensearch-plugins` | queries stored by notebooks, reporting, anomaly detection and observability are not read |
 | `opensearch-transport-reads` | searches from other clusters arrive over the transport layer, which the REST audit log does not record |
@@ -202,3 +241,21 @@ instance of that source. Keys can hold colons, so quote them:
 | `opensearch-scope-unverified` | it could not be checked that the service's documents stay in its indices |
 | `sink:<id>` | a destination downstream of the enforcement point has no evidence |
 | `derived:<id>` | a connector or transform turns these logs into metrics |
+| `rewrite:<id>` | a step after the enforcement point can change the lines; see Pipeline checks |
+
+A gap that means a source, or one object in it, could not be read at all carries `"Outage": true` in
+`report.json`: a request failed, or the answer was an error or came only in part. An answer that
+arrived but could not be decoded is not an outage, and neither is a gap about what is missing, such as
+`querylog-window`, `querylog-silent`, `grafana-orgs:<grafana>`, `grafana-datasource-unmapped`,
+`sink:<id>` or `rewrite:<id>`. For analyze every gap blocks every rule alike. For `verify` the
+difference is the exit code: an unacknowledged outage means the check could not run, so it exits 1 and
+reverts nothing, while any other unacknowledged gap fails every enforced rule with exit code 3.
+
+## Verify output
+
+`verify` prints a reason for every rule that is no longer safe, what it could not check, and drift.
+It writes the same to the step summary when it runs in GitHub Actions, and to the file `-json` names.
+A reason names the reader, where it is stored and how many parts of its query are not modelled. Log
+lines and query text are left out unless `output.show_text` is true, since CI logs and step summaries
+can be public; a note says when something was left out. The rules written with `-o`, or printed with
+`-o -` for a scheduled Job's log, are the revert and keep each rule's template and pattern.
