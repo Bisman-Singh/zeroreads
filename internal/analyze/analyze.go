@@ -103,7 +103,9 @@ var severe = regexp.MustCompile(emit.SeverePattern)
 // above in any common spelling, or a klog or Telegraf level prefix. Plain-text levels come as words
 // such as WARNING, SEVERE and CRITICAL; as short tokens: WRN ERR FTL PNC from zerolog and Serilog,
 // ERRO FATA PANI from logrus, EROR CRIT from log15, DPANIC from zap, fail and crit from .NET; or as a
-// prefix letter: klog and glog W1221 10:02:11, Telegraf W! and E!.
+// prefix letter: klog and glog W1221 10:02:11, Telegraf W! and E!. Every line
+// emit.SevereLinePattern matches also matches it, so the runtime guard never stops a rule decided
+// with it.
 const DefaultErrorPattern = `(?i)(?:\b|_)(?:err|error|errors|eror|erro|warn|warning|wrn|fatal|fata|ftl|crit|critical|panic|pani|pnc|dpanic|severe|exception|fail|failed|failure|denied|refused|timeout|timed out|unavailable|declined|emerg|emergency|alert)(?:\b|_)` +
 	`|\b[wef]\d{4} \d\d:\d\d:\d\d|\b[we]! `
 

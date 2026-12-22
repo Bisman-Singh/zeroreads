@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Bisman-Singh/zeroreads/internal/automaton"
+	"github.com/Bisman-Singh/zeroreads/internal/emit"
 )
 
 func cand(svc, tpl, lang string, constant bool) Candidate {
@@ -370,5 +373,14 @@ func TestSampledShortLevelsAreSevere(t *testing.T) {
 		if (recs[0].Action == "none") != blocked {
 			t.Errorf("severity %q: %+v", sev, recs[0])
 		}
+	}
+}
+
+// The runtime guard's line check only adds to the default analysis: no rule the default policy lets
+// act carries a line the guard would keep, so enforcement removes what shadow mode measured.
+func TestDefaultPatternCoversTheLineGuard(t *testing.T) {
+	ok, w, err := automaton.Subset(automaton.MustCompile(emit.SevereLinePattern), automaton.MustCompile(DefaultErrorPattern), 0)
+	if err != nil || !ok {
+		t.Fatalf("subset %v, err %v: %q matches the line guard and not the default error pattern", ok, err, w)
 	}
 }

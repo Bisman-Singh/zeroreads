@@ -216,10 +216,14 @@ func vectorNamesFree(transforms, sinks map[string]any) error {
 }
 
 // tagProgram is the VRL that tags each event with at most one rule (rules are disjoint) and its byte
-// length. An event whose level says warning or worse is never tagged, so it is neither measured nor
-// removed.
+// length. An event whose level field or text says warning or worse is never tagged, so it is neither
+// measured nor removed.
 func (t VectorTarget) tagProgram(rules []Rule, mode Mode) (string, error) {
 	severe, err := dialect.Rust(SeverePattern)
+	if err != nil {
+		return "", err
+	}
+	severeLine, err := dialect.Rust(SevereLinePattern)
 	if err != nil {
 		return "", err
 	}
@@ -242,8 +246,8 @@ func (t VectorTarget) tagProgram(rules []Rule, mode Mode) (string, error) {
 		if i == 0 {
 			kw = "if"
 		}
-		fmt.Fprintf(&tag, "%s %s == %s && is_string(%s) && match(string!(%s), r'%s') {\n  .zeroreads_rule = %s\n  .zeroreads_bytes = length(string!(%s))\n",
-			kw, t.ScopePath, vrlString(r.ScopeValue), path, path, pat, vrlString(r.ID), path)
+		fmt.Fprintf(&tag, "%s %s == %s && is_string(%s) && match(string!(%s), r'%s') && !match(string!(%s), r'%s') {\n  .zeroreads_rule = %s\n  .zeroreads_bytes = length(string!(%s))\n",
+			kw, t.ScopePath, vrlString(r.ScopeValue), path, path, pat, path, severeLine, vrlString(r.ID), path)
 		if r.Action == "aggregate" && mode == Enforce {
 			tag.WriteString("  .zeroreads_aggregate = 1\n")
 		}

@@ -3,6 +3,7 @@ package emit
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/open-telemetry/opentelemetry-collector-contrib/processor/filterprocessor"
@@ -109,4 +110,38 @@ var shortLevels = heartbeats([]map[string]string{
 
 func TestCollectorGuardsShortLevels(t *testing.T) {
 	collectorGuard(t, `\AINFO heartbeat [0-9]+\z`, shortLevels)
+}
+
+// textLevelLanguage matches plain-text lines of several formats at every level, as a rule over
+// them would if a custom error_pattern had let the level through.
+const textLevelLanguage = `\A(?:[IWEF]1221 10:02:11\.123456 +1 sync\.go:12\] synced [0-9]+` +
+	`|\[10:02:11 (?:INF|WRN|FTL)\] tick [0-9]+` +
+	`|(?:INFO|SEVERE|WARNING): tick [0-9]+` +
+	`|2026-12-21T10:02:11Z [IWE]! \[agent\] tick [0-9]+` +
+	`|time=2026-12-21T10:02:11Z level=(?:info|warn) msg=tick [0-9]+` +
+	`|INFO tick [0-9]+ x+ WARN)\z`
+
+// textLevels are plain-text lines with their level only in the text. A level more than 64
+// characters in is no header, and does not stop the rule.
+var textLevels = []guardCase{
+	{text: "I1221 10:02:11.123456       1 sync.go:12] synced 1", removed: true},
+	{text: "W1221 10:02:11.123456       1 sync.go:12] synced 2"},
+	{text: "E1221 10:02:11.123456       1 sync.go:12] synced 3"},
+	{text: "F1221 10:02:11.123456       1 sync.go:12] synced 4"},
+	{text: "[10:02:11 INF] tick 5", removed: true},
+	{text: "[10:02:11 WRN] tick 6"},
+	{text: "[10:02:11 FTL] tick 7"},
+	{text: "INFO: tick 8", removed: true},
+	{text: "SEVERE: tick 9"},
+	{text: "WARNING: tick 10"},
+	{text: "2026-12-21T10:02:11Z I! [agent] tick 11", removed: true},
+	{text: "2026-12-21T10:02:11Z W! [agent] tick 12"},
+	{text: "2026-12-21T10:02:11Z E! [agent] tick 13"},
+	{text: "time=2026-12-21T10:02:11Z level=info msg=tick 14", removed: true},
+	{text: "time=2026-12-21T10:02:11Z level=warn msg=tick 15"},
+	{text: "INFO tick 16 " + strings.Repeat("x", 60) + " WARN", removed: true},
+}
+
+func TestCollectorGuardsPlainTextLevels(t *testing.T) {
+	collectorGuard(t, textLevelLanguage, textLevels)
 }
