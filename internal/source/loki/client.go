@@ -134,6 +134,13 @@ type HTTPError struct {
 
 func (e *HTTPError) Error() string { return fmt.Sprintf("loki: HTTP %d: %s", e.Status, e.Body) }
 
+// Refused reports whether Loki refused a query it cannot parse. Only that query is wrong: another
+// query with a different pattern in it can still be answered.
+func Refused(err error) bool {
+	var he *HTTPError
+	return errors.As(err, &he) && he.Status == http.StatusBadRequest && strings.Contains(he.Body, "parse error")
+}
+
 // ErrSeriesLimit is Loki refusing a metric query for more series than its
 // limits_config.max_query_series, 500 by default. An inner aggregation counts too.
 var ErrSeriesLimit = errors.New("loki: more series than limits_config.max_query_series")

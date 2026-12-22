@@ -435,17 +435,29 @@ func (c *Config) candidate(ctx context.Context, m measure, tpl string, samples, 
 	constant := !slices.ContainsFunc(lang.Positions, func(p rule.Position) bool { return p.Kind != "literal" })
 	lines, err := c.scalar(ctx, m.lc, c.volumeQuery("count_over_time", m.svc, m.field, lang.Regex, m.window), m.end)
 	if err != nil {
-		return analyze.Candidate{}, nil, fmt.Errorf("measuring %q: %w", tpl, err)
+		return c.unmeasured(m, tpl, lang, err)
 	}
 	bytes, err := c.scalar(ctx, m.lc, c.volumeQuery("bytes_over_time", m.svc, m.field, lang.Regex, m.window), m.end)
 	if err != nil {
-		return analyze.Candidate{}, nil, fmt.Errorf("measuring %q: %w", tpl, err)
+		return c.unmeasured(m, tpl, lang, err)
 	}
 	return analyze.Candidate{
 		Service: m.svc, Scope: map[string]string{c.Scope.LokiLabel: m.svc}, Template: tpl, Language: lang.Regex,
 		Structured: m.field != "", Field: m.field, Constant: constant, Samples: lang.Samples,
 		Lines: lines, Bytes: bytes, Window: m.window, Severities: levels, StreamLabels: m.streamLabels,
 	}, nil, nil
+}
+
+// unmeasured is a template whose volume could not be measured. A query Loki cannot parse skips only
+// that template, with the reason: every check of a rule queries Loki with its language, so it could
+// never be checked, and the other templates are measured with queries of their own. Anything else
+// stops the analysis.
+func (c *Config) unmeasured(m measure, tpl string, lang rule.Language, err error) (analyze.Candidate, *Skipped, error) {
+	if loki.Refused(err) {
+		return analyze.Candidate{}, &Skipped{Service: m.svc, Template: tpl, Samples: lang.Samples,
+			Reason: "Loki refused the query measuring its lines, so no rule over them can be checked: " + err.Error()}, nil
+	}
+	return analyze.Candidate{}, nil, fmt.Errorf("measuring %q: %w", tpl, err)
 }
 
 func (c *Config) scalar(ctx context.Context, lc *loki.Client, q string, at time.Time) (float64, error) {
