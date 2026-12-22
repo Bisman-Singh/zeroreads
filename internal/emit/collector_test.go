@@ -839,7 +839,7 @@ func TestSeverityGuardKeepsDefaults(t *testing.T) {
 	r := Rule{ID: "r-x", ScopeAttr: "service.name", ScopeValue: "a", Language: `\Ax\z`, Field: "msg"}
 	for _, configured := range [][]string{nil, {}, {"custom"}} {
 		cond := r.GuardedCondition(configured)
-		for _, k := range append(defaultSeverityKeys(), configured...) {
+		for _, k := range append(DefaultSeverityKeys(), configured...) {
 			if !strings.Contains(cond, `log.attributes["`+k+`"]`) || !strings.Contains(cond, `log.body["`+k+`"]`) {
 				t.Fatalf("configured %v: %s is not guarded:\n%s", configured, k, cond)
 			}

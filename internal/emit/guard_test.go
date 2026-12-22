@@ -71,6 +71,25 @@ func collectorGuard(t *testing.T, language string, cases []guardCase) {
 			putValue(lr.Attributes(), k, v)
 		}
 	}
+	kept := filterKept(t, m, ld)
+	want := 0
+	for i, c := range cases {
+		if kept[int64(i)] == c.removed {
+			t.Errorf("%q %v %v: kept=%v, want removed=%v", c.text, c.levels, c.values, kept[int64(i)], c.removed)
+		}
+		if c.removed {
+			want++
+		}
+	}
+	if got := measureRules(t, m, ld)["r-guard"]; got != want {
+		t.Errorf("measured %d, want %d: a guarded record is never counted as removable", got, want)
+	}
+}
+
+// filterKept runs the emitted filter processor over a copy of ld and returns the case numbers of the
+// records it keeps.
+func filterKept(t *testing.T, m map[string]any, ld plog.Logs) map[int64]bool {
+	t.Helper()
 	f := filterprocessor.NewFactory()
 	cfg := f.CreateDefaultConfig()
 	componentConfig(t, m, "processors", "filter/zeroreads", cfg)
@@ -98,18 +117,7 @@ func collectorGuard(t *testing.T, language string, cases []guardCase) {
 			}
 		}
 	}
-	want := 0
-	for i, c := range cases {
-		if kept[int64(i)] == c.removed {
-			t.Errorf("%q %v %v: kept=%v, want removed=%v", c.text, c.levels, c.values, kept[int64(i)], c.removed)
-		}
-		if c.removed {
-			want++
-		}
-	}
-	if got := measureRules(t, m, ld)["r-guard"]; got != want {
-		t.Errorf("measured %d, want %d: a guarded record is never counted as removable", got, want)
-	}
+	return kept
 }
 
 // heartbeats are records of one plain rule, each with one level field.

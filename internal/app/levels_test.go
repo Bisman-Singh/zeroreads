@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/Bisman-Singh/zeroreads/internal/source/loki"
@@ -26,5 +27,28 @@ func TestSampledRecordLevelsKeepNumbers(t *testing.T) {
 		if lines.levels[i] != want[i] {
 			t.Errorf("line %d: level %q, want %q", i, lines.levels[i], want[i])
 		}
+	}
+}
+
+// Loggers name the level field in many ways, and a line can carry several: a level of warning or
+// above in any of them is the line's level.
+func TestSampledLevelsOfCommonLoggers(t *testing.T) {
+	c := &Config{}
+	c.defaults()
+	entries := []loki.Entry{
+		{Line: `{"levelname":"ERROR","msg":"request done"}`},                                           // Python
+		{Line: `{"LogLevel":"Error","msg":"request done"}`},                                            // .NET
+		{Line: `{"@level":"error","msg":"request done"}`},                                              // hclog
+		{Line: `{"@l":"Error","msg":"request done"}`},                                                  // Serilog
+		{Line: `{"PRIORITY":"3","msg":"request done"}`},                                                // journald
+		{Line: `{"s":"E","msg":"request done"}`},                                                       // MongoDB
+		{Line: `{"s":3,"msg":"request done"}`},                                                         // three seconds
+		{Line: `{"levelname":"ERROR","msg":"x"}`, Labels: map[string]string{"detected_level": "info"}}, // one field of two
+		{Line: `{"msg":"request done"}`, Labels: map[string]string{"level": "info", "_level": "error"}},
+		{Line: `{"levelname":"INFO","msg":"request done"}`},
+	}
+	want := []string{"ERROR", "Error", "error", "Error", "3", "E", "", "ERROR", "error", "INFO"}
+	if got := c.templatedTexts(entries, "msg").levels; !slices.Equal(got, want) {
+		t.Fatalf("levels %q, want %q", got, want)
 	}
 }

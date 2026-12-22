@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/Bisman-Singh/zeroreads/internal/emit"
 	"github.com/Bisman-Singh/zeroreads/internal/source/grafana"
 
 	"go.yaml.in/yaml/v3"
@@ -316,7 +317,7 @@ func LoadConfig(path string) (*Config, error) {
 func (c *Config) defaults() {
 	c.Scope.defaults()
 	// Configured level fields add to the defaults: an empty or partial list must never hide a level.
-	for _, k := range []string{"level", "severity", "severity_text", "detected_level", "lvl", "loglevel", "log.level"} {
+	for _, k := range emit.DefaultSeverityKeys() {
 		if !slices.Contains(c.Scope.SeverityKeys, k) {
 			c.Scope.SeverityKeys = append(c.Scope.SeverityKeys, k)
 		}

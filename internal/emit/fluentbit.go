@@ -34,19 +34,26 @@ type FluentBitTarget struct {
 }
 
 func (t FluentBitTarget) severityKeys() [][]string {
+	return withDefaults(t.beside(DefaultSeverityKeys()), t.SeverityKeys, pathKey)
+}
+
+func pathKey(p []string) string { return strings.Join(p, "\x00") }
+
+// beside are the record paths of keys at the top level and beside every structured field.
+func (t FluentBitTarget) beside(keys []string) [][]string {
 	parents := [][]string{nil}
 	for _, svc := range slices.Sorted(maps.Keys(t.FieldKeys)) {
 		if fk := t.FieldKeys[svc]; len(fk) > 1 {
 			parents = append(parents, fk[:len(fk)-1])
 		}
 	}
-	var defaults [][]string
+	var out [][]string
 	for _, parent := range parents {
-		for _, k := range defaultSeverityKeys() {
-			defaults = append(defaults, append(append([]string(nil), parent...), k))
+		for _, k := range keys {
+			out = append(out, slices.Concat(parent, []string{k}))
 		}
 	}
-	return withDefaults(defaults, t.SeverityKeys, func(p []string) string { return strings.Join(p, "\x00") })
+	return withDefaults(out, nil, pathKey)
 }
 
 // FluentBitSampleThreshold is the integer below which the first 13 hex digits of the SHA-256 of a
@@ -191,20 +198,36 @@ func (t FluentBitTarget) tagFilters(rules []Rule, mode Mode) ([]any, error) {
 	return out, nil
 }
 
+// untag is a filter that takes the rule off a record whose string at key matches re. Modify conditions
+// only combine with AND, so each field is a filter of its own.
+func (t FluentBitTarget) untag(alias, key, re string) map[string]any {
+	return map[string]any{
+		"name": "modify", "alias": alias, "match": t.Match,
+		"condition": []any{"Key_value_matches " + key + " " + re},
+		"remove":    "zeroreads_rule",
+	}
+}
+
 // severityFilters untag a record whose level says warning or worse before anything counts or
-// removes it. Modify conditions only combine with AND, so each level field is its own filter.
+// removes it.
 func (t FluentBitTarget) severityFilters() ([]any, error) {
 	severe, err := dialect.Onigmo(SeverePattern)
 	if err != nil {
 		return nil, err
 	}
+	letter, err := dialect.Onigmo(severeLetter)
+	if err != nil {
+		return nil, err
+	}
 	var out []any
-	for i, k := range t.severityKeys() {
-		out = append(out, map[string]any{
-			"name": "modify", "alias": fmt.Sprintf("zeroreads_severe_%d", i), "match": t.Match,
-			"condition": []any{"Key_value_matches " + accessor(k) + " " + severe},
-			"remove":    "zeroreads_rule",
-		})
+	keys := t.severityKeys()
+	for i, k := range keys {
+		out = append(out, t.untag(fmt.Sprintf("zeroreads_severe_%d", i), accessor(k), severe))
+	}
+	for i, k := range t.beside([]string{LetterKey}) {
+		if !slices.ContainsFunc(keys, func(c []string) bool { return slices.Equal(c, k) }) {
+			out = append(out, t.untag(fmt.Sprintf("zeroreads_severe_letter_%d", i), accessor(k), letter))
+		}
 	}
 	return out, nil
 }
@@ -212,26 +235,48 @@ func (t FluentBitTarget) severityFilters() ([]any, error) {
 // levelText starts the record keys that hold level numbers as text while the number filters run.
 const levelText = "zeroreads_level_"
 
+// severeSeverityNumber matches an OpenTelemetry severity number of warning or above, 13 and up.
+const severeSeverityNumber = `\A(?:1[3-9]|[2-9][0-9]|[1-9][0-9]{2,})\z`
+
+// numberKeys are the level fields that can hold a number: every one but the defaults that only
+// loggers writing words use. type_converter logs an error for each string it is asked to convert, so
+// it is not asked about those.
+func (t FluentBitTarget) numberKeys() [][]string {
+	words := t.beside(wordSeverityKeys())
+	return slices.DeleteFunc(t.severityKeys(), func(k []string) bool {
+		return slices.ContainsFunc(words, func(w []string) bool { return slices.Equal(w, k) }) &&
+			!slices.ContainsFunc(t.SeverityKeys, func(c []string) bool { return slices.Equal(c, k) })
+	})
+}
+
 // severityNumberFilters untag a record whose level field holds a number of warning or above, such as
-// pino's 50. Modify conditions match strings only, so type_converter first copies each integer and
-// float level as text into a key of its own; those keys are removed before anything counts or removes.
+// pino's 50, or whose severity_number is 13 or more. Modify conditions match strings only, so
+// type_converter first copies each integer and float level as text into a key of its own; those keys
+// are removed before anything counts or removes.
 func (t FluentBitTarget) severityNumberFilters() ([]any, error) {
 	severe, err := dialect.Onigmo(SeverePattern)
 	if err != nil {
 		return nil, err
 	}
-	keys := t.severityKeys()
+	severeNumber, err := dialect.Onigmo(severeSeverityNumber)
+	if err != nil {
+		return nil, err
+	}
 	var ints, floats, checks []any
-	for i, k := range keys {
-		ints = append(ints, fmt.Sprintf("%s %s%d string", accessor(k), levelText, i))
-		floats = append(floats, fmt.Sprintf("%s %s%df string", accessor(k), levelText, i))
-		for _, key := range []string{fmt.Sprintf("%s%d", levelText, i), fmt.Sprintf("%s%df", levelText, i)} {
-			checks = append(checks, map[string]any{
-				"name": "modify", "alias": "zeroreads_severe_" + strings.TrimPrefix(key, "zeroreads_"), "match": t.Match,
-				"condition": []any{"Key_value_matches " + key + " " + severe},
-				"remove":    "zeroreads_rule",
-			})
-		}
+	check := func(key, re string) {
+		checks = append(checks, t.untag("zeroreads_severe_"+strings.TrimPrefix(key, "zeroreads_"), key, re))
+	}
+	for i, k := range t.numberKeys() {
+		whole, fraction := fmt.Sprintf("%s%d", levelText, i), fmt.Sprintf("%s%df", levelText, i)
+		ints = append(ints, accessor(k)+" "+whole+" string")
+		floats = append(floats, accessor(k)+" "+fraction+" string")
+		check(whole, severe)
+		check(fraction, severe)
+	}
+	for i, k := range t.beside([]string{"severity_number"}) {
+		key := fmt.Sprintf("%sn%d", levelText, i)
+		ints = append(ints, accessor(k)+" "+key+" string")
+		check(key, severeNumber)
 	}
 	out := []any{map[string]any{"name": "type_converter", "alias": "zeroreads_level_text", "match": t.Match, "int_key": ints, "float_key": floats}}
 	out = append(out, checks...)
@@ -257,11 +302,7 @@ func (t FluentBitTarget) severeLineFilters(rules []Rule) ([]any, error) {
 	}
 	var out []any
 	for i, a := range paths {
-		out = append(out, map[string]any{
-			"name": "modify", "alias": fmt.Sprintf("zeroreads_severe_line_%d", i), "match": t.Match,
-			"condition": []any{"Key_value_matches " + a + " " + severe},
-			"remove":    "zeroreads_rule",
-		})
+		out = append(out, t.untag(fmt.Sprintf("zeroreads_severe_line_%d", i), a, severe))
 	}
 	return out, nil
 }

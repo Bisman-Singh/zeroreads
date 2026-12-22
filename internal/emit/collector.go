@@ -47,11 +47,6 @@ type Target struct {
 	SeverityKeys []string
 }
 
-// defaultSeverityKeys are the level fields always checked.
-func defaultSeverityKeys() []string {
-	return []string{"level", "severity", "lvl", "loglevel", "log.level"}
-}
-
 // withDefaults returns defaults followed by the configured entries not among them. Configured level
 // fields only ever add to the guard: an empty or partial list must never switch it off.
 func withDefaults[T any](defaults, configured []T, key func(T) string) []T {
@@ -132,16 +127,9 @@ const SevereLinePattern = `(?i)\A[^\n]{0,64}?(?:` + WordStart + `(?:(?:` + level
 // record at warning or above, by a level field or by its text, is never measured as removable and
 // never removed.
 func (r Rule) GuardedCondition(keys []string) string {
-	keys = withDefaults(defaultSeverityKeys(), keys, sameString)
 	g := []string{r.Condition(), "not IsMatch(" + r.target() + ", " + ottlString(SevereLinePattern) + ")",
 		"log.severity_number < SEVERITY_NUMBER_WARN", "not IsMatch(log.severity_text, " + ottlString(SeverePattern) + ")"}
-	for _, k := range keys {
-		g = append(g, "not IsMatch(log.attributes["+ottlString(k)+"], "+ottlString(SeverePattern)+")")
-		if r.Field != "" {
-			g = append(g, "not IsMatch(log.body["+ottlString(k)+"], "+ottlString(SeverePattern)+")")
-		}
-	}
-	return strings.Join(g, " and ")
+	return strings.Join(append(g, r.fieldGuards(keys)...), " and ")
 }
 
 // Mode selects shadow (measure only) or enforce (measure and act).

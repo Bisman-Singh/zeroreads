@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Bisman-Singh/zeroreads/internal/analyze"
+	"github.com/Bisman-Singh/zeroreads/internal/emit"
 	"github.com/Bisman-Singh/zeroreads/internal/fetch"
 	"github.com/Bisman-Singh/zeroreads/internal/logql"
 	"github.com/Bisman-Singh/zeroreads/internal/pricing"
@@ -438,27 +440,44 @@ func (c *Config) templatedTexts(entries []loki.Entry, field string) templatedLin
 	return out
 }
 
-// levelOf reads a line's level from Loki's labels and structured metadata (dots become underscores
-// there) and, for structured records, from the record's own fields, where a number such as pino's 50
-// is read as its decimal text.
+// lokiName is a field's name as Loki stores it in a label or structured metadata: every character
+// that a label name cannot hold becomes an underscore.
+func lokiName(key string) string { return notLabel.ReplaceAllString(key, "_") }
+
+var notLabel = regexp.MustCompile(`[^a-zA-Z0-9_]`)
+
+// levelOf reads a line's level from Loki's labels and structured metadata and, for structured
+// records, from the record's own fields, where a number such as pino's 50 is read as its decimal text.
+// A line can carry several level fields: one at warning or above wins, as it does for the guard.
 func (c *Config) levelOf(e loki.Entry, record map[string]any) string {
+	first := ""
 	for _, k := range c.Scope.SeverityKeys {
-		if v := e.Labels[k]; v != "" {
-			return v
-		}
-		if v := e.Labels[strings.ReplaceAll(k, ".", "_")]; v != "" {
-			return v
-		}
-		switch v := record[k].(type) {
-		case string:
-			if v != "" {
+		for _, v := range valuesOf(k, e, record) {
+			if emit.SevereLevel(v) {
 				return v
 			}
-		case float64:
-			return strconv.FormatFloat(v, 'f', -1, 64)
+			first = cmp.Or(first, v)
 		}
 	}
-	return ""
+	for _, v := range valuesOf(emit.LetterKey, e, record) {
+		if emit.SevereLetterLevel(v) {
+			return v
+		}
+	}
+	return first
+}
+
+// valuesOf are the values of level field k on a line: its label, or the name Loki stores it under,
+// and a structured record's own field.
+func valuesOf(k string, e loki.Entry, record map[string]any) []string {
+	out := []string{e.Labels[k], e.Labels[lokiName(k)]}
+	switch v := record[k].(type) {
+	case string:
+		out = append(out, v)
+	case float64:
+		out = append(out, strconv.FormatFloat(v, 'f', -1, 64))
+	}
+	return slices.DeleteFunc(out, func(v string) bool { return v == "" })
 }
 
 // templates runs the embedded drain processor over the inputs twice: the first pass converges the

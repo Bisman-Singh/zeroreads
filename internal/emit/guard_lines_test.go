@@ -1,6 +1,10 @@
 package emit
 
-import "testing"
+import (
+	"fmt"
+	"slices"
+	"testing"
+)
 
 // anyLine matches every text, as a rule that a custom error_pattern let through could.
 const anyLine = `(?s)\A.*\z`
@@ -42,3 +46,33 @@ var consoleLines = []guardCase{
 }
 
 func TestCollectorGuardsConsoleLines(t *testing.T) { collectorGuard(t, anyLine, consoleLines) }
+
+// levelFields has a record at error and one at info for every default level field.
+func levelFields() []guardCase {
+	var out []guardCase
+	add := func(field string, v any, removed bool) {
+		out = append(out, guardCase{text: fmt.Sprintf("INFO heartbeat %d", len(out)), values: map[string]any{field: v}, removed: removed})
+	}
+	for _, k := range DefaultSeverityKeys() {
+		add(k, "ERROR", false)
+		add(k, "INFO", true)
+		add(k, "3", false)
+		add(k, "6", true)
+		if !slices.Contains(wordSeverityKeys(), k) {
+			add(k, 3, false)
+			add(k, 6, true)
+		}
+	}
+	add("level", "\x1b[31merror\x1b[39m", false) // winston's colorize over a JSON format
+	add("level", "\x1b[32minfo\x1b[39m", true)
+	add("s", "E", false)
+	add("s", "W", false)
+	add("s", "I", true)
+	add("s", 3, true) // three seconds
+	add("s", "3", true)
+	return out
+}
+
+func TestCollectorGuardsEveryLevelField(t *testing.T) {
+	collectorGuard(t, `\AINFO heartbeat [0-9]+\z`, levelFields())
+}
