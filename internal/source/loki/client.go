@@ -95,7 +95,7 @@ func (c *Client) send(ctx context.Context, method, path, contentType string, bod
 		return nil, err
 	}
 	if !res.OK() {
-		return nil, &HTTPError{Status: res.Status, Body: fetch.Excerpt(res.Body)}
+		return nil, &HTTPError{Status: res.Status, Body: res.Excerpt()}
 	}
 	out := res.Body
 	return out, nil

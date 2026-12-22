@@ -84,7 +84,7 @@ func (c *Client) do(ctx context.Context, org int64, path string, out any) error 
 		return err
 	}
 	if res.Status != http.StatusOK {
-		return &HTTPError{Path: path, Status: res.Status, Body: fetch.Excerpt(res.Body)}
+		return &HTTPError{Path: path, Status: res.Status, Body: res.Excerpt()}
 	}
 	body := res.Body
 	if err := json.Unmarshal(body, out); err != nil {

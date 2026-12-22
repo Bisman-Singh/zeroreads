@@ -65,7 +65,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 		return err
 	}
 	if !res.OK() {
-		return &HTTPError{Method: method, Path: path, Status: res.Status, Body: fetch.Excerpt(res.Body)}
+		return &HTTPError{Method: method, Path: path, Status: res.Status, Body: res.Excerpt()}
 	}
 	if out == nil {
 		return nil

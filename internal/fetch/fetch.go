@@ -5,12 +5,17 @@
 package fetch
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -38,10 +43,16 @@ var ErrRedirect = errors.New("fetch: redirect refused")
 type Response struct {
 	Status int
 	Body   []byte
+	// secrets are the credentials the request carried, which an excerpt never shows.
+	secrets []string
 }
 
 // OK reports a 2xx status.
 func (r Response) OK() bool { return r.Status/100 == 2 }
+
+// Excerpt is the start of a failed answer's body for an error message, without the credentials the
+// request carried: a server, or a proxy in front of it, can echo the request's headers back.
+func (r Response) Excerpt() string { return Excerpt(r.Body, r.secrets...) }
 
 // Do sends req with c and reads the answer. A GET is retried when the connection fails (not when it
 // times out: a query that took too long will again) or the answer is 429, 502, 503 or 504. Other
@@ -51,6 +62,7 @@ func Do(ctx context.Context, c *http.Client, req *http.Request) (Response, error
 	guarded.CheckRedirect = redirect
 	for attempt := 1; ; attempt++ {
 		res, retryAfter, err := once(&guarded, req.Clone(ctx))
+		res.secrets = credentials(req)
 		if attempt == attempts || !transient(req.Method, res.Status, err) {
 			return res, err
 		}
@@ -130,11 +142,45 @@ func parseRetryAfter(v string) time.Duration {
 	return -1
 }
 
+// credentials are the secrets a request carries in its Authorization header: the header's value, and
+// for basic auth the encoded pair, the decoded pair and the password.
+func credentials(req *http.Request) []string {
+	var out []string
+	for _, h := range req.Header.Values("Authorization") {
+		out = append(out, h)
+		scheme, value, ok := strings.Cut(h, " ")
+		if !ok {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		out = append(out, value)
+		if !strings.EqualFold(scheme, "Basic") {
+			continue
+		}
+		pair, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			continue // not a pair: the encoded value is redacted as it is
+		}
+		out = append(out, string(pair))
+		if _, password, ok := strings.Cut(string(pair), ":"); ok {
+			out = append(out, password)
+		}
+	}
+	return out
+}
+
+// redacted is what replaces a credential in an excerpt.
+const redacted = "[redacted]"
+
 // Excerpt is the start of a failed answer's body, for an error message: bodies can be whole HTML
-// pages or stack traces.
-func Excerpt(body []byte) string {
+// pages or stack traces. Every secret is replaced, as it is and as JSON or a URL would escape it,
+// before the body is cut, so no part of one is left at the cut.
+func Excerpt(body []byte, secrets ...string) string {
 	const n = 512
 	s := strings.TrimSpace(string(body))
+	for _, f := range secretForms(secrets) {
+		s = strings.ReplaceAll(s, f, redacted)
+	}
 	if len(s) <= n {
 		return s
 	}
@@ -143,4 +189,35 @@ func Excerpt(body []byte) string {
 		cut--
 	}
 	return s[:cut] + "..."
+}
+
+// secretForms are the secrets as they are and as JSON (with and without HTML escaping) and URLs
+// escape them, longest first, so a secret inside another is replaced as part of the longer one.
+func secretForms(secrets []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(f string) {
+		if f != "" && !seen[f] {
+			seen[f] = true
+			out = append(out, f)
+		}
+	}
+	for _, s := range secrets {
+		add(s)
+		add(jsonString(s, true))
+		add(jsonString(s, false))
+		add(url.QueryEscape(s))
+		add(url.PathEscape(s))
+	}
+	sort.SliceStable(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
+	return out
+}
+
+// jsonString is s as the contents of a JSON string, without the quotes.
+func jsonString(s string, escapeHTML bool) string {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(escapeHTML)
+	_ = enc.Encode(s) // a string always encodes
+	return strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(b.String()), `"`), `"`)
 }
