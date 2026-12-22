@@ -109,3 +109,12 @@ func TestReportMarksAcknowledgedGaps(t *testing.T) {
 	contains(t, all, "All are acknowledged in `policy.acknowledge`, so they block no rule.", "- `querylog-disabled`, acknowledged (")
 	lacks(t, all, blocks)
 }
+
+// A query log without a line has no oldest one to give the time of.
+func TestReportWithAnEmptyQueryLog(t *testing.T) {
+	rep := &Report{GeneratedAt: madeAt}
+	contains(t, Markdown(rep), "0 distinct queries from 0 lines, oldest none\n")
+	lacks(t, Markdown(rep), "0001-01-01")
+	rep.Evidence.QueryLogOldest = madeAt
+	contains(t, Markdown(rep), "oldest "+madeAt.Format(time.RFC3339)+"\n")
+}
