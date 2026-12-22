@@ -12,8 +12,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"runtime"
@@ -67,45 +69,75 @@ func releaseVersion(set string, info *debug.BuildInfo, ok bool) string {
 }
 
 func main() {
-	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
+	code := run(ctx, os.Args[1:], os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+// run runs one subcommand and returns the exit code.
+func run(ctx context.Context, args []string, stderr io.Writer) int {
+	if len(args) < 1 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
 	var err error
 	code := 0
-	switch os.Args[1] {
+	switch args[0] {
 	case "analyze":
-		err = runAnalyze(ctx, os.Args[2:])
+		err = runAnalyze(ctx, args[1:])
 	case "emit":
-		err = runEmit(os.Args[2:])
+		err = runEmit(args[1:])
 	case "verify":
-		code, err = runVerify(ctx, os.Args[2:])
+		code, err = runVerify(ctx, args[1:])
 	case "reconcile":
-		code, err = runReconcile(ctx, os.Args[2:])
+		code, err = runReconcile(ctx, args[1:])
 	case "rewrite":
-		code, err = runRewrite(ctx, os.Args[2:])
+		code, err = runRewrite(ctx, args[1:])
 	case "version", "-version", "--version":
 		fmt.Println(versionString())
 	case "help", "-h", "-help", "--help":
 		fmt.Print(usage)
 	default:
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+		fmt.Fprint(stderr, usage)
+		return 2
 	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "zeroreads:", app.Printable(err.Error()))
-		os.Exit(1)
+	var ue usageError
+	switch {
+	case errors.As(err, &ue):
+		fmt.Fprintln(stderr, "zeroreads:", app.Printable(err.Error()))
+		fmt.Fprint(stderr, usage)
+		return 2
+	case err != nil:
+		fmt.Fprintln(stderr, "zeroreads:", app.Printable(err.Error()))
+		return 1
 	}
-	os.Exit(code)
+	return code
+}
+
+// usageError is a command line that cannot mean what was intended; it exits 2.
+type usageError struct{ msg string }
+
+func (e usageError) Error() string { return e.msg }
+
+// parseFlags parses a subcommand's flags and refuses anything left over. A leftover argument is a flag
+// written the wrong way, such as "-apply false", which sets -apply and stops at "false"; ignoring it
+// would do what the flag was meant to prevent, or skip every flag after it.
+func parseFlags(fs *flag.FlagSet, args []string) error {
+	_ = fs.Parse(args) // every flag set exits 2 on a flag that does not parse
+	if fs.NArg() > 0 {
+		return usageError{fmt.Sprintf("%s: unexpected argument %q; write a flag's value as -name=value, such as -apply=false", fs.Name(), fs.Arg(0))}
+	}
+	return nil
 }
 
 func runAnalyze(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("analyze", flag.ExitOnError)
 	cfgPath := fs.String("c", "zeroreads.yaml", "config file")
 	out := fs.String("o", "zeroreads-out", "output directory")
-	_ = fs.Parse(args)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
 	cfg, err := app.LoadConfig(*cfgPath)
 	if err != nil {
 		return err
@@ -135,7 +167,9 @@ func runEmit(args []string) error {
 	format := fs.String("format", "collector", "collector (OpenTelemetry Collector config), vector (Vector config), fluentbit (Fluent Bit YAML) or policy (Telemetry Policy JSON)")
 	out := fs.String("o", "", "output file (default stdout)")
 	unguarded := fs.Bool("allow-no-severity-guard", false, "policy format only: emit although the format cannot keep warning and error records out of a rule")
-	_ = fs.Parse(args)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
 	if *format == "policy" {
 		// policy-go 1.12.1 treats a negated matcher on an absent field as no match, and the most
 		// restrictive policy wins, so "unless the level is warning or worse" cannot be expressed.
@@ -200,7 +234,9 @@ func runRewrite(ctx context.Context, args []string) (int, error) {
 	rulesPath := fs.String("rules", "", "rules.json from analyze")
 	out := fs.String("o", "zeroreads-rewrites", "directory for the rewritten objects")
 	apply := fs.Bool("apply", false, "write the rewritten objects back to Grafana and the Loki ruler")
-	_ = fs.Parse(args)
+	if err := parseFlags(fs, args); err != nil {
+		return 0, err
+	}
 	cfg, err := app.LoadConfig(*cfgPath)
 	if err != nil {
 		return 0, err
@@ -252,7 +288,9 @@ func runVerify(ctx context.Context, args []string) (int, error) {
 	deployed := fs.String("deployed", "", "the pipeline config actually deployed, checked against what emit produces")
 	drift := fs.Bool("drift", true, "report template traffic each rule no longer covers")
 	jsonOut := fs.String("json", "", "write the full verify result as JSON here")
-	_ = fs.Parse(args)
+	if err := parseFlags(fs, args); err != nil {
+		return 0, err
+	}
 	cfg, err := app.LoadConfig(*cfgPath)
 	if err != nil {
 		return 0, err
@@ -373,7 +411,9 @@ func runReconcile(ctx context.Context, args []string) (int, error) {
 	afterS := fs.String("after", "", "START,END of a window after enforcement (RFC3339)")
 	tol := fs.Float64("tolerance", 0.05, "allowed difference of a sample rule's kept share")
 	out := fs.String("o", "", "write the result as JSON here")
-	_ = fs.Parse(args)
+	if err := parseFlags(fs, args); err != nil {
+		return 0, err
+	}
 	cfg, err := app.LoadConfig(*cfgPath)
 	if err != nil {
 		return 0, err
