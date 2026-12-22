@@ -193,6 +193,11 @@ func numericDate(s string, _ time.Time) string {
 			return s[m[2]:m[7]]
 		}
 	}
+	return dayMonthYearDate(s)
+}
+
+// dayMonthYearDate is the first date that ends in its year and whose month or day is fixed.
+func dayMonthYearDate(s string) string {
 	for _, m := range dayMonthYear.FindAllStringSubmatchIndex(s, -1) {
 		a, sep1, b, sep2, y := s[m[2]:m[3]], s[m[4]:m[5]], s[m[6]:m[7]], s[m[8]:m[9]], s[m[10]:m[11]]
 		if sep1 != sep2 || (sep1 == "." && (len(a) != 2 || len(b) != 2)) || !fits(y, 1970, 2099) {
