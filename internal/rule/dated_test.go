@@ -41,6 +41,81 @@ func TestDatedFindsFixedDates(t *testing.T) {
 	}
 }
 
+// Forms a version or a number shares count as a date when they are recent and stand where a date does.
+func TestDatedFindsDatesThatLookLikeVersions(t *testing.T) {
+	cases := []struct{ language, want string }{
+		{`\A2026\.12\.22 08:14:[0-9]{2} INFO worker done\z`, "2026.12.22"},
+		{`\A2026\.12\.22 worker done\z`, "2026.12.22"},
+		{`\Adate=2026\.12\.22 worker done\z`, "2026.12.22"},
+		{`\Awrote index logs-2026\.12\.22 ok\z`, "2026.12.22"},
+		{`\Awrote index "logs-app1-2026\.12\.21"\z`, "2026.12.21"},
+		{`\Awrote index logs-2026\.12\.2[0-9]\z`, "2026.12.2#"},
+		{`\Awrote index logs-[a-z]{3,9}-2026\.12\.22\.\z`, "2026.12.22"},
+		{`\Arolled over to logs-2026\.12\.22-000001\z`, "2026.12.22"},
+		{`\Arotated app-20261222\.log\z`, "20261222"},
+		{`\Arotated app-20261222\.log\.gz now\z`, "20261222"},
+		{`\Arotated app\.log\.20261222 now\z`, "20261222"},
+		{`\Arotated app_20261222-0814[0-9]{2}\.\z`, "20261222"},
+		{`\Awrote (?:logs-20261221|logs-20261222) ok\z`, "2026122#"},
+		{`\A20261222 08:14:[0-9]{2}\.[0-9]{3} worker done\z`, "20261222"},
+		{`\Abackup 2026_12_22 done\z`, "2026_12_22"},
+		{`\Apartition events_2026_12_22 ready\z`, "2026_12_22"},
+		{`\Ats=2026-356T08:[0-9]{2}:[0-9]{2}Z done\z`, "2026-356"},
+		{`\Ats=2026-35[0-9]T08:14Z done\z`, "2026-35#"},
+	}
+	for _, c := range cases {
+		if got := Dated(c.language, at); got != c.want {
+			t.Errorf("Dated(%s) = %q, want %q", c.language, got, c.want)
+		}
+	}
+}
+
+// Near misses: versions, builds, IDs and dates of another time, any of which recurs.
+func TestDatedLeavesVersionsAndNumbersAlone(t *testing.T) {
+	for _, language := range []string{
+		`\Aapp 2026\.12\.1 started\z`,
+		`\Aapp-2026\.12\.1 started\z`,
+		`\Aapp 2026\.12\.22 started\z`,
+		`\Aapp v2026\.12\.22 started\z`,
+		`\Aapp version=2026\.12\.22 started\z`,
+		`\Arelease-2026\.12\.22 deployed\z`,
+		`\Arelease 2026\.12\.22 08:14:[0-9]{2}\z`,
+		`\Apulled registry/app:2026\.12\.22\z`,
+		`\Aapp-2026\.12\.22-rc1 started\z`,
+		`\Aapp-2026\.12\.22\.1 started\z`,
+		`\Aapp-2026\.12\.22\+build started\z`,
+		`\Ainstalled app-2026\.12\.22\.tar\.gz\z`,
+		`\Ainstalled app-2026\.12\.22-py3\.whl\z`,
+		`\Aapp-2026\.06\.01 started\z`,
+		`\Aapp-2026\.13\.22 started\z`,
+		`\Aapp-2026\.12\.[0-9]{1,3} started\z`,
+		`\Aapp-[0-9]{4}\.12\.22 started\z`,
+		`\Aaddress 10\.2026\.12\.22\z`,
+		`\Aorder 20261222 placed\z`,
+		`\Aorder id=20261222 placed\z`,
+		`\Aorder-20269999 placed\z`,
+		`\Aorder-20251222 placed\z`,
+		`\Aorder-[0-9]{8} placed\z`,
+		`\Aorder-202612[0-9]{2} placed\z`,
+		`\Aorder-120261222 placed\z`,
+		`\Aorder-202612220 placed\z`,
+		`\Aorder-20261222a placed\z`,
+		`\Abuild-20261222 started\z`,
+		`\Areq 9f2e-20261222abcd done\z`,
+		`\Amigration 2026_12_22_081422_create_users ran\z`,
+		`\Asize 1_2026_12_22 bytes\z`,
+		`\Asize 2026_12_225 bytes\z`,
+		`\Ainvoice 2026-356 paid\z`,
+		`\ACVE-2026-356 fixed\z`,
+		`\Ats=2026-399T08:14Z done\z`,
+		`\Ats=2026-[0-9]{3}T08:14Z done\z`,
+	} {
+		if got := Dated(language, at); got != "" {
+			t.Errorf("Dated(%s) = %q, want no fixed date", language, got)
+		}
+	}
+}
+
 func TestDatedLeavesNumbersAlone(t *testing.T) {
 	for _, language := range []string{
 		`\Astarting zeroreads v0\.1\.3 go1\.27\.5 drain v0\.161\.0\z`,

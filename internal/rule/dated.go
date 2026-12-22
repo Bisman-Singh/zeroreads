@@ -22,7 +22,7 @@ func Dated(language string, at time.Time) string {
 		return "" // not a language analyze writes; the emitters refuse it
 	}
 	s := shapeOf(re)
-	for _, find := range []func(string, time.Time) string{numericDate, namedMonthDate, klogDate, epochTime} {
+	for _, find := range []func(string, time.Time) string{numericDate, ordinalDate, namedMonthDate, klogDate, versionLikeDate, epochTime} {
 		if d := find(s, at); d != "" {
 			return strings.ReplaceAll(d, string(moreDigits), string(anyDigit))
 		}
@@ -210,6 +210,105 @@ func dayMonthYearDate(s string) string {
 		}
 	}
 	return ""
+}
+
+// 2026-356T08:14, the ISO 8601 ordinal date, only with its time: without one it reads as a ticket or
+// invoice number.
+var ordinal = regexp.MustCompile(`(?:^|[^0-9#~A-Za-z_-])(` + shapeD + `{4})-([0-9]{2}` + shapeD + `)T` + shapeD + `{2}:?` + shapeD + `{2}`)
+
+// ordinalDate is the first ordinal date fixed to at most ten days.
+func ordinalDate(s string, _ time.Time) string {
+	for _, m := range ordinal.FindAllStringSubmatchIndex(s, -1) {
+		if fits(s[m[2]:m[3]], 1970, 2099) && fits(s[m[4]:m[5]], 1, 366) {
+			return s[m[2]:m[5]]
+		}
+	}
+	return ""
+}
+
+// Dates a version, a build or a plain number can look like: 2026.12.22, 2026_12_22 and 20261222.
+var versionLike = regexp.MustCompile(shapeD + `{4}([._]?)` + shapeD + `{2}([._]?)` + shapeD + `{2}`)
+
+var (
+	// timeAfter is a time of day right after a date.
+	timeAfter = regexp.MustCompile(`\A[ T_-]` + shapeD + `{2}:` + shapeD + `{2}`)
+	// nameAfter is what may follow a date in the name of an index or a file of data: the end of the
+	// name, a data file's extension, or a rollover number or time. A package's extension, a fourth
+	// number or a suffix such as -rc1 makes it a version.
+	nameAfter = regexp.MustCompile(`\A(?:$|[^0-9#~A-Za-z_.+\x00-]|\.(?:$|[^0-9#~A-Za-z_\x00])|` +
+		`\.(?:log|json|jsonl|ndjson|txt|csv|tsv|sql|dump|bak|parquet|gz|zst)(?:$|[^0-9A-Za-z_])|` +
+		`-(?:` + shapeD + `{4}|` + shapeD + `{6})(?:$|[^0-9#~A-Za-z_\x00]))`)
+	// nameBefore is a name a date is joined to, such as logs- or app.log. before it.
+	nameBefore = regexp.MustCompile(`(?:[A-Za-z][0-9#~]*[_-]|\x00[_-]|\.log\.)$`)
+	// keyBefore is a field whose value is a date.
+	keyBefore = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:date|day|time|timestamp|ts)["']?[=:] ?["']?$`)
+	// versionBefore is a word that makes what follows a version.
+	versionBefore = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:v|ver|version|rel|release|build|tag|rev|revision|patch)["']?[ =:_-]*["']?$`)
+)
+
+// versionLikeDays is how far before at such a date may lie. The lines were sampled just before at, so
+// a date in them is a recent one, and most versions and numbers are not.
+const versionLikeDays = 7
+
+// versionLikeDate is the first date in a form a version or number shares, told from one by a date of
+// the last days and by what stands around it.
+func versionLikeDate(s string, at time.Time) string {
+	for _, m := range versionLike.FindAllStringSubmatchIndex(s, -1) {
+		d, sep := s[m[0]:m[1]], s[m[2]:m[3]]
+		if sep != s[m[4]:m[5]] || !recentDate(d, sep, at) {
+			continue
+		}
+		before, after := s[:m[0]], s[m[1]:]
+		if versionBefore.MatchString(before) || joinsNumber(before) {
+			continue
+		}
+		if timeAfter.MatchString(after) {
+			return d
+		}
+		named := nameBefore.MatchString(before) || keyBefore.MatchString(before)
+		starts := before == "" || before == string(edge)
+		alone := sep == "." && starts || sep == "_" && !strings.HasSuffix(before, "_") && !strings.HasSuffix(before, "-")
+		if (named || alone) && nameAfter.MatchString(after) {
+			return d
+		}
+	}
+	return ""
+}
+
+// joinsNumber reports whether what follows before continues a number, a word or a dotted name.
+func joinsNumber(before string) bool {
+	if strings.HasSuffix(before, ".log.") {
+		return false
+	}
+	return joined.MatchString(before)
+}
+
+var joined = regexp.MustCompile(`[0-9#~A-Za-z.]$`)
+
+// recentDate reports whether d, a year, month and day joined by sep, can be one of the last days
+// before at. Its year and month must be fixed, and the first digit of its day when nothing separates
+// them, or most eight-digit numbers of one length would do.
+func recentDate(d, sep string, at time.Time) bool {
+	day := len(d) - 2
+	if !fixed(d[:4]) || !fixed(d[day-len(sep)-2:day-len(sep)]) || sep == "" && !fixed(d[day:day+1]) {
+		return false
+	}
+	for back := -1; back <= versionLikeDays; back++ {
+		if sameDigits(d, at.AddDate(0, 0, -back).UTC().Format("2006"+sep+"01"+sep+"02")) {
+			return true
+		}
+	}
+	return false
+}
+
+// sameDigits reports whether text fits a shape of the same length, where # is any digit.
+func sameDigits(shape, text string) bool {
+	for i := range len(shape) {
+		if shape[i] != text[i] && shape[i] != anyDigit {
+			return false
+		}
+	}
+	return true
 }
 
 // month is an English month name, short or long, as log timestamps write it.
