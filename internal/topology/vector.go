@@ -124,3 +124,53 @@ func (c *VectorConfig) VectorDownstream(id string) (map[string][]string, []strin
 	sort.Strings(derived)
 	return sinks, derived, nil
 }
+
+// vectorPassThrough are the transform types that only drop, sample or route events: an event that
+// leaves one is the event that entered it.
+var vectorPassThrough = map[string]bool{"filter": true, "route": true, "exclusive_route": true, "sample": true, "throttle": true, "dedupe": true}
+
+// VectorRewrites returns the transforms after component id, on the way to any sink, that can change
+// an event: what they send on is not the event the rules matched at id, so the evidence, which
+// describes what is stored, no longer describes it. log_to_metric transforms are left to
+// VectorDownstream, a remap whose program is empty or only "." changes nothing, and any other type,
+// unknown ones included, can change the event.
+func (c *VectorConfig) VectorRewrites(id string) ([]string, error) {
+	if _, ok := c.Sources[id]; !ok {
+		if _, ok := c.Transforms[id]; !ok {
+			return nil, fmt.Errorf("topology: vector component %s not found", id)
+		}
+	}
+	var out []string
+	seen := map[string]bool{}
+	var walk func(from string)
+	walk = func(from string) {
+		ts, _ := c.Consumers(from)
+		for _, t := range ts {
+			if seen[t] {
+				continue
+			}
+			seen[t] = true
+			if c.mayRewrite(c.Transforms[t]) {
+				out = append(out, t)
+			}
+			walk(t)
+		}
+	}
+	walk(id)
+	sort.Strings(out)
+	return out, nil
+}
+
+func (c *VectorConfig) mayRewrite(t map[string]any) bool {
+	typ, _ := t["type"].(string)
+	switch {
+	case typ == "log_to_metric" || vectorPassThrough[typ]:
+		return false
+	case typ == "remap":
+		src, isString := t["source"].(string)
+		_, hasFile := t["file"]
+		_, hasFiles := t["files"]
+		return !isString || hasFile || hasFiles || (strings.TrimSpace(src) != "" && strings.TrimSpace(src) != ".")
+	}
+	return true
+}

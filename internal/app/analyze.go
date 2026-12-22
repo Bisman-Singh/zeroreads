@@ -936,6 +936,7 @@ type destinations struct {
 	derived    []string          // components that turn the lines into another signal
 	exempt     map[string]string // derived components the config accepts, with the reason
 	derivedWhy string            // what a derived component does to the lines
+	rewrites   []string          // components after the enforcement point that can change the lines
 }
 
 // gaps records every destination the evidence covers (the analysed Loki, a connected OpenSearch,
@@ -962,6 +963,11 @@ func (d destinations) gaps(rep *Report) []analyze.Gap {
 			continue
 		}
 		gaps = append(gaps, analyze.Gap{Source: d.runtime, Origin: x, Key: "derived:" + x, Reason: x + " " + d.derivedWhy})
+	}
+	for _, x := range d.rewrites {
+		gaps = append(gaps, analyze.Gap{Source: d.runtime, Origin: x, Key: "rewrite:" + x,
+			Reason: x + " runs after the enforcement point and can change the lines, so the stored lines the evidence describes may not be the lines the rules match; " +
+				"move the enforcement point after it, or acknowledge if it never changes the text"})
 	}
 	return gaps
 }
@@ -1023,12 +1029,16 @@ func (c *Config) vectorDestinations() (destinations, error) {
 	if err != nil {
 		return destinations{}, err
 	}
+	rewrites, err := vc.VectorRewrites(c.Vector.After)
+	if err != nil {
+		return destinations{}, err
+	}
 	sinks := map[string]string{}
 	for id, path := range reach {
 		sinks[id] = strings.Join(path, " > ")
 	}
 	return destinations{runtime: "vector", sinks: sinks, configured: c.Vector.Sinks, derived: derived, exempt: c.Vector.Derived,
-		derivedWhy: "turns these logs into metrics; removing lines changes them"}, nil
+		derivedWhy: "turns these logs into metrics; removing lines changes them", rewrites: rewrites}, nil
 }
 
 func (c *Config) fluentBitDestinations() (destinations, error) {
@@ -1044,10 +1054,14 @@ func (c *Config) fluentBitDestinations() (destinations, error) {
 	if err != nil {
 		return destinations{}, err
 	}
+	rewrites, err := fc.FluentBitRewrites(c.FluentBit.Match, c.FluentBit.After)
+	if err != nil {
+		return destinations{}, err
+	}
 	sinks := map[string]string{}
 	for id, plugin := range outs {
 		sinks[id] = id + " (" + plugin + ")"
 	}
 	return destinations{runtime: "fluentbit", sinks: sinks, configured: c.FluentBit.Sinks, derived: derived, exempt: c.FluentBit.Derived,
-		derivedWhy: "re-emits or counts these records after the enforcement point"}, nil
+		derivedWhy: "re-emits or counts these records after the enforcement point", rewrites: rewrites}, nil
 }

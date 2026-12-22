@@ -126,3 +126,48 @@ func (c *FluentBitConfig) FluentBitDownstream(match, after string) (outputs map[
 	sort.Strings(derived)
 	return outputs, derived, nil
 }
+
+// fluentBitPassThrough are the filters that only drop or check records: a record that leaves one is
+// the record that entered it.
+var fluentBitPassThrough = map[string]bool{"grep": true, "throttle": true, "expect": true}
+
+// FluentBitRewrites returns what can change the records tagged by match after the filter aliased
+// after: every later filter that can receive them, other than one that only drops or checks records
+// and the re-emitting and counting ones FluentBitDownstream reports, and the log processors of every
+// output that can receive them. What they pass on is not the record the rules matched, so the
+// evidence, which describes what is stored, no longer describes it.
+func (c *FluentBitConfig) FluentBitRewrites(match, after string) ([]string, error) {
+	start := 0
+	if after != "" {
+		start = -1
+		for i, f := range c.Filters {
+			if f["alias"] == after {
+				start = i + 1
+			}
+		}
+		if start < 0 {
+			return nil, fmt.Errorf("topology: no filter with alias %s", after)
+		}
+	}
+	tags := automaton.Glob(match)
+	receives := func(m map[string]any) bool {
+		re, ok := tagMatcher(m)
+		return !ok || intersects(tags, re)
+	}
+	var out []string
+	for i, f := range c.Filters[start:] {
+		name, _ := f["name"].(string)
+		name = strings.ToLower(name)
+		if fluentBitPassThrough[name] || name == "rewrite_tag" || name == "log_to_metrics" || !receives(f) {
+			continue
+		}
+		out = append(out, ID(f, start+i))
+	}
+	for i, o := range c.Outputs {
+		if p := asMap(o["processors"]); len(asList(p["logs"])) > 0 && receives(o) {
+			out = append(out, ID(o, i)+" processors")
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
