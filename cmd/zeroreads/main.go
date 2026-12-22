@@ -36,8 +36,11 @@ const usage = `usage:
   zeroreads reconcile -c zeroreads.yaml -rules RULES.json -before START,END -after START,END [-tolerance 0.05] [-o OUT.json]
   zeroreads version
 
-exit codes: 0 success, 1 error, 2 usage, 3 verify found a rule no longer safe or the deployed
-configuration differs, 4 reconcile found a mismatch, 5 rewrite could not rewrite every object
+analyze only reads. emit, rewrite, verify and reconcile serve removal, which is experimental.
+
+exit codes: 0 success, 1 error, or verify could not read some evidence and found no rule unsafe,
+2 usage, 3 verify found a rule no longer safe or the deployed configuration differs, 4 reconcile
+found a mismatch, 5 rewrite could not rewrite every object
 `
 
 // version is the release version, set when the release is built (-X main.version=...).
