@@ -100,15 +100,15 @@ const levelWords = `warn|warning|wrn|err|error|eror|erro|fatal|fata|ftl|crit|cri
 // such as W1221 10:02:11, Telegraf's W! and E!, or a logfmt level of 40, 50 or 60.
 const SeverePrefix = `[wef]\d{4} \d\d:\d\d:\d\d|[we]! |(?:level|lvl|severity|loglevel|levelno)="?[456]0\b`
 
-// SevereLetter is a level in brackets as a single letter, such as [E].
-const SevereLetter = `\[[wef]\]`
+// SevereLetter is a level in brackets as a single capital, such as [E]; buf[e] is an index.
+const SevereLetter = `\[(?-i:[WEF])\]`
 
 // SevereNames are, between a WordStart and a WordEnd, what makes a line a warning or worse wherever
 // it stands: an exception named by its class, such as NullPointerException, TypeError or
 // DeprecationWarning; a Python traceback; a process that crashed or was killed. A class name starts
 // with a capital, so NOERROR and isError are none.
 const SevereNames = `(?-i:[A-Z][A-Za-z0-9]*(?:Exception|Error|Warning))` +
-	`|traceback|segfault|segmentation fault|core dumped|killed by signal|signal: killed|oom-?kill(?:ed|er)?|out of memory`
+	`|traceback \(most recent call last|segfault|segmentation fault|core dumped|killed by signal|signal: killed|oom-?kill(?:ed|er)?|out of memory`
 
 // SevereAnywhere is the same for text that needs no WordStart: a level word right after a colour code,
 // the kernel's level prefix such as <3>, which only starts a line, and SevereJSONLevel.

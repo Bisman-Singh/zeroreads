@@ -81,6 +81,8 @@ func TestOrdinaryLinesStayRemovable(t *testing.T) {
 		"level=info msg=ok",
 		"0 terrors, 12 mirrored",
 		"onerror handler registered",
+		"input value buf[e] set to 12",
+		"traceback sampling at 10 percent",
 	} {
 		if r := decideLine(t, line); r.Action != "aggregate" {
 			t.Errorf("%q: action %s, blockers %v", line, r.Action, r.Blockers)
