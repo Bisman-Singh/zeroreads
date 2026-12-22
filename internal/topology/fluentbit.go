@@ -59,8 +59,14 @@ func ID(m map[string]any, i int) string {
 }
 
 // tagMatcher returns the plugin's tag language as an anchored RE2 pattern. ok is false when it cannot
-// be modelled, in which case callers must assume it matches every tag.
+// be modelled, in which case callers must assume it matches every tag. A pattern with an environment
+// variable, which Fluent Bit replaces before reading it, can be any pattern.
 func tagMatcher(m map[string]any) (string, bool) {
+	for _, k := range []string{"match", "match_regex"} {
+		if v, _ := m[k].(string); strings.Contains(v, "${") {
+			return "", false
+		}
+	}
 	if re, ok := m["match_regex"].(string); ok && re != "" {
 		if _, err := regexp.Compile(re); err != nil {
 			return "", false

@@ -43,8 +43,19 @@ func section(m map[string]any, k string) map[string]map[string]any {
 	return out
 }
 
+// inputs are a component's input references. Vector replaces environment variables in its
+// configuration before reading it, so a reference with one can name any component: refused.
 func (c *VectorConfig) inputs(comp map[string]any) ([]string, error) {
-	return stringList(comp["inputs"])
+	in, err := stringList(comp["inputs"])
+	if err != nil {
+		return nil, err
+	}
+	for _, ref := range in {
+		if strings.Contains(ref, "$") {
+			return nil, fmt.Errorf("input %q names an environment variable, which is not expanded here; give the configuration with it expanded", ref)
+		}
+	}
+	return in, nil
 }
 
 // consumes reports whether an input reference selects component id: exact, a named output of it

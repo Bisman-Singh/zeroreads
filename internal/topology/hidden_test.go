@@ -49,3 +49,29 @@ service:
 		}
 	}
 }
+
+// Vector and Fluent Bit replace ${VAR} in their configuration before reading it, so a reference
+// written with a variable can name any component or tag. Taken literally it names none, and a sink
+// or output behind it seemed to receive nothing.
+func TestEnvironmentVariablesAreNotTakenLiterally(t *testing.T) {
+	if _, err := LoadVector([]byte(`
+sources: {in: {type: stdin}}
+transforms: {prep: {type: remap, inputs: [in], source: ""}}
+sinks: {loki: {type: loki, inputs: [prep]}, s3: {type: aws_s3, inputs: ["${UPSTREAM}"]}}
+`)); err == nil || !strings.Contains(err.Error(), "s3") {
+		t.Errorf("vector: %v", err)
+	}
+	f, err := LoadFluentBit([]byte(`
+pipeline:
+  filters: [{name: modify, alias: prep, match: "kube.*"}]
+  outputs:
+    - {name: loki, alias: loki, match: "kube.*"}
+    - {name: s3, alias: archive, match: "${ARCHIVE_TAGS}"}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outs, _, _ := f.FluentBitDownstream("kube.*", "prep"); outs["archive"] == "" {
+		t.Errorf("fluent bit: an output matching ${ARCHIVE_TAGS} may receive the records: %v", outs)
+	}
+}
