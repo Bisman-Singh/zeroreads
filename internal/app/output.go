@@ -647,6 +647,9 @@ func StepSummary(res *VerifyResult, total int) string {
 			fmt.Fprintf(&b, "  - %s\n", Code(r))
 		}
 	}
+	if len(res.Violations) > 0 {
+		b.WriteString(revertSummary(res.Keep))
+	}
 	if len(res.Unchecked) > 0 {
 		if len(res.Violations) > 0 {
 			b.WriteString("\nThe other rules could not be fully checked:\n\n")

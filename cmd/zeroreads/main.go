@@ -408,6 +408,9 @@ func runVerify(ctx context.Context, args []string) (int, error) {
 	} else {
 		fmt.Printf("verify: %d of %d rules must be reverted; %d remain safe\n", len(res.Violations), len(rf.Rules), len(res.Keep.Rules))
 	}
+	if err := printRevert(os.Stdout, res, *out); err != nil {
+		return 0, err
+	}
 	if *out == "-" {
 		if err := printKeep(os.Stdout, shown); err != nil {
 			return 0, err
