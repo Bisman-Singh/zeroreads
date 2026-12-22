@@ -90,7 +90,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	case "analyze":
 		err = runAnalyze(ctx, args[1:])
 	case "emit":
-		err = runEmit(args[1:])
+		err = runEmit(args[1:], stderr)
 	case "verify":
 		code, err = runVerify(ctx, args[1:])
 	case "reconcile":
@@ -162,7 +162,7 @@ func runAnalyze(ctx context.Context, args []string) error {
 	return nil
 }
 
-func runEmit(args []string) error {
+func runEmit(args []string, stderr io.Writer) error {
 	fs := flag.NewFlagSet("emit", flag.ExitOnError)
 	cfgPath := fs.String("c", "zeroreads.yaml", "config file")
 	rulesPath := fs.String("rules", "", "rules.json from analyze")
@@ -199,7 +199,7 @@ func runEmit(args []string) error {
 		return err
 	}
 	if *format == "policy" {
-		return emitPolicies(rf, *out)
+		return emitPolicies(rf, *out, stderr)
 	}
 	emitter := map[string]func(*app.Config, *app.RulesFile, emit.Mode) ([]byte, error){
 		"collector": app.EmitCollector, "vector": app.EmitVector, "fluentbit": app.EmitFluentBit}[*format]
@@ -210,8 +210,8 @@ func runEmit(args []string) error {
 	return writeOutput(*out, b)
 }
 
-// emitPolicies writes the rules as Telemetry Policies and says which could not be.
-func emitPolicies(rf *app.RulesFile, out string) error {
+// emitPolicies writes the rules as Telemetry Policies and says on stderr which could not be.
+func emitPolicies(rf *app.RulesFile, out string, stderr io.Writer) error {
 	scratch, err := os.MkdirTemp("", "zeroreads-policy")
 	if err != nil {
 		return err
@@ -222,9 +222,9 @@ func emitPolicies(rf *app.RulesFile, out string) error {
 		return err
 	}
 	for _, s := range skips {
-		fmt.Fprintf(os.Stderr, "not emitted as a policy: %s: %s\n", s.RuleID, app.Printable(s.Reason))
+		fmt.Fprintf(stderr, "not emitted as a policy: %s: %s\n", s.RuleID, app.Printable(s.Reason))
 	}
-	fmt.Fprintf(os.Stderr, "policies verified against %s\n", emit.PolicyRuntime)
+	fmt.Fprintf(stderr, "policies verified against %s\n", emit.PolicyRuntime)
 	return writeOutput(out, b)
 }
 
