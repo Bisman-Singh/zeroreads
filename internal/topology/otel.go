@@ -5,6 +5,7 @@ package topology
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -46,7 +47,10 @@ func Load(files ...[]byte) (*Config, error) {
 	}
 	service := asMap(merged["service"])
 	for id, raw := range asMap(service["pipelines"]) {
-		pm := asMap(raw)
+		pm, ok := raw.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("topology: pipeline %s is %q, not a pipeline; configuration providers such as ${file:...} are not expanded, so give the expanded configuration", id, fmt.Sprint(raw))
+		}
 		p := Pipeline{ID: id, Signal: strings.SplitN(id, "/", 2)[0]}
 		var err error
 		if p.Receivers, err = stringList(pm["receivers"]); err != nil {
@@ -67,6 +71,21 @@ func Load(files ...[]byte) (*Config, error) {
 }
 
 func (c *Config) check() error {
+	received := map[string]bool{}
+	for _, p := range c.Pipelines {
+		for _, r := range p.Receivers {
+			received[r] = true
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(c.Pipelines)) {
+		for _, e := range c.Pipelines[id].Exporters {
+			if _, isConn := c.Connectors[e]; isConn && !received[e] {
+				// The collector refuses this, so the pipeline it feeds is in a part of the configuration
+				// not given here, and so are the exporters behind it.
+				return fmt.Errorf("topology: connector %s is an exporter of pipeline %s but no pipeline receives from it; give the whole configuration", e, id)
+			}
+		}
+	}
 	for id, p := range c.Pipelines {
 		for _, r := range p.Receivers {
 			if _, ok := c.Receivers[r]; !ok {
