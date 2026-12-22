@@ -247,20 +247,21 @@ func SinkKind(exporterID string) string {
 	return "other"
 }
 
-// collectorPassThrough are the processor types that pass every log record on with its body and its
-// resource attributes as they were, as their sources at the tested Collector release show: batch
-// regroups records and memory_limiter refuses whole batches, k8sattributes only sets resource
-// attributes that are missing or empty, and drain only adds log attributes.
-var collectorPassThrough = map[string]bool{"batch": true, "memory_limiter": true, "k8sattributes": true, "drain": true}
+// collectorPassThrough are the processor types that pass a log record on with its body and its
+// resource attributes as they were, or not at all, as their sources at the tested Collector release
+// show: batch regroups records, memory_limiter refuses whole batches and filter drops records,
+// k8sattributes only sets resource attributes that are missing or empty, and drain only adds log
+// attributes.
+var collectorPassThrough = map[string]bool{"batch": true, "memory_limiter": true, "filter": true, "k8sattributes": true, "drain": true}
 
 // Rewrites returns the processors that can change a record after processor index after of pipeline,
 // -1 meaning straight after the receivers, there and in every pipeline of the same signal the records
 // reach through connectors: what they pass on is not the record the rules matched, so the evidence,
 // which describes what is stored, may not describe it. scope is the resource attribute rules are
 // scoped by. resource and resourcedetection change only resource attributes, so they pass when they
-// cannot change scope: no action of a resource processor names it, or may through a pattern, and
-// resourcedetection is told not to override attributes a record already has. Any other type,
-// unknown ones included, can change the record.
+// cannot change scope: no action of a resource processor names it, or may through a pattern or a
+// ${...} the Collector expands, and resourcedetection is told not to override attributes a record
+// already has. Any other type, unknown ones included, can change the record.
 func (c *Config) Rewrites(pipeline string, after int, scope string) ([]string, error) {
 	reach, err := c.Downstream(pipeline, after)
 	if err != nil {
@@ -305,7 +306,7 @@ func (c *Config) mayRewrite(id, scope string) bool {
 		for _, a := range actions {
 			am := asMap(a)
 			key, _ := am["key"].(string)
-			if _, pattern := am["pattern"]; key == "" || key == scope || pattern {
+			if _, pattern := am["pattern"]; key == "" || key == scope || pattern || strings.Contains(key, "$") {
 				return true
 			}
 		}

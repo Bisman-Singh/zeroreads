@@ -16,8 +16,8 @@ type FluentBitConfig struct {
 }
 
 // LoadFluentBit merges Fluent Bit YAML files (later files win; lists are replaced). A configuration
-// with includes, in any spelling, is refused: Fluent Bit adds the included files' pipelines to its own, which these
-// merge rules do not model.
+// with includes, in any spelling, is refused: Fluent Bit adds the included files' pipelines to its
+// own, which these merge rules do not model.
 func LoadFluentBit(files ...[]byte) (*FluentBitConfig, error) {
 	merged, err := MergeFluentBit(files)
 	if err != nil {
@@ -202,9 +202,20 @@ func (c *FluentBitConfig) FluentBitDownstream(match, after string) (outputs map[
 	return outputs, derived, nil
 }
 
-// fluentBitPassThrough are the filters that only drop or check records: a record that leaves one is
-// the record that entered it.
-var fluentBitPassThrough = map[string]bool{"grep": true, "throttle": true, "expect": true}
+// fluentBitPassThrough are the filters that only drop records: a record leaves one as it entered,
+// or not at all.
+var fluentBitPassThrough = map[string]bool{"grep": true, "throttle": true}
+
+// fluentBitPasses reports whether filter f, named name in lower case, passes records on unchanged.
+// expect only checks them, unless its action is result_key, which adds the result to every record.
+func fluentBitPasses(f map[string]any, name string) bool {
+	if name != "expect" {
+		return fluentBitPassThrough[name]
+	}
+	action, set := f["action"]
+	s, isString := action.(string)
+	return !set || isString && (strings.EqualFold(s, "warn") || strings.EqualFold(s, "exit"))
+}
 
 // FluentBitRewrites returns what can change the records tagged by match after the filter aliased
 // after: every later filter that can receive them, other than one that only drops or checks records
@@ -233,7 +244,7 @@ func (c *FluentBitConfig) FluentBitRewrites(match, after string) ([]string, erro
 	for i, f := range c.Filters[start:] {
 		name, _ := f["name"].(string)
 		name = strings.ToLower(name)
-		if fluentBitPassThrough[name] || name == "rewrite_tag" || name == "log_to_metrics" || !receives(f) {
+		if fluentBitPasses(f, name) || name == "rewrite_tag" || name == "log_to_metrics" || !receives(f) {
 			continue
 		}
 		out = append(out, ID(f, start+i))

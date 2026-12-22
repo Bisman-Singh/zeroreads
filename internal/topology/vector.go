@@ -136,9 +136,9 @@ func (c *VectorConfig) VectorDownstream(id string) (map[string][]string, []strin
 	return sinks, derived, nil
 }
 
-// vectorPassThrough are the transform types that only drop, sample or route events: an event that
-// leaves one is the event that entered it.
-var vectorPassThrough = map[string]bool{"filter": true, "route": true, "exclusive_route": true, "sample": true, "throttle": true, "dedupe": true}
+// vectorPassThrough are the transform types that only drop or route events: an event leaves one as
+// it entered, or not at all. sample also adds its rate to each event unless sample_rate_key is empty.
+var vectorPassThrough = map[string]bool{"filter": true, "route": true, "exclusive_route": true, "throttle": true, "dedupe": true}
 
 // VectorRewrites returns the transforms after component id, on the way to any sink, that can change
 // an event: what they send on is not the event the rules matched at id, so the evidence, which
@@ -177,6 +177,9 @@ func (c *VectorConfig) mayRewrite(t map[string]any) bool {
 	switch {
 	case typ == "log_to_metric" || vectorPassThrough[typ]:
 		return false
+	case typ == "sample":
+		key, isString := t["sample_rate_key"].(string)
+		return !isString || key != ""
 	case typ == "remap":
 		src, isString := t["source"].(string)
 		_, hasFile := t["file"]
