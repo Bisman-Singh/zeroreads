@@ -74,6 +74,7 @@ type sourceReader struct {
 	state     sourceState
 	nameStart int
 	parens    bool // a parenthesis is open before the expected name
+	grouped   bool // a list of tables held a parenthesis, so it can go on after one closes
 }
 
 // tokenKind is what a token is for a sourceReader.
@@ -111,8 +112,8 @@ func kindOf(token string) tokenKind {
 func (r *sourceReader) token(start, end int) {
 	token := r.text[start:end]
 	kind := kindOf(token)
-	if kind == open || kind == word && moreSources.MatchString(token) {
-		r.unbounded = true
+	if kind == open || kind == word && moreSources.MatchString(token) || strings.HasPrefix(r.text[start:], "//") {
+		r.unbounded = true // two slashes start a comment in PPL, which can hold a lone quote
 		return
 	}
 	if r.state == inName && (kind == word || kind == quoted) {
@@ -135,6 +136,10 @@ func (r *sourceReader) token(start, end int) {
 		r.state, r.parens = expected, false
 	case r.state == expected:
 		r.expect(token, kind, start)
+	case r.state == inList && token == "(":
+		r.unbounded = true // a table function, which names its table in its own way
+	case r.grouped && token == ")":
+		r.state = inList
 	case r.state == inList && token == ",":
 		r.state, r.parens = expected, false
 	case kind == word && sourceWord.MatchString(token):
@@ -148,7 +153,7 @@ func (r *sourceReader) token(start, end int) {
 func (r *sourceReader) expect(token string, kind tokenKind, start int) {
 	switch {
 	case token == "(":
-		r.parens = true
+		r.parens, r.grouped = true, true
 	case token == "=" || r.parens && strings.EqualFold(token, "select"):
 		r.state = outside // a field named from, or a subquery, whose own FROM names the indices
 	case kind == word || kind == quoted:
