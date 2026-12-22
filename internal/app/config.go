@@ -443,6 +443,13 @@ func (c *Config) validateScope() error {
 	if !labelName.MatchString(c.Scope.LokiLabel) {
 		return fmt.Errorf("scope.loki_label %q is not a Loki label name", c.Scope.LokiLabel)
 	}
+	listed := map[string]bool{}
+	for _, svc := range c.Scope.Services {
+		if listed[svc] {
+			return fmt.Errorf("scope.services lists %q more than once; its lines would be counted more than once, so list it once", svc)
+		}
+		listed[svc] = true
+	}
 	for svc, f := range c.Scope.Structured {
 		if !fieldName.MatchString(f) {
 			return fmt.Errorf("scope.structured.%s: %q is not a plain field name (letters, digits and _)", svc, f)
