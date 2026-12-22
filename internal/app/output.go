@@ -276,6 +276,9 @@ type VerifyResult struct {
 	Violations []Violation `json:"violations"`
 	// Keep is the rules file with every violating rule removed: enforce it to revert.
 	Keep *RulesFile `json:"keep"`
+	// KeepIDs names Keep's rules in a result shown without log lines and query text, which leaves
+	// Keep out.
+	KeepIDs []string `json:"keep_ids,omitempty"`
 	// Drift is, per rule, the template traffic the rule no longer covers. It never fails verify.
 	Drift []RuleDrift `json:"drift,omitempty"`
 	// DeployedMode and DeployedDiffs compare the deployed pipeline config with the emitted one.
@@ -286,6 +289,30 @@ type VerifyResult struct {
 	Unchecked []string `json:"unchecked,omitempty"`
 	// TextHidden says that log lines and query text were left out of the reasons and drift.
 	TextHidden bool `json:"text_hidden,omitempty"`
+}
+
+// Shown is the result as verify prints it and writes it with -json. Unless show is set, Keep is left
+// out and KeepIDs names its rules, and drift names no template: a rule's template, language and
+// rewrites are log lines and query text. -o FILE still writes Keep whole, as the file to deploy.
+func (res *VerifyResult) Shown(show bool) *VerifyResult {
+	if show {
+		return res
+	}
+	shown := *res
+	if res.Keep != nil {
+		shown.Keep, shown.KeepIDs = nil, make([]string, 0, len(res.Keep.Rules))
+		for _, r := range res.Keep.Rules {
+			shown.KeepIDs = append(shown.KeepIDs, r.ID)
+		}
+		shown.TextHidden = shown.TextHidden || len(res.Keep.Rules) > 0
+	}
+	shown.Drift = slices.Clone(res.Drift)
+	for i := range shown.Drift {
+		if shown.Drift[i].Template != "" {
+			shown.Drift[i].Template, shown.TextHidden = "", true
+		}
+	}
+	return &shown
 }
 
 // VerifyOptions adds optional checks to Verify.

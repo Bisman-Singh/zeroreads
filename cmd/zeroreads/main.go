@@ -324,8 +324,9 @@ func runVerify(ctx context.Context, args []string) (int, error) {
 			return 0, err
 		}
 	}
+	shown := res.Shown(cfg.Output.ShowText)
 	if *jsonOut != "" {
-		if err := app.WriteJSON(*jsonOut, res, app.SharedFile); err != nil {
+		if err := app.WriteJSON(*jsonOut, shown, app.SharedFile); err != nil {
 			return 0, err
 		}
 	}
@@ -346,9 +347,12 @@ func runVerify(ctx context.Context, args []string) (int, error) {
 	for _, u := range res.Unchecked {
 		fmt.Printf("verify: could not check: %s\n", app.Printable(u))
 	}
-	if res.TextHidden {
-		defer fmt.Printf("verify: %s\n", app.HiddenTextNote)
-	}
+	hidden := res.TextHidden
+	defer func() {
+		if hidden {
+			fmt.Printf("verify: %s\n", app.HiddenTextNote)
+		}
+	}()
 	if len(res.Violations) == 0 {
 		if len(res.Unchecked) > 0 {
 			fmt.Printf("verify: could not check the %d enforced rules; none is proven unsafe, so there is nothing to revert\n", len(rf.Rules))
@@ -369,14 +373,31 @@ func runVerify(ctx context.Context, args []string) (int, error) {
 		fmt.Printf("verify: %d of %d rules must be reverted; %d remain safe\n", len(res.Violations), len(rf.Rules), len(res.Keep.Rules))
 	}
 	if *out == "-" {
-		// Printed so a scheduled Job keeps it in its log: emit and deploy these rules to revert.
-		b, err := json.MarshalIndent(res.Keep, "", "  ")
-		if err != nil {
+		if err := printKeep(os.Stdout, shown); err != nil {
 			return 0, err
 		}
-		fmt.Printf("verify: rules that remain safe (emit and deploy these to revert):\n%s\n", b)
+		hidden = hidden || shown.Keep == nil
 	}
 	return 3, nil
+}
+
+// printKeep prints the rules that remain safe, so a scheduled Job keeps them in its log: the rules
+// file to emit and deploy to revert, or only its rule IDs when log lines and query text are left out.
+func printKeep(w io.Writer, shown *app.VerifyResult) error {
+	if shown.Keep != nil {
+		b, err := json.MarshalIndent(shown.Keep, "", "  ")
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(w, "verify: rules that remain safe (emit and deploy these to revert):\n%s\n", b)
+		return err
+	}
+	ids := "none"
+	if len(shown.KeepIDs) > 0 {
+		ids = strings.Join(shown.KeepIDs, ", ")
+	}
+	_, err := fmt.Fprintf(w, "verify: rules that remain safe: %s; to revert, emit and deploy the rules file without the rules above, which -o FILE writes\n", ids)
+	return err
 }
 
 // writeStepSummary appends the verify result to $GITHUB_STEP_SUMMARY when running in GitHub Actions.
