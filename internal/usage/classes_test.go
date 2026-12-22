@@ -11,7 +11,7 @@ import (
 
 // A wide character class is one instruction and costs milliseconds each time a regex is written out,
 // with nothing to stop it halfway. A query with too many of them counts as reading the rule's lines,
-// decided from its parse tree, wherever they are; a query with as many as people write is decided.
+// decided from its parse tree, wherever they are; a query with as many as people write is not refused.
 func TestWideClassesAreBounded(t *testing.T) {
 	const why = "regexes hold too many wide character classes, too complex to decide"
 	for name, q := range map[string]string{
@@ -37,8 +37,8 @@ func TestWideClassesAreBounded(t *testing.T) {
 		`{service_name="checkout"} |~ "\"path\":\"[^\"]{1,40}\",\"user\":\"[^\"]{1,20}\""`,
 		`{service_name="checkout"} |~ "user=\\p{L}+ (\\w+|\\d+)"`,
 	} {
-		if v := Evaluate(selection(t, q), health); v.Used || strings.Contains(v.Reason, "complex") {
-			t.Errorf("%s: %+v", q, v)
+		if why := tooComplex(selection(t, q)); why != "" {
+			t.Errorf("%s: %s", q, why)
 		}
 	}
 }

@@ -19,20 +19,20 @@ const memoText = 16 << 20
 // holds no selection or rule, only their SHA-256, so it grows with how many there are and not with
 // how long they are.
 type Memo struct {
-	selections, rules map[[sha256.Size]byte]uint32 // in the order first met
-	verdicts          map[memoKey]*Verdict         // nil for a selection that does not read the rule's lines
-	text              int                          // bytes of text in verdicts
+	selections, rules map[[sha256.Size]byte]int // in the order first met
+	verdicts          map[memoKey]*Verdict      // nil for a selection that does not read the rule's lines
+	text              int                       // bytes of text in verdicts
 	buf               []byte
 }
 
 // memoKey is a selection and a rule by their numbers in one memo.
-type memoKey struct{ selection, rule uint32 }
+type memoKey struct{ selection, rule int }
 
 // Evaluate is EvaluateContext, answered from the memo when this selection and rule were decided. An
 // unused verdict comes without its reason.
 func (m *Memo) Evaluate(ctx context.Context, sel logql.Selection, r Rule) Verdict {
 	if m.verdicts == nil {
-		m.selections, m.rules, m.verdicts = map[[sha256.Size]byte]uint32{}, map[[sha256.Size]byte]uint32{}, map[memoKey]*Verdict{}
+		m.selections, m.rules, m.verdicts = map[[sha256.Size]byte]int{}, map[[sha256.Size]byte]int{}, map[memoKey]*Verdict{}
 	}
 	m.buf = appendSelection(m.buf[:0], sel)
 	key := memoKey{selection: number(m.selections, m.buf)}
@@ -70,11 +70,11 @@ func (v Verdict) textSize() int {
 }
 
 // number is the number of b in seen, the next free one when b is new.
-func number(seen map[[sha256.Size]byte]uint32, b []byte) uint32 {
+func number(seen map[[sha256.Size]byte]int, b []byte) int {
 	h := sha256.Sum256(b)
 	n, ok := seen[h]
 	if !ok {
-		n = uint32(len(seen)) // a run holds far fewer than 1<<32 selections
+		n = len(seen)
 		seen[h] = n
 	}
 	return n
