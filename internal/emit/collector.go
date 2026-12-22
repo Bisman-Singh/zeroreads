@@ -81,9 +81,11 @@ const severeValue = `(?:\s|` + colour + `)*[\[(]?(?:` + colour + `)*(?:warn|wrn|
 // its decimal text.
 const severeNumber = `(?:[0-4]|[4-9][0-9]|[1-9][0-9]{2,})\b`
 
-// SevereJSONLevel matches a JSON level field holding a severe number, quoted or not, anywhere in a
-// line: the level of a JSON body that no parser has split into fields.
-const SevereJSONLevel = `"(?:level|lvl|severity|loglevel|log\.level)"\s*:\s*"?` + severeNumber
+// SevereJSONLevel matches a JSON level field holding a severe number, quoted or not, or the letter W,
+// E or F, anywhere in a line: the level of a JSON body that no parser has split into fields. journald's
+// PRIORITY counts in capitals only, since a job or a DNS record has a priority too, and MongoDB's s
+// with a letter only.
+const SevereJSONLevel = `"(?:(?:level|lvl|severity|loglevel|log\.level|(?-i:PRIORITY))"\s*:\s*"?(?:` + severeNumber + `|(?-i:[WEF])")|s"\s*:\s*"(?-i:[WEF])")`
 
 // WordStart comes before a word a level pattern looks for: a word boundary, an underscore, or the end
 // of a colour code, whose last letter would hide the boundary. The code's escape character is not
@@ -105,10 +107,11 @@ const SevereLetter = `\[(?-i:[WEF])\]`
 
 // SevereNames are, between a WordStart and a WordEnd, what makes a line a warning or worse wherever
 // it stands: an exception named by its class, such as NullPointerException, TypeError or
-// DeprecationWarning; a Python traceback; a process that crashed or was killed. A class name starts
-// with a capital, so NOERROR and isError are none.
+// DeprecationWarning; a Python traceback, a Rust panic or an exception nobody caught; a process that
+// crashed or was killed. A class name starts with a capital, so NOERROR and isError are none.
 const SevereNames = `(?-i:[A-Z][A-Za-z0-9]*(?:Exception|Error|Warning))` +
-	`|traceback \(most recent call last|segfault|segmentation fault|core dumped|killed by signal|signal: killed|oom-?kill(?:ed|er)?|out of memory`
+	`|traceback \(most recent call last|segfault|segmentation (?:fault|violation)|core dumped|killed by signal|signal: killed|oom-?kill(?:ed|er)?|out of memory` +
+	`|panicked at|on a .none. value|uncaught ?exception|unhandled ?rejection|(?-i:CRASH REPORT)|stack smashing|double free|soft lockup`
 
 // SevereAnywhere is the same for text that needs no WordStart: a level word right after a colour code,
 // the kernel's level prefix such as <3>, which only starts a line, and SevereJSONLevel.

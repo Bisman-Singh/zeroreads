@@ -50,6 +50,20 @@ var commonErrorLines = []string{
 	"[E] disk sda1 lost sector 12",
 	"<3>sda1: I/O fault at sector 12",
 	"level=50 disk sda1 lost sector 12",
+	"thread 'tokio-runtime-worker' panicked at src/pay.rs:42:17:",
+	"called `Option::unwrap()` on a `None` value",
+	"[signal SIGSEGV: segmentation violation code=0x1 addr=0x0 pc=0x4a]",
+	"uncaughtException: connection lost",
+	"PHP message: Uncaught Exception: db gone in /srv/pay.php:3",
+	"unhandledRejection at: Promise { <rejected> undefined }",
+	"=CRASH REPORT==== 22-Dec-2026::03:00:01.123456 ===",
+	"*** stack smashing detected ***: terminated",
+	"double free or corruption (out)",
+	"watchdog: BUG: soft lockup - CPU#2 stuck for 23s!",
+	`{"PRIORITY":"3","MESSAGE":"disk sda1 lost sector 7","_COMM":"kernel"}`,
+	`{"PRIORITY":4,"MESSAGE":"disk sda1 slow"}`,
+	`{"level":"E","msg":"ledger write lost"}`,
+	`{"t":{"$date":"2026-12-22T03:00:01.123+00:00"},"s":"E","c":"STORAGE","msg":"journal lost"}`,
 }
 
 func TestCommonErrorLinesAreErrorLike(t *testing.T) {
@@ -83,6 +97,12 @@ func TestOrdinaryLinesStayRemovable(t *testing.T) {
 		"onerror handler registered",
 		"input value buf[e] set to 12",
 		"traceback sampling at 10 percent",
+		"crash report upload is off",
+		`{"msg":"job queued","priority":1}`,
+		`{"PRIORITY":"6","MESSAGE":"disk sda1 mounted"}`,
+		`{"level":"I","msg":"tick"}`,
+		`{"s":3,"msg":"tick"}`,
+		`{"severityNumber":9,"body":"tick"}`,
 	} {
 		if r := decideLine(t, line); r.Action != "aggregate" {
 			t.Errorf("%q: action %s, blockers %v", line, r.Action, r.Blockers)
