@@ -732,11 +732,11 @@ func (c *Client) OpenTail(ctx context.Context, query string) error {
 	c.authorize(req)
 	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 	if err := req.Write(conn); err != nil {
-		return err
+		return fetch.Failure(req, err)
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(conn), req)
 	if err != nil {
-		return err
+		return fetch.Failure(req, err)
 	}
 	_ = resp.Body.Close() // a switching-protocols answer has no body; the status is what counts
 	switch resp.StatusCode {

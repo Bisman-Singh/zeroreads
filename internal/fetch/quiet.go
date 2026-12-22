@@ -72,7 +72,7 @@ func quietText(e error) (string, bool) {
 		if u, err := url.Parse(t.URL); err == nil {
 			where = bareURL(u)
 		}
-		return t.Op + " " + where + ": " + Quiet(t.Err), true
+		return t.Op + " " + where + ": " + quietCause(t.Err), true
 	case *json.SyntaxError:
 		return fmt.Sprintf("the answer is not valid JSON at byte %d", t.Offset), true
 	case *json.UnmarshalTypeError:
