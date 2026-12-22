@@ -99,3 +99,36 @@ func TestEmittedFluentBitConfigReadsBack(t *testing.T) {
 		}
 	}
 }
+
+// A config that differs as much from shadow mode as from enforce mode does not show which one is
+// deployed. An older version's Fluent Bit config is one: its filters are one list, and differ whole.
+func TestDeployedModeIsNotGuessedOnATie(t *testing.T) {
+	rf := sampleRules()
+	cfg := deployable(t)["fluentbit"]
+	b, err := EmitFluentBit(cfg, rf, emit.Shadow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := strings.Replace(string(b), "zeroreads_clean", "zeroreads_tidy", 1)
+	if other == string(b) {
+		t.Fatal("nothing to change in the emitted config")
+	}
+	mode, diffs, err := DeployedDiff(cfg, rf, []byte(other))
+	if err != nil || mode != "" || len(diffs) == 0 {
+		t.Fatalf("read as %q, differences %v, %v", mode, diffs, err)
+	}
+	res := &VerifyResult{DeployedMode: mode, DeployedDiffs: diffs}
+	for _, s := range []string{res.DeployedNote(), StepSummary(res, 2)} {
+		if !strings.Contains(s, "equally far from shadow and enforce mode") || strings.Contains(s, "compared in") {
+			t.Errorf("%s", s)
+		}
+	}
+	// One that is closer to a mode is still named by it.
+	enforce, err := EmitCollector(deployable(t)["collector"], rf, emit.Enforce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode, diffs, err = DeployedDiff(deployable(t)["collector"], rf, append(enforce, "extensions: {health_check: {}}\n"...)); err != nil || mode != "enforce" || len(diffs) != 1 {
+		t.Errorf("read as %q, differences %v, %v", mode, diffs, err)
+	}
+}

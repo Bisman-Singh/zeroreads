@@ -276,7 +276,7 @@ type VerifyResult struct {
 	Drift []RuleDrift `json:"drift,omitempty"`
 	// DeployedMode and DeployedDiffs compare the deployed pipeline config with the emitted one. A
 	// difference fails the check and is no violation: it proves no rule unsafe, and emitting again
-	// settles it.
+	// settles it. DeployedMode is empty when the config is equally far from both modes.
 	DeployedMode  string   `json:"deployed_mode,omitempty"`
 	DeployedDiffs []string `json:"deployed_diffs,omitempty"`
 	// Unchecked is why some evidence could not be looked at: a source, or a part of one, that did not
