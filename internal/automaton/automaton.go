@@ -44,7 +44,7 @@ const QueryProgram = 10000
 // callers treat it as "unknown".
 var ErrTooLarge = fmt.Errorf("%w: pattern compiles to more than %d instructions", ErrLimit, MaxProgram)
 
-// Parse parses an RE2 pattern with Go's default (Perl) flags, and refuses it with ErrTooLarge when its
+// Parse parses an RE2 pattern with Go's default Perl flags, and refuses it with ErrTooLarge when its
 // program would exceed MaxProgram, before any repetition is expanded.
 func Parse(expr string) (*syntax.Regexp, error) {
 	re, err := syntax.Parse(expr, syntax.Perl)
