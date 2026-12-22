@@ -52,17 +52,26 @@ func MayBeLogQL(expr string) bool {
 		case '}':
 			braces = max(braces-1, 0)
 		case 'v':
-			switch {
-			case strings.HasPrefix(strings.TrimLeft(t.text, "$[{"), "__"), brackets > 0, braces > 0:
-			case len(grouping) > 0 && grouping[len(grouping)-1]:
-			case !t.space && prev.glued(), !next.space && (next.glued() || next.kind == '{'):
-			case prev.kind == 'i' && strings.EqualFold(prev.text, "offset"), prev.kind == '@':
-			default:
+			listed := len(grouping) > 0 && grouping[len(grouping)-1]
+			if brackets == 0 && braces == 0 && !listed && variableIsQuery(prev, t, next) {
 				may = true
 			}
 		}
 	}
 	return may
+}
+
+// variableIsQuery reports whether template variable t, outside brackets, braces and label lists, can
+// stand for a query, by the tokens around it.
+func variableIsQuery(prev, t, next looseTok) bool {
+	switch {
+	case strings.HasPrefix(strings.TrimLeft(t.text, "$[{"), "__"):
+	case !t.space && prev.glued(), !next.space && (next.glued() || next.kind == '{'):
+	case prev.kind == 'i' && strings.EqualFold(prev.text, "offset"), prev.kind == '@':
+	default:
+		return true
+	}
+	return false
 }
 
 // groupingWords open a list of label names.
@@ -92,53 +101,67 @@ func scanLoose(src string) []looseTok {
 	var out []looseTok
 	space := true
 	for i := 0; i < len(src); {
-		c := src[i]
-		tok := looseTok{space: space}
-		start := i
-		switch {
-		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
-			space = true
-			i++
+		end := i + skipLoose(src[i:])
+		if end > i {
+			space, i = true, end
 			continue
-		case c == '#':
-			for i < len(src) && src[i] != '\n' {
-				i++
-			}
-			space = true
-			continue
-		case c == '"' || c == '\'' || c == '`':
-			i++
-			for i < len(src) && src[i] != c {
-				if src[i] == '\\' && c != '`' {
-					i++
-				}
-				i++
-			}
-			i = min(i+1, len(src))
-			tok.kind = 's'
-		case c == '$' && variableLen(src[i:]) > 0:
-			i += variableLen(src[i:])
-			tok.kind = 'v'
-		case c == '[' && oldVariable.MatchString(src[i:]):
-			i += len(oldVariable.FindString(src[i:]))
-			tok.kind = 'v'
-		case isLetter(c) || c == '_' || c == ':':
-			for i < len(src) && (isLetter(src[i]) || isDigit(src[i]) || src[i] == '_' || src[i] == ':') {
-				i++
-			}
-			tok.kind = 'i'
-		case startsNumber(src[i:]):
-			for i < len(src) && (isLetter(src[i]) || isDigit(src[i]) || src[i] == '_' || src[i] == '.') {
-				i++
-			}
-			tok.kind = 'n'
-		default:
-			i++
-			tok.kind = c
 		}
-		tok.text = src[start:i]
-		out = append(out, tok)
+		kind, n := looseToken(src[i:])
+		out = append(out, looseTok{kind: kind, text: src[i : i+n], space: space})
 		space = false
+		i += n
 	}
 	return out
+}
+
+// skipLoose is the length of the whitespace character or comment src starts with, or 0.
+func skipLoose(src string) int {
+	switch src[0] {
+	case ' ', '\t', '\n', '\r':
+		return 1
+	case '#':
+		if n := strings.IndexByte(src, '\n'); n >= 0 {
+			return n
+		}
+		return len(src)
+	}
+	return 0
+}
+
+// looseToken is the kind and length of the token src starts with.
+func looseToken(src string) (kind byte, n int) {
+	switch c := src[0]; {
+	case c == '"' || c == '\'' || c == '`':
+		return 's', quotedLen(src)
+	case c == '$' && variableLen(src) > 0:
+		return 'v', variableLen(src)
+	case c == '[' && oldVariable.MatchString(src):
+		return 'v', len(oldVariable.FindString(src))
+	case isLetter(c) || c == '_' || c == ':':
+		return 'i', lenWhile(src, func(c byte) bool { return isLetter(c) || isDigit(c) || c == '_' || c == ':' })
+	case startsNumber(src):
+		return 'n', lenWhile(src, func(c byte) bool { return isLetter(c) || isDigit(c) || c == '_' || c == '.' })
+	}
+	return src[0], 1
+}
+
+// quotedLen is the length of the quoted string src starts with, or of all of src when it never ends.
+func quotedLen(src string) int {
+	i := 1
+	for i < len(src) && src[i] != src[0] {
+		if src[i] == '\\' && src[0] != '`' {
+			i++
+		}
+		i++
+	}
+	return min(i+1, len(src))
+}
+
+// lenWhile is how many of src's first bytes in holds for.
+func lenWhile(src string, in func(byte) bool) int {
+	n := 0
+	for n < len(src) && in(src[n]) {
+		n++
+	}
+	return n
 }

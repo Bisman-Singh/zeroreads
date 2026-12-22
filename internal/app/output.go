@@ -431,7 +431,7 @@ type evaluation struct {
 // miss records that p was not decided against some rule.
 func (ev *evaluation) miss(p parsedQuery) {
 	if !slices.ContainsFunc(ev.undecided, func(u parsedQuery) bool {
-		return u.UsageQuery.Source == p.Source && u.Origin == p.Origin && u.Expr == p.Expr
+		return u.Source == p.Source && u.Origin == p.Origin && u.Expr == p.Expr
 	}) {
 		ev.undecided = append(ev.undecided, p)
 	}
