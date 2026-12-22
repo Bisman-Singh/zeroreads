@@ -3,6 +3,7 @@ package rule
 import (
 	"fmt"
 	"regexp"
+	"regexp/syntax"
 	"strings"
 	"testing"
 	"time"
@@ -351,4 +352,30 @@ func mustInfer(t *testing.T, template string, samples []string) string {
 		}
 	}
 	return lang.Regex
+}
+
+// The text looked at for listed dates grows with the number of lists, and none is looked at when there
+// is no digit near them. A list beside a long text still finds its date.
+func TestListedDatesLookNearTheLists(t *testing.T) {
+	read := func(unit string, n int) int {
+		re, err := syntax.Parse(`\A`+strings.Repeat(unit, n)+`\z`, syntax.Perl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := dateLists{at: at}
+		if got := d.find(partsOf(re)); got != "" {
+			t.Fatalf("%s: a date %q", unit, got)
+		}
+		return d.tried
+	}
+	if n := read("(?:ok|no) ", 800); n != 0 {
+		t.Errorf("words: %d bytes looked at", n)
+	}
+	if few, many := read("(?:ok|no) 7 ", 200), read("(?:ok|no) 7 ", 800); few == 0 || many > 5*few {
+		t.Errorf("numbers: %d bytes looked at for 200 lists, %d for 800", few, many)
+	}
+	filler := strings.Repeat("(?:ok|no) some text ", 100)
+	if got := Dated(`\A`+filler+`(?:Nov|Dec) (?:30|01) 2026 `+filler+`\z`, at); !strings.Contains(got, "Nov ## 2026") {
+		t.Errorf("a date among long text: %q", got)
+	}
 }
