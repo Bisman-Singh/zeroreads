@@ -1,165 +1,149 @@
 # zeroreads
 
-zeroreads reports which of your Loki log lines no logged query, alert, dashboard or stored query
-reads, and how many lines and bytes they are. At the prices you give it, it says what the lines it
-can act on cost a month. It proves the answer for each rule from usage evidence and shows that
-evidence.
+zeroreads finds the lines in your Loki that no logged query, alert, dashboard or stored query reads. It
+counts their lines and bytes. At your prices, it says what the lines its rules could remove cost a month.
+It shows the evidence behind every answer.
 
-It can also write the pipeline configuration that removes, shrinks or archives those lines in the
-OpenTelemetry Collector, Vector or Fluent Bit. Removal is experimental: no production cluster has run
-it yet.
+The report is the product, and it only reads. zeroreads can also write OpenTelemetry Collector, Vector or
+Fluent Bit configuration that removes, shrinks or archives those lines. **Removing lines is
+experimental.** It stays experimental until a real cluster outside this project has run it. None has yet.
 
 ## Limits
 
 - No production cluster has been measured yet.
 - zeroreads sees only the Loki, Grafana and OpenSearch you connect, and only the window you set.
 - A line nobody read may still matter in an incident. Only the archive action keeps it.
+- Expect few rules at first. One broad query in the window, such as `{namespace="prod"}` in Explore,
+  counts as reading every line it selects.
 - JSON logs rarely qualify.
-- A rule over lines that carry a date keeps that date in its pattern, so it stops matching on later
-  days. `verify` reports that as drift.
+- A rule over lines that carry a date keeps that date in its pattern, so it stops matching once the date
+  has passed. The report marks such a rule and leaves it out of the totals. `emit` leaves it out unless
+  you pass `-include-dated`.
 
 ## What it is
 
-- Open source. It runs on your infrastructure and sends nothing anywhere except to the Loki,
-  Grafana and OpenSearch you configure: no telemetry, no update checks.
-- Default deny: whatever it cannot model counts as reading everything, and missing evidence blocks
-  every rule until it is fixed or deliberately acknowledged.
+- Open source. It runs on your infrastructure and sends nothing anywhere except to the Loki, Grafana and
+  OpenSearch you configure. It has no telemetry and no update checks.
+- Default deny. Whatever it cannot model is widened to read more, never less. A query that does not
+  parse reads everything. Missing evidence blocks every rule until you fix it or acknowledge it.
+
+Start with [docs/quickstart.md](docs/quickstart.md). It goes from nothing to a first report, and says
+what to do when every rule is blocked.
 
 ## What has been measured
 
-Every number below except the demo's comes from the test suites run on the 0.1.3 code, against the
-real engines listed under [Supported versions](#supported-versions).
+Every number below except the demo's comes from one run of this repository's test suites on a
+development build of 0.1.3, on a laptop, against the real engines under
+[Supported versions](#supported-versions). Timings change with the machine and its load.
 
-- **"Nobody reads this" was never wrong.** 9,114 query and rule pairs, from 4,400 generated queries
-  (random, fuzzed from real rules, and adversarial members of hard patterns), got that answer, and
-  each was checked against what Loki actually returned: none was wrong. 144 OpenSearch answers were
-  each confirmed by OpenSearch itself.
-- **Over-blocking, the other side, is measured too.** Of the "reads" answers on the same query sets,
-  38% were exact. 388 of the 2,717 exact answers were checked against Loki, and all 388 were right:
-  the line shown was stored in Loki and the query returned it. The rest were assumed readers, which
-  can block a rule that is in fact safe; the report names each assumption, so an install can see its
-  own.
-- **Real dashboards.** 374 public Loki dashboards (the Grafana dashboard directory and the Loki
-  mixin, downloaded at test time, 372 of them imported), 2,496 Loki queries: 90.5% parse, and a
-  query that does not parse blocks every rule. Of the 2,259 that parse, the line filters of 39.8% are
-  modelled exactly, and with the scope label set to the label each query selects by, 29.8% are exact
-  end to end. 50.5% pick their streams with template variables, which count as reading every service
-  they could name.
-- **A realistic app.** The OpenTelemetry demo and its load generator on a local kind cluster, logging
-  through its own Collector into Loki (12 of its services and the Collector sent logs), with one
-  dashboard, one alert and three ad-hoc queries written for it: 29 of 46 rules acted. In a 15-minute
-  shadow window their lines were 42.7% of the stored lines (23.8% of the bytes), and the Collector's
-  own measurement counted 2,328 lines where Loki stored 2,322 (the windows' edges differ by seconds);
-  while enforcing, none of them was stored (reconcile: 29 ok), and verify passed. The evidence window
-  was 10 minutes, and both of the run's Grafana gaps were acknowledged. This shows the loop works. It
-  is not a savings estimate. The run predates 0.1.0, and its full report is in
+- **"Nobody reads this" was never wrong in 9,114 tests.** 4,400 generated queries gave 9,114 query and
+  rule pairs that zeroreads called unread. The queries were random, fuzzed from real rules, or built to
+  hit hard patterns. The tests ran each query on Loki, and none returned a line of its rule. OpenSearch
+  confirmed another 144 answers.
+- **Over-blocking is common.** zeroreads said "this query reads the rule" 7,084 times. 2,717 of those
+  answers, 38%, were exact. The other 4,367 were assumed, because part of the query is not modelled. For
+  3,320 of the assumed ones, 76%, Loki returned none of the rule's stored lines. Such a reader can block
+  a rule that is safe. The report names each assumption.
+- **Exact answers hold.** 388 of the 2,717 exact answers were checked on Loki, and all 388 were right.
+- **Real dashboards are mostly assumed readers.** 374 public Loki dashboards were downloaded and 372
+  imported. They hold 2,496 Loki queries, and 2,259 of them, 90.5%, parse. With the default scope label
+  `service_name`, 36 of those 2,259, 1.6%, are exact. With the scope label set to whatever label each
+  query selects by, 29.8% are. No single install can do that for every query. 50.5% pick their streams
+  with a template variable, which counts as reading every service it could name.
+- **A demo app.** The OpenTelemetry demo ran on a local kind cluster with one dashboard, one alert and
+  three ad-hoc queries written for it. 29 of 46 rules acted. In a 15-minute shadow window their lines
+  were 42.7% of the stored lines and 23.8% of the bytes. While enforcing, none of them was stored. The
+  evidence window was 10 minutes, and both Grafana gaps were acknowledged. This shows the loop works. It
+  is not a savings estimate. The run predates 0.1.0. Its report is in
   [docs/demo-report.md](docs/demo-report.md).
-- **Scale.** 999,999 log lines and a query log of 300,000 executions of 20,000 distinct simple
-  queries, all but one for services that hold no lines, analysed in 2m14s at 62 MB peak; a Grafana
-  with 5,000 dashboards (20,008 queries) in 4m32s at 257 MB; 1,000,000 OpenSearch audit entries of two
-  distinct searches read in 52s.
-- **Removal is exact.** Each runtime's output, shadow and enforce, archive included, was compared
-  record by record with the prediction on the real Collector, Vector and Fluent Bit.
-
-Start with [docs/quickstart.md](docs/quickstart.md): from nothing to a first report, and what to do
-when every rule is blocked.
+- **Scale.** 999,999 log lines and 300,000 executions of 20,000 distinct simple queries took 2m14s at a
+  62 MB peak. A Grafana with 5,000 dashboards took 4m32s at 257 MB. 1,000,000 OpenSearch audit entries
+  of two distinct searches took 52s to read.
+- **Removal matches the prediction.** The tests compared every record that the real Collector, Vector and
+  Fluent Bit delivered with what zeroreads predicted, in shadow and enforce, archive included.
 
 ## Common questions
 
-**A line nobody reads today may be needed in an incident.** True, and nothing removes that risk. It is
-why drop is off by default and the default actions are aggregate (a counter), dedupe (one line with a
-count) and sample (a share of the lines), why a runtime guard in the Collector, Vector and Fluent Bit
-keeps every record whose level field or text says warning or worse, and why there is an archive
-action that moves lines to
-storage you choose and keeps every one. `verify` catches a new reader after the fact, but it does not
-bring removed lines back.
+**A line nobody reads today may be needed in an incident.** True, and nothing removes that risk. So drop
+is off by default. The default actions are aggregate, which leaves a counter, dedupe, which leaves one
+line with a count, and sample, which leaves a share of the lines. The archive action moves lines to
+storage you choose and keeps every one. `verify` finds a new reader after the fact. It does not bring
+removed lines back.
 
-**Why not sample everything, or move logs to a cheaper tier?** Sampling everything cuts the lines your
-alerts and dashboards read as much as the ones nobody reads, and a cheaper tier keeps paying to store
-lines nobody reads. zeroreads acts only on templates that no known query, alert or dashboard reads (the
-experimental rollup, off by default, is the one exception), and can sample those deterministically if
-you want some kept. They combine: tiers and retention for what is read, zeroreads for what is not.
+**Why not sample everything, or move logs to a cheaper tier?** Sampling everything also cuts the lines
+your alerts and dashboards read. A cheaper tier still stores lines nobody reads. zeroreads acts only on
+templates that no known query, alert or dashboard reads. The experimental rollup, off by default, is the
+one exception. You can use both: tiers and retention for what is read, zeroreads for what is not.
 
-**Some logs must be kept by law or contract.** zeroreads does not know your obligations. Drop is off
-unless you add it to `policy.actions`, `policy.exempt` lists rule IDs or template patterns that never
-get an action, and the archive action keeps every line outside Loki.
+**Some logs must be kept by law or contract.** zeroreads does not know your obligations. List rule IDs or
+template patterns in `policy.exempt` and they never get an action. Drop is off unless you add it to
+`policy.actions`. The archive action keeps every line outside Loki.
 
 **What about JSON logs?** They rarely qualify. A line filter on a JSON line can match any field, so a
-query that selects a structured service counts as reading every line of it. Plain-text logs gain the
-most.
+filtered query on a structured service counts as reading every line of it. Plain-text logs gain the most.
 
 **Why not fix the logging at the source?** Do that where you can. The report names the service, the
-template and its volume, which is the evidence a team needs to delete a log statement. Much of the
-volume comes from software you do not write: in the OpenTelemetry demo's 15-minute shadow window, 82%
-of the lines the acting rules would remove came from Kafka and the demo's own Collector.
+template and its volume, which is what a team needs to delete a log statement. Some volume comes from
+software you do not write.
 
-**Will it lower the bill?** Shadow mode measures, per rule, the lines and (where the runtime can count
-them) the bytes that enforcement would remove. Measured bytes are not billed bytes, so compare with your
-log service's own usage meters before and after enforcing.
+**Will it lower the bill?** Shadow mode measures the lines each rule would remove, and the bytes where the
+runtime can count them. Measured bytes are not billed bytes. Compare with your log service's own usage
+meters before and after enforcing.
 
-**What does applying the rules cost in the Collector, Vector or Fluent Bit?** Not measured yet. The
-scale numbers above are for the analysis, not for a runtime applying the rules.
+**What does zeroreads itself cost?** Loki's own logs must be collected, and Loki logs every query
+zeroreads sends. Each `analyze` and `verify` run sends several queries per rule, and Loki writes the
+rule's pattern into each log line. In local tests, one `verify` over 6 rules made Loki write about 1,000
+log lines, 0.8 MB. Over 17 rules it was about 3,200 lines, 6.3 MB. Those lines are zeroreads' evidence, so
+no rule removes them. Schedule `verify` only as often as you need. What the rules cost inside the
+Collector, Vector or Fluent Bit has not been measured.
 
-**How does it see ad-hoc queries?** Through Loki's query log. With its default settings, Loki 3.7.8
-logs every range and instant query it runs at info level, from Explore, dashboards or the API.
-zeroreads reads those lines, so Loki's own logs must be collected into a Loki it can query (see the
-quickstart). A query you run yourself to look at the logs is a reader like any other. It does not see
-queries run before the evidence window or against a backend it does not read, nor queries stored in a
-Grafana it is not connected to unless they ran in the window.
+**How does it see ad-hoc queries?** Through Loki's query log. With its default settings, Loki 3.7.8 logs
+every range and instant query at info level, from Explore, dashboards or the API. Loki's own logs must be
+collected into a Loki that zeroreads can query. A query you run yourself is a reader like any other.
+zeroreads does not see queries from before the evidence window or against a Loki it does not read.
 [docs/safety.md](docs/safety.md) lists every guarantee and limit.
 
 ## How it decides
 
 1. **Templates.** It samples your logs from Loki and groups them into templates with the Drain
-   algorithm, using the same drain processor code as the OpenTelemetry Collector.
-2. **An exact language per rule.** For each template it infers a precise pattern of the lines a rule
-   would remove: fixed words stay fixed, variable parts are limited to the values actually seen.
-   A rule removes exactly the lines matching that pattern, never whatever else a template might absorb
-   later.
-3. **Usage evidence.** It reads everything that can read those lines:
-   - Loki's query log: every query actually run, live tails and Logs Drilldown pattern requests, each
-     proven visible with a marker first; more than six hours without a query-log line inside the
-     window is a gap
-   - Loki ruler alerts and recording rules
-   - Grafana dashboards (both schemas), library panels, annotations, alert and recording rules,
-     correlations, Explore and Logs Drilldown short links, and the Explore history of the user the
-     credentials belong to, in every organisation those credentials can list; a service account
-     token sees only its own organisation
-   - OpenSearch (beta), when the pipeline also ships there: every search in the security audit log
-     (proven live with a marker search first), alerting monitors, and Dashboards saved searches and
-     visualizations in every tenant
-4. **Proof, not guesses.** For every query it decides whether the query can select any line the rule
-   would remove, and shows a sample line when it can. Anything it cannot model exactly counts as
-   reading everything. An unparseable query blocks every rule. A request that reads only the index
-   (labels, series, stats, volume) and a query that selects no stream, such as a datasource health
-   check, read no line. Missing evidence is a gap that blocks every rule until fixed or deliberately
-   acknowledged.
-5. **Every destination.** It follows the pipeline from the enforcement point to every exporter. A
-   removal counts only if every destination is the analysed Loki, a connected OpenSearch, or
-   explicitly exempted, and only if nothing after the enforcement point can change the lines on the
-   way.
-6. **The least lossy action.** A rule nobody reads gets, in order of preference: aggregate (lines
-   become a counter), dedupe (identical lines collapse into one with a count), or sample. Drop only
-   when your policy allows it. With an archive, put archive first: the lines leave Loki for storage
-   you choose and stay retrievable, each marked with the rule that moved it.
-7. **Warnings and errors are kept.** A rule gets no action when its pattern could match an error-like
-   word or a level of warning or above, in words, in short forms such as WRN, FTL and SEVERE, or as a
-   prefix such as klog's `W1221 10:02:11` or `E!`. Nor does it when its sampled lines carry
-   a warning or error level. And every Collector, Vector and Fluent Bit rule carries a runtime guard:
-   a record whose `severity_number`, `severity_text` or level field says warning or worse, or whose
-   text names such a level in its first 64 characters, is never measured as removable and never
-   removed, whatever the rule matched. A level written another way, such as a number in a JSON field,
-   is not recognised: check such formats yourself. The one exception is Telemetry Policy output: the
-   format cannot express the guard, so it is written only when you pass `-allow-no-severity-guard`
-   (see below).
-8. **Rollup (experimental).** When the only readers of a rule's lines are stored queries that count
-   them, the lines can roll up into one record per interval carrying the count, and those queries
-   are rewritten to return the same numbers before, during and after the switch. It is off unless
-   `policy.experimental_rollup` is set.
+   algorithm. It uses the OpenTelemetry Collector's own drain processor code.
+2. **An exact pattern per rule.** Fixed words stay fixed. Variable parts are limited to the values
+   actually seen. A rule removes only lines that match that pattern, never whatever else the template
+   absorbs later.
+3. **Usage evidence.** It reads everything it can find that reads those lines:
+   - Loki's query log, with live tails and Logs Drilldown pattern requests. A marker proves each is
+     logged. More than six hours without a line inside the window is a gap.
+   - Loki ruler alerts and recording rules.
+   - Grafana dashboards, library panels, annotations, alert and recording rules, correlations, and
+     Explore and Logs Drilldown short links, in every organisation the credentials can list. Listing
+     short links needs the Admin role. A user's login also reads that user's Explore history, and nobody
+     else's. A service account token reads no history and sees only its own organisation.
+   - OpenSearch, in beta, when the pipeline also ships there. It reads the security audit log, alerting
+     monitors, and Dashboards saved searches and visualizations in every tenant.
+4. **A decision per query.** For every query it decides whether the query can select a line the rule
+   would remove, and shows a sample line when it can. A request that reads only the index, such as
+   labels or volume, reads no line. Neither does a query that selects no stream.
+5. **Every destination.** It follows the pipeline from the enforcement point to every exporter. A removal
+   counts only if each one is the analysed Loki, a connected OpenSearch or explicitly exempted. Nothing
+   after the enforcement point may change the lines.
+6. **The least lossy action.** The order is aggregate, then dedupe, then sample. You set it in
+   `policy.actions`, and you can put archive first when you have an archive.
+7. **Warnings and errors are kept.** A rule gets no action when its pattern could match an error-like word
+   or a level of warning or above, or when its sampled lines carry such a level. Short forms such as WRN
+   and FTL count, and so do prefixes such as klog's `W1221 10:02:11`. A numeric level of 0 to 4, or of 40
+   or more, counts too, in a level field or as a JSON body's `level`, `lvl`, `severity`, `loglevel` or
+   `log.level`. 5 to 39 do not count, so Python's levelno 30 is not recognised.
+8. **A runtime guard checks again.** The Collector, Vector and Fluent Bit rules never measure or remove a
+   record whose severity or level field says warning or worse, or whose text names such a level in its
+   first 64 characters. A severe numeric level in a JSON body counts anywhere in the text. Telemetry Policy
+   output cannot carry the guard, so it needs `-allow-no-severity-guard`.
+9. **Rollup, experimental.** Some rules are read only by stored queries that count their lines. Such lines
+   can become one record per interval that carries the count, and the queries are rewritten to return the
+   same numbers. It is off unless `policy.experimental_rollup` is set.
 
 ## Where it enforces
 
-Removal is experimental.
+Removing lines is experimental.
 
 | Runtime | Output | Verified against |
 |---|---|---|
@@ -168,16 +152,13 @@ Removal is experimental.
 | Fluent Bit | `modify`, `grep`, `lua`, `log_to_metrics` config | Fluent Bit 5.1.2, full loop on Kubernetes, every record compared |
 | Telemetry Policy | policy file for policy-go based runtimes | policy-go 1.12.1 with teroscan; no severity guard, emitted only with `-allow-no-severity-guard` |
 
-The archive action, when chosen, sends a rule's lines to an archive destination you name in all three
-runtimes instead of removing them. Every regular expression is rewritten for the target engine's dialect and checked against that engine
-on thousands of generated strings, including Unicode traps. Sampling is deterministic: each runtime
-keeps a line exactly when a SHA-256 of its text and timestamp falls under a threshold, so the kept
-share is close to the percentage you set and every decision can be reproduced.
+Every regular expression is rewritten for the target engine and tested on that engine with generated
+strings, Unicode traps included. Sampling is reproducible. A runtime keeps a line when a SHA-256 of its
+text and timestamp falls under a threshold, so the kept share is close to the percentage you set.
 
 ## Supported versions
 
-These are the versions the test suites run against. Other versions may work; these are the ones
-proven.
+The test suites run against these versions. Others may work, but they are not tested.
 
 | Component | Version |
 |---|---|
@@ -198,52 +179,72 @@ The report only reads:
 zeroreads analyze -c zeroreads.yaml -o out/          # report.md, report.json, rules.json
 ```
 
-Removal is experimental. Deploy the shadow configuration first and let it run, with `zeroreads verify`
-on a schedule, for a period that covers your normal weekly traffic and on-call usage. Shadow mode
-removes nothing; it measures, per rule, exactly what enforcement would remove. Enforce only rules whose
-shadow numbers and verify results you have looked at.
+Everything after this serves removal, which is experimental. Deploy the shadow configuration first. It
+removes nothing and measures what each rule would remove. Let it run for a period that covers your normal
+week and on-call use, with `verify` on a schedule. Enforce only rules whose shadow numbers and `verify`
+results you have looked at.
 
 ```sh
-zeroreads emit -c zeroreads.yaml -rules out/rules.json -mode shadow  -o collector.yaml
-# deploy the shadow config, run verify on a schedule, and read the numbers before going further
-zeroreads emit -c zeroreads.yaml -rules out/rules.json -mode enforce -o collector.yaml
-zeroreads rewrite -c zeroreads.yaml -rules out/rules.json -o rewrites/ -apply   # only for rollups
-zeroreads verify -c zeroreads.yaml -rules out/rules.json -deployed collector.yaml
-# exit code 3 when a rule is no longer safe or the deployed config is not the emitted one,
-# 1 when some evidence could not be read and no rule is proven unsafe
+zeroreads emit -c zeroreads.yaml -rules out/rules.json -mode shadow -o collector-shadow.yaml
+# deploy collector-shadow.yaml, run verify on a schedule, and read the numbers before going further
+zeroreads emit -c zeroreads.yaml -rules out/rules.json -mode enforce -o collector-enforce.yaml
+zeroreads verify -c zeroreads.yaml -rules out/rules.json -deployed collector-enforce.yaml
 ```
 
-`emit` refuses rules the configuration no longer allows: an action taken out of `policy.actions`, a
-rule exempted since, a `-format` other than the configured `runtime`, or a pipeline with gaps the
-policy does not acknowledge. Run analyze again after such a change.
+With rollups, run `zeroreads rewrite -c zeroreads.yaml -rules out/rules.json -o rewrites/ -apply` before
+or with enforcing.
 
-Exit codes: 0 success; 1 error, or `verify` could not read some evidence and proved no rule unsafe, so
-there is nothing to revert; 2 usage, including an argument left over after the flags, such as
-`-apply false` written for `-apply=false`; 3 `verify` found a rule that is no longer safe or a
-deployed configuration that differs from the emitted one; 4 `reconcile` found stored volume that does
-not match the rules; 5 `rewrite` could not rewrite every object. `zeroreads version` prints the release
-and the embedded drain version.
+`emit` adds the rules to your pipeline config and writes the result to a new file. No command writes over
+a file it reads. An output that is your zeroreads config, the rules file or a file in `config_files` is
+refused.
 
-zeroreads sends nothing anywhere except to the Loki, Grafana and OpenSearch you configure: no
-telemetry, no update checks.
+`emit` also refuses rules that no longer fit the configuration:
+
+- an action taken out of `policy.actions`, or a rule exempted since
+- a rule whose lines are error-like under the error pattern in force
+- a `-format` other than the configured `runtime`
+- a pipeline with gaps the policy does not acknowledge
+
+`emit` names each rule with a fixed date that it leaves out. When no rule is left, it says so, and the
+output is your pipeline config as you gave it.
+
+### verify
 
 Run `verify` on a schedule with the Helm chart in `charts/zeroreads`, or in CI with the GitHub Action in
-this repository. When someone adds a dashboard or alert that reads removed lines, `verify` fails with
-exit code 3, names the reader and where it is stored, and prints the rules that remain safe: emit and
-deploy those to revert. An outage reverts nothing: when Loki, Grafana, OpenSearch or one of their
-objects cannot be read and no rule is proven unsafe, `verify` exits 1. Its reasons and drift leave out
-log lines and query text, because CI logs and step summaries can be public; set
-`output.show_text: true` to print them. The rules it prints with `-o -` still hold each rule's
-template and pattern. It also reports drift: lines of a
-rule's template that the rule no longer covers. Those pass through untouched, so drift never fails
-`verify`; it means the template is worth re-analysing.
+this repository. The Action takes the config and the rules file. To check a deployed pipeline config too,
+run the command with `-deployed`.
 
-Run the Action on pushes and on a schedule, not on pull requests with your credentials: the Action
-reads `zeroreads.yaml` from the checkout, and a pull request can change where it sends them.
+- **A rule is no longer safe.** It gained a reader, its lines can be error-like, or missing evidence can
+  hide a reader. `verify` exits 3. It gives the reasons, and names the rules to stop enforcing and the
+  other rules to deploy. The Action's log and step summary say the same. Rules are named by ID, and
+  `-o FILE` writes the other rules as a rules file for `emit`.
+- **The deployed config is not what `emit` writes.** `verify` exits 3, but asks for no revert. Emit and
+  deploy again. If someone changed the config by hand, that change is lost.
+- **Something could not be read.** `verify` exits 1 and reverts nothing. A reader in the evidence it could
+  not read stays unknown until it can be read. Exit 1 also covers drift that could not be measured, a run
+  that reached `evaluation.deadline`, and a run that was stopped.
+- **Drift.** Lines of a rule's template that the rule no longer covers pass through untouched. `verify`
+  reports them, and drift never fails it.
 
-See [docs/configuration.md](docs/configuration.md) for every setting,
-[docs/safety.md](docs/safety.md) for exactly what is guaranteed and what is not, and
-[CHANGELOG.md](CHANGELOG.md) for what changed.
+`verify` leaves log lines and query text out of its output, because CI logs can be public. Set
+`output.show_text: true` to print them. `-o -` then prints the other rules as a rules file.
+
+Run the Action on pushes and on a schedule, not on pull requests with your credentials. It reads
+`zeroreads.yaml` from the checkout, and a pull request can change where it sends them.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | success |
+| 1 | an error, or `verify` could not check everything and proved no rule unsafe |
+| 2 | wrong usage, including an argument left over after the flags, such as `-apply false` written for `-apply=false` |
+| 3 | `verify` found a rule that is no longer safe, or a deployed config that is not the emitted one |
+| 4 | `reconcile` found stored volume that does not match the rules |
+| 5 | `rewrite` could not rewrite every object |
+
+[docs/configuration.md](docs/configuration.md) covers every setting, [docs/safety.md](docs/safety.md)
+every guarantee and limit, and [CHANGELOG.md](CHANGELOG.md) what changed and how to upgrade.
 
 ## Build
 
@@ -260,8 +261,8 @@ E2E_CORPUS=1 ./e2e/run.sh     # also measures the public Loki dashboard corpus (
 
 ## Verify a release
 
-Each release's checksums and image are signed keylessly by the release workflow at the release's tag.
-With cosign:
+The release workflow signs each release's checksums and image keylessly at the release's tag. With
+cosign:
 
 ```sh
 V=0.1.3
@@ -273,10 +274,9 @@ sha256sum -c checksums.txt --ignore-missing
 cosign verify --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" ghcr.io/bisman-singh/zeroreads:$V
 ```
 
-The archives also hold `THIRD_PARTY_LICENSES`, and rebuilding a commit gives the same archive bytes. To
-run exactly the verified image, set `image.digest` in the Helm chart,
-and in a workflow use the image by digest (`uses: docker://ghcr.io/bisman-singh/zeroreads@sha256:...`
-with the `verify` arguments) instead of the Action's tag.
+The archives also hold `THIRD_PARTY_LICENSES`. To run exactly the verified image, set `image.digest` in
+the Helm chart. In a workflow, use the image by digest instead of the Action's tag:
+`uses: docker://ghcr.io/bisman-singh/zeroreads@sha256:...` with the `verify` arguments.
 
 ## Security
 
