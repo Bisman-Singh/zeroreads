@@ -146,7 +146,7 @@ func partial(rep *Report, a acts) string {
 	if n > shownServices {
 		more = fmt.Sprintf(" and %d more", n-shownServices)
 	}
-	return fmt.Sprintf("Some services logged in less than half of the last %s: %s%s. The figure is right for a job that runs every %s, too low for a new service and too high for a one-off.\n\n",
+	return fmt.Sprintf("These logged in less than half of the last %s: %s%s. The figure is right if they do so every %s, too low if new, too high if a one-off.\n\n",
 		windowText(rep.Window), strings.Join(names, ", "), more, windowText(rep.Window))
 }
 

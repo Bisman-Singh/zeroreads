@@ -155,10 +155,10 @@ func TestHeadlineNamesServicesWithLittleOfTheWindow(t *testing.T) {
 	full := actingAs("aggregate", "steady", 1e9)
 	full.Candidate.Logged = 24 * time.Hour
 	head := opening(t, usd, full, short("newborn"), short("newborn"))
-	contains(t, head, "Some services logged in less than half of the last 24h: `newborn`. The figure is right for a job that runs every 24h, too low for a new service and too high for a one-off.")
+	contains(t, head, "These logged in less than half of the last 24h: `newborn`. The figure is right if they do so every 24h, too low if new, too high if a one-off.")
 	lacks(t, head, "steady")
 	lacks(t, opening(t, usd, full), "less than half")
-	contains(t, opening(t, pricing.Price{}, full, short("newborn")), "Some services logged in less than half of the last 24h: `newborn`.")
+	contains(t, opening(t, pricing.Price{}, full, short("newborn")), "These logged in less than half of the last 24h: `newborn`.")
 	lacks(t, opening(t, usd, blocked("a")), "less than half")
 
 	var many []analyze.Recommendation

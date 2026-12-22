@@ -176,5 +176,5 @@ func TestAnalyzeNamesAServiceThatLoggedForAnHour(t *testing.T) {
 		}
 	}
 	rep, _ := analysed(t, "aggregate", lines)
-	contains(t, Markdown(rep), "Some services logged in less than half of the last 24h: `s`.")
+	contains(t, Markdown(rep), "These logged in less than half of the last 24h: `s`.")
 }
