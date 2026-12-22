@@ -162,10 +162,11 @@ const ownLabels = ` | logfmt --strict zeroreads_caller="caller", zeroreads_sourc
 // liveLines keeps the lines whose own fields make them a query, a tail or a pattern request. A line
 // that only quotes one, in the text of a query say, does not show the query log was written. It
 // filters on the keys' own names: Loki 3.7.8 extracts nothing for a renamed key in a sum of counts.
-// A stream label of the same name moves the line's key to <name>_extracted, so such a line does not
-// count, and the log looks silent rather than alive.
-const liveLines = ` | logfmt --strict | __error__="" | caller=~"(?s)metrics\\.go.*" or msg="starting to tail logs"` +
-	` or path="/loki/api/v1/patterns"`
+// When a stream label or structured metadata has the name, Loki writes the line's key to
+// <name>_extracted, so that one decides wherever it is set.
+const liveLines = ` | logfmt --strict | __error__="" | (caller_extracted=~"(?s)metrics\\.go.*" or caller_extracted="" and caller=~"(?s)metrics\\.go.*"` +
+	` or msg_extracted="starting to tail logs" or msg_extracted="" and msg="starting to tail logs"` +
+	` or path_extracted="/loki/api/v1/patterns" or path_extracted="" and path="/loki/api/v1/patterns")`
 
 // notOwn leaves the analyzer's own queries in Loki, so they never fill the pages: after a few runs
 // most of a query log can be its own reads. A line Loki cannot parse strictly, a tail, a pattern

@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/Bisman-Singh/zeroreads/internal/logfmt"
 )
 
 // The query log's filters run inside Loki, so only a real Loki shows which lines they keep. Run with
@@ -118,5 +121,97 @@ func TestQueryLogSilenceOnRealLoki(t *testing.T) {
 	want := Silence{now.Add(-145 * time.Minute).UTC(), now.Add(-60 * time.Minute).UTC()}
 	if len(res.Silences) != 1 || !res.Silences[0].Start.Equal(want.Start) || !res.Silences[0].End.Equal(want.End) {
 		t.Fatalf("silences %v, want only %v (lines %d)", res.Silences, want, res.Lines)
+	}
+}
+
+// shippedAs pushes each line with a caller, msg and path of its own as stream labels, as structured
+// metadata or not at all, and returns the selector of what it pushed. They hold what the
+// line's do when parsed, as from a shipper that parses Loki's logfmt lines, else the shipper's own values.
+func shippedAs(t *testing.T, base, kind string, parsed bool, at []time.Time, lines []string) string {
+	t.Helper()
+	run := fmt.Sprint(kind, time.Now().UnixNano())
+	var streams []any
+	for i, l := range lines {
+		stream, metadata := map[string]string{"service_name": "loki", "zr_run": run}, map[string]string{}
+		m, err := logfmt.Parse(l)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !parsed {
+			m = map[string]string{"caller": "shipper-3", "msg": "tailed", "path": "/var/log/pods/loki.log"}
+			if strings.HasPrefix(l, "level=info caller=roundtrip.go") {
+				m["caller"] = "metrics.go:285" // not what the line says of itself
+			}
+		}
+		for _, k := range []string{"caller", "msg", "path"} {
+			switch {
+			case m[k] == "":
+			case kind == "stream":
+				stream[k] = m[k]
+			case kind == "metadata", kind == "some metadata" && i%2 == 0:
+				metadata[k] = m[k]
+			}
+		}
+		streams = append(streams, map[string]any{"stream": stream, "values": [][]any{{fmt.Sprint(at[i].UnixNano()), l, metadata}}})
+	}
+	body, _ := json.Marshal(map[string]any{"streams": streams})
+	resp, err := http.Post(base+"/loki/api/v1/push", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		t.Fatalf("push: %s", resp.Status)
+	}
+	return `{service_name="loki", zr_run="` + run + `"}`
+}
+
+// Loki moves a line's own caller, msg or path to <name>_extracted when a stream label or structured
+// metadata has the name. Such a query log is alive all the same, read as lines and counted in a sum,
+// and a line that only quotes a query-log line still does not count.
+func TestQueryLogWithShippedLabelsOnRealLoki(t *testing.T) {
+	base := liveBase(t)
+	now := time.Now().Truncate(time.Second)
+	written := []string{
+		`level=info caller=metrics.go:285 component=frontend org_id=fake query_type=filter query="{service_name=\"checkout\"}" source=grafana`,
+		`level=info caller=tail.go:110 msg="starting to tail logs" selectors="{service_name=\"checkout\"}"`,
+		`level=info caller=stats.go:1 path=/loki/api/v1/patterns param_query="{service_name=\"checkout\"}"`,
+	}
+	quoted := []string{
+		`level=info caller=roundtrip.go:364 msg="executing query" type=range query="{service_name=\"checkout\"} |= \"caller=metrics.go:285\""`,
+		`level=info caller=engine.go:263 msg="starting to tail logs of a query" path=/loki/api/v1/query query=" path=/loki/api/v1/patterns "`,
+	}
+	for _, c := range []struct {
+		kind   string
+		parsed bool
+	}{{"stream", true}, {"metadata", true}, {"stream", false}, {"metadata", false},
+		{"some metadata", true}, {"some metadata", false}, {"neither", true}} {
+		kind := fmt.Sprintf("%s, the line's own %v", c.kind, c.parsed)
+		var at []time.Time
+		var lines []string
+		alive := 0
+		for m := 150; m >= 5; m -= 5 {
+			line := written[m/5%len(written)]
+			if m < 145 && m > 60 {
+				line = quoted[m/5%len(quoted)]
+			} else {
+				alive++
+			}
+			at, lines = append(at, now.Add(-time.Duration(m)*time.Minute)), append(lines, line)
+		}
+		ql := &QueryLog{Logs: &Client{Base: base}, Selector: shippedAs(t, base, c.kind, c.parsed, at, lines), Silence: 30 * time.Minute}
+		res := readUntil(t, ql, now.Add(-155*time.Minute), len(lines))
+		want := Silence{now.Add(-145 * time.Minute).UTC(), now.Add(-60 * time.Minute).UTC()}
+		if len(res.Silences) != 1 || !res.Silences[0].Start.Equal(want.Start) || !res.Silences[0].End.Equal(want.End) {
+			t.Errorf("%s: silences %v, want only %v (lines %d)", kind, res.Silences, want, res.Lines)
+		}
+		read, err := ql.Logs.QueryRange(context.Background(), ql.liveExpr(), now.Add(-155*time.Minute), now, MaxLines)
+		if err != nil || len(read) != alive {
+			t.Errorf("%s: a log query keeps %d lines, want %d: %v", kind, len(read), alive, err)
+		}
+		counted, err := ql.Logs.Instant(context.Background(), "sum(count_over_time("+ql.liveExpr()+" [155m]))", now)
+		if err != nil || len(counted) != 1 || counted[0].Value != float64(alive) {
+			t.Errorf("%s: a sum counts %v, want %d: %v", kind, counted, alive, err)
+		}
 	}
 }

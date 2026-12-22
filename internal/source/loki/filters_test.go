@@ -24,8 +24,9 @@ const (
 		` or zeroreads_caller!~"(?s)metrics\\.go.*" or zeroreads_source!="zeroreads"`
 	pinnedOwn = pinnedLabels + ` | __error__="" | zeroreads_msg!="starting to tail logs" | zeroreads_path!="/loki/api/v1/patterns"` +
 		` | zeroreads_caller=~"(?s)metrics\\.go.*" | zeroreads_source="zeroreads"`
-	pinnedLive = ` | logfmt --strict | __error__="" | caller=~"(?s)metrics\\.go.*" or msg="starting to tail logs"` +
-		` or path="/loki/api/v1/patterns"`
+	pinnedLive = ` | logfmt --strict | __error__="" | (caller_extracted=~"(?s)metrics\\.go.*" or caller_extracted="" and caller=~"(?s)metrics\\.go.*"` +
+		` or msg_extracted="starting to tail logs" or msg_extracted="" and msg="starting to tail logs"` +
+		` or path_extracted="/loki/api/v1/patterns" or path_extracted="" and path="/loki/api/v1/patterns")`
 )
 
 var (
@@ -211,6 +212,18 @@ func TestQueryLogCountsOwnTagsOnOtherQueries(t *testing.T) {
 	srv, _ = queryLogFake(t, `{s="loki"}`, []fakeLine{{"loki", base, ownQuery("querier", `{app="payments", env="prod"}`)}, {"loki", base + 1, ownQuery("querier", `{service_name="checkout"}`)}})
 	if res := read(); res.Foreign != 1 {
 		t.Fatalf("querier only: foreign %d, want 1", res.Foreign)
+	}
+}
+
+// Every read of the query log is recognised as the analyzer's own, whatever selector it is sent with.
+func TestQueryLogReadsAreOwn(t *testing.T) {
+	q := &QueryLog{Selector: `{namespace="logging", container=~"loki.*"}`}
+	for _, expr := range []string{q.EvidenceExpr(), q.liveExpr(), q.Selector + queryLogLines + notOwn, q.Selector + queryLogLines + own} {
+		for _, sent := range []string{expr, "sum(count_over_time(" + expr + " [10800s]))"} {
+			if !sends(sent) {
+				t.Errorf("%s counts as another client's", sent)
+			}
+		}
 	}
 }
 
