@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Bisman-Singh/zeroreads/internal/fetch"
 	"github.com/Bisman-Singh/zeroreads/internal/logql"
 )
 
@@ -64,12 +65,12 @@ func (r *orgReader) dashboards(ctx context.Context) {
 		r.unread("dashboards/"+v, listErr[v], "list: %v", listErr[v])
 	}
 	parsed := map[string]bool{}
-	failed := map[string]string{}
+	failed := map[string]error{}
 	for _, v := range []string{"v1", "v2"} {
 		for _, name := range slices.Sorted(maps.Keys(listed[v])) {
 			d := listed[v][name]
 			if d.Status.Conversion != nil && d.Status.Conversion.Failed {
-				failed[name] = fmt.Sprintf("%s conversion failed: %s", v, d.Status.Conversion.Error)
+				failed[name] = fmt.Errorf("%s conversion failed: %w", v, fetch.Said(d.Status.Conversion.Error))
 				continue
 			}
 			if v == "v1" {
@@ -82,7 +83,7 @@ func (r *orgReader) dashboards(ctx context.Context) {
 	}
 	for name, why := range failed {
 		if !parsed[name] {
-			r.gap("dashboard:"+name, "%s", why)
+			r.gap("dashboard:"+name, "%v", why)
 		}
 	}
 	r.dsVars = nil // a variable in what is read next belongs to no dashboard, so it may name any Loki

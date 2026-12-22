@@ -127,9 +127,7 @@ func redirect(req *http.Request, via []*http.Request) error {
 // where names u in an error without its query, fragment and password, which can carry a token,
 // and without the request's credentials, which a server can put into its path.
 func where(u *url.URL, secrets []string) string {
-	bare := *u
-	bare.RawQuery, bare.ForceQuery, bare.Fragment, bare.RawFragment = "", false, "", ""
-	return redact(bare.Redacted(), secrets)
+	return redact(bareURL(u), secrets)
 }
 
 // withoutRedirectTarget names a refused redirect's target in the client's error as where does: the

@@ -341,8 +341,9 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 			missing = append(missing, g)
 		}
 	}
-	res.Unchecked = c.unacknowledged(outages)
-	forEveryRule := c.unacknowledged(missing)
+	text := &disclosure{show: c.Output.ShowText}
+	res.Unchecked = c.unacknowledged(outages, text)
+	forEveryRule := c.unacknowledged(missing, text)
 	forEveryRule = append(forEveryRule, c.drainChanges(rf)...)
 	if opt.Deployed != nil {
 		if res.DeployedMode, res.DeployedDiffs, err = DeployedDiff(c, rf, opt.Deployed); err != nil {
@@ -352,11 +353,10 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 			forEveryRule = append(forEveryRule, "the deployed pipeline config is not what emit produces for these rules ("+res.DeployedMode+" mode): "+d)
 		}
 	}
-	text := &disclosure{show: c.Output.ShowText}
 	if opt.Drift {
 		// Drift never fails a rule, and Loki being unreachable must not hide the readers found elsewhere.
 		if res.Drift, err = c.Drift(ctx, rf, now); err != nil {
-			res.Unchecked = append(res.Unchecked, "drift could not be measured: "+err.Error())
+			res.Unchecked = append(res.Unchecked, "drift could not be measured: "+text.err(err))
 		}
 		text.drift(res.Drift)
 	}
@@ -429,11 +429,11 @@ func (rf *RulesFile) services() []string {
 }
 
 // unacknowledged is every gap the policy does not accept, as a reason that fails every rule.
-func (c *Config) unacknowledged(gaps []analyze.Gap) []string {
+func (c *Config) unacknowledged(gaps []analyze.Gap, text *disclosure) []string {
 	var out []string
 	for _, g := range gaps {
 		if !slices.Contains(c.Policy.Acknowledge, g.Key) {
-			out = append(out, fmt.Sprintf("evidence gap %q: %s", g.Key, g.Reason))
+			out = append(out, fmt.Sprintf("evidence gap %q: %s", g.Key, text.gap(g)))
 		}
 	}
 	return out

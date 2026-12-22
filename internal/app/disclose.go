@@ -3,6 +3,9 @@ package app
 import (
 	"fmt"
 	"strings"
+
+	"github.com/Bisman-Singh/zeroreads/internal/analyze"
+	"github.com/Bisman-Singh/zeroreads/internal/fetch"
 )
 
 // HiddenTextNote says what verify left out and how to see it.
@@ -54,6 +57,25 @@ func (d *disclosure) errorLike(why, example string, ok bool) string {
 	}
 	d.hidden = true
 	return why
+}
+
+// gap is a gap's reason, without what a source answered unless text is shown: a source's error can
+// quote its stored queries and lines, and the queries zeroreads sent it.
+func (d *disclosure) gap(g analyze.Gap) string {
+	if d.show || g.Quiet == "" || g.Quiet == g.Reason {
+		return g.Reason
+	}
+	d.hidden = true
+	return g.Quiet
+}
+
+// err is an error's text, without what a source answered unless text is shown.
+func (d *disclosure) err(err error) string {
+	if q := fetch.Quiet(err); !d.show && q != err.Error() {
+		d.hidden = true
+		return q
+	}
+	return err.Error()
 }
 
 // drift leaves out the stored lines drift quotes, unless they are shown.

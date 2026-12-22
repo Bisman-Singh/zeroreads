@@ -53,7 +53,7 @@ func CheckEmit(c *Config, rf *RulesFile, format string) error {
 	if err != nil {
 		return err
 	}
-	if open := c.unacknowledged(gaps); len(open) > 0 {
+	if open := c.unacknowledged(gaps, &disclosure{show: true}); len(open) > 0 { // emit's errors go to the person running it
 		return fmt.Errorf("the %s pipeline has gaps the policy does not acknowledge, so no rule is safe to enforce there: %s", c.Runtime, strings.Join(open, "; "))
 	}
 	return nil

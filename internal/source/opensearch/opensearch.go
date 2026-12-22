@@ -146,6 +146,12 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("opensearch: %s %s: HTTP %d: %s", e.Method, e.Path, e.Status, e.Body)
 }
 
+// Quiet leaves the answer and the path's query out: an answer can quote the search it was sent.
+func (e *HTTPError) Quiet() string {
+	path, _, _ := strings.Cut(e.Path, "?")
+	return fmt.Sprintf("opensearch: %s %s: HTTP %d", e.Method, path, e.Status)
+}
+
 // notFound reports a 404 whose body contains want.
 func notFound(err error, want string) bool {
 	var he *HTTPError
@@ -168,6 +174,8 @@ type Use struct {
 // Gap is evidence that could not be read.
 type Gap struct {
 	Key, Origin, Reason string
+	// Quiet is Reason without what OpenSearch answered, or "" when Reason quotes none of it.
+	Quiet string
 	// Outage means a request brought back nothing usable, or only part of an answer, so what it was
 	// for was not looked at. A gap about something read but not understood is not one.
 	Outage bool
@@ -175,7 +183,7 @@ type Gap struct {
 
 // unread is a gap for what a failed request was for; err decides whether it is an outage.
 func unread(key, origin string, err error) Gap {
-	return Gap{Key: key, Origin: origin, Reason: err.Error(), Outage: fetch.Unanswered(err)}
+	return Gap{Key: key, Origin: origin, Reason: err.Error(), Quiet: fetch.Quiet(err), Outage: fetch.Unanswered(err)}
 }
 
 // Result is everything read.
@@ -247,7 +255,7 @@ func (r *Reader) checkSearchPipelines(ctx context.Context, res *Result) {
 	case notFound(err, ""):
 		return // none defined
 	case err != nil:
-		res.Gaps = append(res.Gaps, Gap{Key: "opensearch-search-pipelines", Origin: "search pipelines", Reason: "search pipelines could not be listed: " + err.Error(),
+		res.Gaps = append(res.Gaps, Gap{Key: "opensearch-search-pipelines", Origin: "search pipelines", Reason: "search pipelines could not be listed: " + err.Error(), Quiet: "search pipelines could not be listed: " + fetch.Quiet(err),
 			Outage: fetch.Unanswered(err)})
 	case len(out) > 0:
 		var names []string
@@ -279,7 +287,8 @@ func (r *Reader) checkAuditConfig(ctx context.Context, res *Result) {
 	}
 	if err := r.Client.do(ctx, http.MethodGet, "/_plugins/_security/api/audit", nil, &out); err != nil {
 		res.Gaps = append(res.Gaps, Gap{Key: "opensearch-audit-config-unreadable", Origin: "security plugin",
-			Reason: "the audit configuration could not be read, so it is unknown which requests are logged: " + err.Error(), Outage: fetch.Unanswered(err)})
+			Reason: "the audit configuration could not be read, so it is unknown which requests are logged: " + err.Error(),
+			Quiet:  "the audit configuration could not be read, so it is unknown which requests are logged: " + fetch.Quiet(err), Outage: fetch.Unanswered(err)})
 		return
 	}
 	a := out.Config.Audit
@@ -621,7 +630,7 @@ func (r *Reader) readAudit(ctx context.Context, start, end time.Time, res *Resul
 			Headers   map[string][]string `json:"audit_rest_request_headers"`
 		}
 		if err := json.Unmarshal(h.Source, &e); err != nil {
-			res.Gaps = append(res.Gaps, Gap{Key: "opensearch-audit-unparsed", Origin: h.ID, Reason: err.Error()})
+			res.Gaps = append(res.Gaps, Gap{Key: "opensearch-audit-unparsed", Origin: h.ID, Reason: err.Error(), Quiet: fetch.Quiet(err)})
 			return nil
 		}
 		for k := range e.Headers {
@@ -707,7 +716,7 @@ func (r *Reader) readMonitors(ctx context.Context, res *Result) error {
 			Monitor *monitor `json:"monitor"`
 		}
 		if err := json.Unmarshal(h.Source, &doc); err != nil {
-			res.Gaps = append(res.Gaps, Gap{Key: "opensearch-monitors-unparsed", Origin: h.ID, Reason: err.Error()})
+			res.Gaps = append(res.Gaps, Gap{Key: "opensearch-monitors-unparsed", Origin: h.ID, Reason: err.Error(), Quiet: fetch.Quiet(err)})
 			continue
 		}
 		m := doc.monitor
@@ -797,7 +806,7 @@ func (r *Reader) readSavedObjects(ctx context.Context, res *Result) error {
 			} `json:"index-pattern"`
 		}
 		if err := json.Unmarshal(h.Source, &doc); err != nil {
-			res.Gaps = append(res.Gaps, Gap{Key: "opensearch-dashboards-unparsed", Origin: h.ID + " in " + h.Index, Reason: err.Error()})
+			res.Gaps = append(res.Gaps, Gap{Key: "opensearch-dashboards-unparsed", Origin: h.ID + " in " + h.Index, Reason: err.Error(), Quiet: fetch.Quiet(err)})
 			return nil
 		}
 		switch {

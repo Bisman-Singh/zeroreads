@@ -134,6 +134,9 @@ type HTTPError struct {
 
 func (e *HTTPError) Error() string { return fmt.Sprintf("loki: HTTP %d: %s", e.Status, e.Body) }
 
+// Quiet leaves the answer out: Loki can quote the query it was sent.
+func (e *HTTPError) Quiet() string { return fmt.Sprintf("loki: HTTP %d", e.Status) }
+
 // Refused reports whether Loki refused a query it cannot parse. Only that query is wrong: another
 // query with a different pattern in it can still be answered.
 func Refused(err error) bool {

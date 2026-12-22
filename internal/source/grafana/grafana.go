@@ -48,6 +48,8 @@ type Gap struct {
 	Org    int64
 	Origin string
 	Reason string
+	// Quiet is Reason without what Grafana answered, or "" when Reason quotes none of it.
+	Quiet string
 	// Outage means a request for the object or its list brought back nothing usable, so it was not
 	// looked at. A gap about something read but not understood is not one.
 	Outage bool
@@ -107,6 +109,12 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("grafana: %s: HTTP %d: %s", e.Path, e.Status, e.Body)
 }
 
+// Quiet leaves the answer and the path's query out: an answer can quote what Grafana stores.
+func (e *HTTPError) Quiet() string {
+	path, _, _ := strings.Cut(e.Path, "?")
+	return fmt.Sprintf("grafana: %s: HTTP %d", path, e.Status)
+}
+
 // namespace is the Kubernetes-style namespace Grafana uses for an org.
 func namespace(org int64) string {
 	if org == 1 {
@@ -126,7 +134,7 @@ func (c *Client) Read(ctx context.Context) (Result, error) {
 	for _, org := range orgs {
 		r := &orgReader{c: c, org: org, res: &res}
 		if err := r.datasources(ctx); err != nil {
-			res.Gaps = append(res.Gaps, Gap{Org: org, Origin: "datasources", Reason: err.Error(), Outage: fetch.Unanswered(err)})
+			res.Gaps = append(res.Gaps, Gap{Org: org, Origin: "datasources", Reason: err.Error(), Quiet: fetch.Quiet(err), Outage: fetch.Unanswered(err)})
 			continue // without datasources no query can be attributed; everything in this org is a gap
 		}
 		r.dashboards(ctx)
@@ -244,13 +252,13 @@ func (r *orgReader) do(ctx context.Context, path string, v any) error {
 }
 
 func (r *orgReader) gap(origin, format string, a ...any) {
-	r.res.Gaps = append(r.res.Gaps, Gap{Org: r.org, Origin: origin, Reason: fmt.Sprintf(format, a...)})
+	r.res.Gaps = append(r.res.Gaps, Gap{Org: r.org, Origin: origin, Reason: fmt.Sprintf(format, a...), Quiet: fetch.Quietf(format, a...)})
 }
 
 // unread is a gap for an object or list a request failed to bring back; err decides whether it is an
 // outage.
 func (r *orgReader) unread(origin string, err error, format string, a ...any) {
-	r.res.Gaps = append(r.res.Gaps, Gap{Org: r.org, Origin: origin, Reason: fmt.Sprintf(format, a...), Outage: fetch.Unanswered(err)})
+	r.res.Gaps = append(r.res.Gaps, Gap{Org: r.org, Origin: origin, Reason: fmt.Sprintf(format, a...), Quiet: fetch.Quietf(format, a...), Outage: fetch.Unanswered(err)})
 }
 
 func (r *orgReader) note(origin, format string, a ...any) {

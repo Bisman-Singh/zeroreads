@@ -76,6 +76,9 @@ type ScopedReader struct {
 // Gap is missing evidence.
 type Gap struct {
 	Source, Origin, Reason string
+	// Quiet is Reason without what a source answered, which can quote stored queries and log lines,
+	// for output that shows neither; "" when Reason quotes none of it.
+	Quiet string `json:"-"`
 	// Key identifies the kind of gap so a policy can acknowledge it deliberately.
 	Key string
 	// Outage means the source could not be read at all: nothing is known about its readers, which

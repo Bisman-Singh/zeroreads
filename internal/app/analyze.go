@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Bisman-Singh/zeroreads/internal/analyze"
+	"github.com/Bisman-Singh/zeroreads/internal/fetch"
 	"github.com/Bisman-Singh/zeroreads/internal/logql"
 	"github.com/Bisman-Singh/zeroreads/internal/pricing"
 	"github.com/Bisman-Singh/zeroreads/internal/rule"
@@ -660,14 +661,14 @@ func queryLogGap(key, reason string) analyze.Gap {
 // queryLogOutage is a query-log gap because Loki could not be read.
 func queryLogOutage(key string, err error) analyze.Gap {
 	g := queryLogGap(key, err.Error())
-	g.Outage = true
+	g.Quiet, g.Outage = fetch.Quiet(err), true
 	return g
 }
 
 // proofGap is a failed proof of the query log: an outage when it could not run at all.
 func proofGap(key string, err error) analyze.Gap {
 	g := queryLogGap(key, err.Error())
-	g.Outage = errors.Is(err, loki.ErrUnanswered)
+	g.Quiet, g.Outage = fetch.Quiet(err), errors.Is(err, loki.ErrUnanswered)
 	return g
 }
 
@@ -783,7 +784,7 @@ func (c *Config) rulerEvidence(ctx context.Context, rep *Report) ([]analyze.Usag
 		return nil, []analyze.Gap{{Source: "loki", Origin: "ruler", Key: "ruler-not-checked", Reason: "Loki ruler rules are not read"}}
 	}
 	unreadable := func(err error) []analyze.Gap {
-		return []analyze.Gap{{Source: "loki", Origin: "ruler", Key: "ruler-unreadable", Reason: err.Error(), Outage: true}}
+		return []analyze.Gap{{Source: "loki", Origin: "ruler", Key: "ruler-unreadable", Reason: err.Error(), Quiet: fetch.Quiet(err), Outage: true}}
 	}
 	lc, err := c.lokiClient()
 	if err != nil {
@@ -818,7 +819,7 @@ func (c *Config) grafanaEvidence(ctx context.Context, rep *Report) ([]analyze.Us
 
 func (c *Config) readGrafana(ctx context.Context, g GrafanaConfig, rep *Report) ([]analyze.UsageQuery, []analyze.Gap) {
 	unreadable := func(err error) []analyze.Gap {
-		return []analyze.Gap{{Source: "grafana", Origin: g.URL, Key: "grafana-unreadable:" + grafanaHost(g.URL), Reason: err.Error(), Outage: true}}
+		return []analyze.Gap{{Source: "grafana", Origin: g.URL, Key: "grafana-unreadable:" + grafanaHost(g.URL), Reason: err.Error(), Quiet: fetch.Quiet(err), Outage: true}}
 	}
 	gc, err := g.client()
 	if err != nil {
@@ -842,7 +843,7 @@ func (c *Config) readGrafana(ctx context.Context, g GrafanaConfig, rep *Report) 
 		rep.Notes = append(rep.Notes, fmt.Sprintf("grafana %s org %d %s: %s", g.URL, n.Org, n.Origin, n.Reason))
 	}
 	for _, gp := range res.Gaps {
-		gaps = append(gaps, analyze.Gap{Source: "grafana", Origin: fmt.Sprintf("org %d %s", gp.Org, gp.Origin), Key: grafanaGapKey(g.URL, gp), Reason: gp.Reason, Outage: gp.Outage})
+		gaps = append(gaps, analyze.Gap{Source: "grafana", Origin: fmt.Sprintf("org %d %s", gp.Org, gp.Origin), Key: grafanaGapKey(g.URL, gp), Reason: gp.Reason, Quiet: gp.Quiet, Outage: gp.Outage})
 	}
 	return qs, gaps
 }
