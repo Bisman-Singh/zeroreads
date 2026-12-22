@@ -653,7 +653,7 @@ policy:
 	t.Logf("verify caught the new reader and reverted the cache rule")
 
 	// 6b. The scheduled check fails the same way, so an operator is alerted by the failed Job.
-	if code, logs := helmVerify("fail"); code != 3 || !strings.Contains(logs, "dashboard:cache-watch") || !strings.Contains(logs, "rules that remain safe") {
+	if code, logs := helmVerify("fail"); code != 3 || !strings.Contains(logs, "dashboard:cache-watch") || !strings.Contains(logs, "emit and deploy the other rules") {
 		t.Fatalf("scheduled verify should fail with exit 3 (got %d): %s", code, logs)
 	}
 	t.Logf("the Helm-scheduled verify passed, then failed with exit 3 once the new dashboard appeared")

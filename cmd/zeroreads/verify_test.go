@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -106,30 +107,102 @@ func TestVerifyExitsOneWhenOnlyDriftIsUnmeasured(t *testing.T) {
 	}
 }
 
-// verify -o - prints the rules that remain safe into a log the chart keeps. With text hidden it
-// names them by ID, since their templates and languages are log lines.
+// verify -o - prints the rules to deploy into a log the chart keeps. With text hidden it names them by
+// ID, since their templates and languages are log lines.
 func TestPrintKeepLeavesOutRuleText(t *testing.T) {
-	res := &app.VerifyResult{Keep: &app.RulesFile{Rules: []app.EnforcedRule{
-		{Rule: emit.Rule{ID: "r-a", Language: `\Acard 4111 declined\z`, Action: "drop"}, Template: "card 4111 declined"},
-		{Rule: emit.Rule{ID: "r-b", Language: `\Aok\z`, Action: "drop"}, Template: "ok"},
-	}}}
-	var hidden, shown, none bytes.Buffer
-	if err := printKeep(&hidden, res.Shown(false)); err != nil {
-		t.Fatal(err)
+	printed := func(show bool, keep ...app.EnforcedRule) string {
+		var b bytes.Buffer
+		res := &app.VerifyResult{Violations: []app.Violation{{RuleID: "r-bad", Reasons: []string{"why"}}}, Keep: &app.RulesFile{Rules: keep}}
+		if code, err := printVerdict(&b, res, len(keep)+1, "-", show); err != nil || code != 3 {
+			t.Fatalf("exit %d, %v", code, err)
+		}
+		return b.String()
 	}
-	if s := hidden.String(); strings.Contains(s, "4111") || !strings.Contains(s, "r-a, r-b") {
+	a := app.EnforcedRule{Rule: emit.Rule{ID: "r-a", Language: `\Acard 4111 declined\z`, Action: "drop"}, Template: "card 4111 declined"}
+	c := app.EnforcedRule{Rule: emit.Rule{ID: "r-b", Language: `\Aok\z`, Action: "drop"}, Template: "ok"}
+	if s := printed(false, a, c); strings.Contains(s, "4111") || !strings.Contains(s, "r-a, r-b") {
 		t.Fatalf("text hidden: %q", s)
 	}
-	if err := printKeep(&shown, res.Shown(true)); err != nil {
-		t.Fatal(err)
-	}
-	if s := shown.String(); !strings.Contains(s, "card 4111 declined") || !strings.Contains(s, `"ID": "r-b"`) {
+	if s := printed(true, a, c); !strings.Contains(s, "card 4111 declined") || !strings.Contains(s, `"ID": "r-b"`) {
 		t.Fatalf("text shown: %q", s)
 	}
-	if err := printKeep(&none, (&app.VerifyResult{Keep: &app.RulesFile{}}).Shown(false)); err != nil {
+	if s := printed(false); !strings.Contains(s, "no other rule is left") {
+		t.Fatalf("no rule kept: %q", s)
+	}
+}
+
+// Whatever -o is and whether text is shown, verify prints one revert instruction, and names the rules
+// to deploy or says that none is left.
+func TestVerifyPrintsOneRevertInstruction(t *testing.T) {
+	kept := app.EnforcedRule{Rule: emit.Rule{ID: "r-ok", Language: `\Aok\z`, Action: "drop"}, Template: "ok"}
+	file := func(rules ...app.EnforcedRule) *app.RulesFile {
+		return &app.RulesFile{LokiLabel: "service_name", Rules: rules}
+	}
+	whole, err := json.MarshalIndent(file(kept), "", "  ")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if s := none.String(); !strings.Contains(s, "remain safe: none") {
-		t.Fatalf("no rule kept: %q", s)
+	const (
+		bad  = "verify: rule r-bad is no longer safe:\n  - why\n"
+		some = bad + "verify: 1 of 2 rules must be reverted; 1 remain safe\nverify: to revert, stop enforcing r-bad"
+		last = bad + "verify: 1 of 1 rules must be reverted; 0 remain safe\n" +
+			"verify: to revert, stop enforcing r-bad; no other rule is left, so deploy the pipeline config without zeroreads rules\n"
+		byID = ": emit and deploy the other rules, r-ok; -o FILE writes them as a rules file\n"
+		note = "verify: log lines and query text are left out; set output.show_text: true in the config to print them\n"
+	)
+	for _, c := range []struct {
+		out        string
+		show, none bool
+		want       string
+	}{
+		{"-", true, false, some + ": emit and deploy the other rules, printed below as a rules file\n" + string(whole) + "\n"},
+		{"-", false, false, some + byID + note},
+		{"", true, false, some + byID},
+		{"", false, false, some + byID},
+		{"keep.json", true, false, some + ": emit and deploy the other rules, written to keep.json\n"},
+		{"keep.json", false, false, some + ": emit and deploy the other rules, written to keep.json\n"},
+		{"-", true, true, last},
+		{"-", false, true, last},
+		{"", true, true, last},
+		{"", false, true, last},
+		{"keep.json", true, true, last},
+		{"keep.json", false, true, last},
+	} {
+		keep, total := file(kept), 2
+		if c.none {
+			keep, total = file(), 1
+		}
+		var b bytes.Buffer
+		code, err := printVerdict(&b, &app.VerifyResult{Violations: []app.Violation{{RuleID: "r-bad", Reasons: []string{"why"}}}, Keep: keep}, total, c.out, c.show)
+		if err != nil || code != 3 || b.String() != c.want {
+			t.Errorf("-o %q, show %v, none left %v: exit %d, %v:\n%s\nwant:\n%s", c.out, c.show, c.none, code, err, b.String(), c.want)
+		}
+	}
+}
+
+// Without a violation verify says what was checked. Drift alone unmeasured does not say the rules could
+// not be checked, and rules emit leaves out are not called enforced.
+func TestVerifySaysWhatWasChecked(t *testing.T) {
+	dated := "verify: rule r-day holds a fixed date; emit leaves it out unless run with -include-dated, so it may not be deployed\n"
+	for _, c := range []struct {
+		res          app.VerifyResult
+		code         int
+		out, summary string
+	}{
+		{app.VerifyResult{}, 0, "verify: all 3 enforced rules are still safe\n", "All 3 enforced rules are still safe.\n"},
+		{app.VerifyResult{Dated: []string{"r-day"}}, 0, "verify: all 3 rules in the rules file are still safe\n" + dated,
+			"All 3 rules in the rules file are still safe.\n\nNote: rule r-day holds a fixed date; emit leaves it out unless run with -include-dated, so it may not be deployed.\n"},
+		{app.VerifyResult{DriftUnmeasured: "loki: HTTP 404"}, 1, "verify: the readers of all 3 enforced rules were checked and none is unsafe, but drift could not be measured\n",
+			"The readers of all 3 enforced rules were checked and none is unsafe, but drift could not be measured.\n\n- `loki: HTTP 404`\n"},
+		{app.VerifyResult{Unchecked: []string{"loki: HTTP 500"}, DriftUnmeasured: "loki: HTTP 500"}, 1, "verify: could not check the 3 enforced rules; nothing is reverted,", "Could not check the 3 enforced rules. "},
+	} {
+		c.res.Keep = &app.RulesFile{}
+		var b bytes.Buffer
+		if code, err := printVerdict(&b, &c.res, 3, "", false); err != nil || code != c.code || !strings.HasPrefix(b.String(), c.out) {
+			t.Errorf("exit %d, %v: %q, want exit %d: %q", code, err, b.String(), c.code, c.out)
+		}
+		if s := app.StepSummary(&c.res, 3); !strings.HasPrefix(s, "### zeroreads verify\n\n"+c.summary) {
+			t.Errorf("summary %q, want %q", s, c.summary)
+		}
 	}
 }

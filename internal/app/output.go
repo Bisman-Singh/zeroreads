@@ -306,6 +306,9 @@ type VerifyResult struct {
 	// DriftUnmeasured is why drift was asked for and could not be measured. Every rule's readers were
 	// still checked, so it fails the check without adding a violation or naming any rule unchecked.
 	DriftUnmeasured string `json:"drift_unmeasured,omitempty"`
+	// Dated names the checked rules that hold a fixed date and that emit leaves out by default, so they
+	// may not be deployed.
+	Dated []string `json:"dated,omitempty"`
 	// TextHidden says that log lines and query text were left out of the reasons and drift.
 	TextHidden bool `json:"text_hidden,omitempty"`
 }
@@ -352,7 +355,7 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 	if err != nil {
 		return nil, err
 	}
-	res := &VerifyResult{CheckedAt: now.UTC(),
+	res := &VerifyResult{CheckedAt: now.UTC(), Dated: rf.leftOut(),
 		Keep: &RulesFile{GeneratedAt: rf.GeneratedAt, DrainVersion: rf.DrainVersion, DrainConfigHash: rf.DrainConfigHash, LokiLabel: rf.LokiLabel,
 			RewritesAppliedAt: rf.RewritesAppliedAt}}
 	var outages, missing []analyze.Gap
@@ -630,16 +633,19 @@ func EmitFluentBit(c *Config, rf *RulesFile, mode emit.Mode) ([]byte, error) {
 func StepSummary(res *VerifyResult, total int) string {
 	var b strings.Builder
 	b.WriteString("### zeroreads verify\n\n")
+	rules := res.RulesChecked(total)
 	switch {
 	case len(res.Violations) > 0:
-		fmt.Fprintf(&b, "%d of %d enforced rules are no longer safe.\n\n", len(res.Violations), total)
+		fmt.Fprintf(&b, "%d of %s are no longer safe.\n\n", len(res.Violations), rules)
 	case len(res.Unchecked) > 0:
-		fmt.Fprintf(&b, "Could not check the %d enforced rules. Nothing is reverted, since none is proven unsafe, but a reader in the evidence that could not be read stays unknown until it can be.\n\n", total)
+		fmt.Fprintf(&b, "Could not check the %s. Nothing is reverted, since none is proven unsafe, but a reader in the evidence that could not be read stays unknown until it can be.\n\n", rules)
 	case res.DriftUnmeasured != "":
-		fmt.Fprintf(&b, "The readers of all %d enforced rules were checked and none is unsafe, but drift could not be measured.\n\n", total)
+		fmt.Fprintf(&b, "The readers of all %s were checked and none is unsafe, but drift could not be measured.\n\n", rules)
 	default:
-		fmt.Fprintf(&b, "All %d enforced rules are still safe.\n", total)
-		return b.String()
+		fmt.Fprintf(&b, "All %s are still safe.\n", rules)
+	}
+	if note := res.DatedNote(); note != "" {
+		fmt.Fprintf(&b, "\nNote: %s.\n\n", note)
 	}
 	for _, v := range res.Violations {
 		fmt.Fprintf(&b, "- %s\n", Code(v.RuleID))

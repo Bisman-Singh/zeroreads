@@ -46,3 +46,40 @@ func (rf *RulesFile) WithoutDated() (*RulesFile, []string) {
 	}
 	return &out, notes
 }
+
+// leftOut is the IDs of rf's rules that WithoutDated leaves out.
+func (rf *RulesFile) leftOut() []string {
+	emitted := map[string]bool{}
+	undated, _ := rf.WithoutDated()
+	for _, r := range undated.Rules {
+		emitted[r.ID] = true
+	}
+	var out []string
+	for _, r := range rf.Rules {
+		if !emitted[r.ID] {
+			out = append(out, r.ID)
+		}
+	}
+	return out
+}
+
+// RulesChecked counts the rules verify checked. They are called enforced only when emit leaves none of
+// them out.
+func (res *VerifyResult) RulesChecked(total int) string {
+	if len(res.Dated) > 0 {
+		return fmt.Sprintf("%d rules in the rules file", total)
+	}
+	return fmt.Sprintf("%d enforced rules", total)
+}
+
+// DatedNote says which checked rules may not be deployed, or "" when emit writes them all.
+func (res *VerifyResult) DatedNote() string {
+	switch n := len(res.Dated); n {
+	case 0:
+		return ""
+	case 1:
+		return fmt.Sprintf("rule %s holds a fixed date; emit leaves it out unless run with -include-dated, so it may not be deployed", res.Dated[0])
+	default:
+		return fmt.Sprintf("%d of these rules hold a fixed date; emit leaves them out unless run with -include-dated, so they may not be deployed: %s", n, strings.Join(res.Dated, ", "))
+	}
+}

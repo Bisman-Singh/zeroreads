@@ -11,7 +11,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -322,7 +321,7 @@ func runVerify(ctx context.Context, args []string) (int, error) {
 	fs := flag.NewFlagSet("verify", flag.ExitOnError)
 	cfgPath := fs.String("c", "zeroreads.yaml", "config file")
 	rulesPath := fs.String("rules", "", "rules.json being enforced")
-	out := fs.String("o", "", "write the rules that are still safe here (the revert); - prints them after the report")
+	out := fs.String("o", "", "write the rules to deploy as the revert here; - prints them after the report, by ID only unless output.show_text is true")
 	deployed := fs.String("deployed", "", "the pipeline config actually deployed, checked against what emit produces")
 	drift := fs.Bool("drift", true, "report template traffic each rule no longer covers")
 	jsonOut := fs.String("json", "", "write the full verify result as JSON here")
@@ -359,9 +358,8 @@ func runVerify(ctx context.Context, args []string) (int, error) {
 			return 0, err
 		}
 	}
-	shown := res.Shown(cfg.Output.ShowText)
 	if *jsonOut != "" {
-		if err := app.WriteJSON(*jsonOut, shown, app.SharedFile); err != nil {
+		if err := app.WriteJSON(*jsonOut, res.Shown(cfg.Output.ShowText), app.SharedFile); err != nil {
 			return 0, err
 		}
 	}
@@ -369,45 +367,7 @@ func runVerify(ctx context.Context, args []string) (int, error) {
 		return 0, err
 	}
 	printFindings(res)
-	hidden := res.TextHidden
-	defer func() {
-		if hidden {
-			fmt.Printf("verify: %s\n", app.HiddenTextNote)
-		}
-	}()
-	if len(res.Violations) == 0 {
-		if len(res.Unchecked) > 0 {
-			fmt.Printf("verify: could not check the %d enforced rules; nothing is reverted, since none is proven unsafe, but a reader in the evidence that could not be read stays unknown until it can be\n", len(rf.Rules))
-			return 1, nil
-		}
-		if res.DriftUnmeasured != "" {
-			fmt.Printf("verify: the readers of all %d enforced rules were checked and none is unsafe, but drift could not be measured\n", len(rf.Rules))
-			return 1, nil
-		}
-		fmt.Printf("verify: all %d enforced rules are still safe\n", len(rf.Rules))
-		return 0, nil
-	}
-	for _, v := range res.Violations {
-		fmt.Printf("verify: rule %s is no longer safe:\n", v.RuleID)
-		for _, r := range v.Reasons {
-			fmt.Printf("  - %s\n", app.Printable(r))
-		}
-	}
-	if len(res.Unchecked) > 0 {
-		fmt.Printf("verify: %d of %d rules must be reverted; the other %d could not be fully checked\n", len(res.Violations), len(rf.Rules), len(res.Keep.Rules))
-	} else {
-		fmt.Printf("verify: %d of %d rules must be reverted; %d remain safe\n", len(res.Violations), len(rf.Rules), len(res.Keep.Rules))
-	}
-	if err := printRevert(os.Stdout, res, *out); err != nil {
-		return 0, err
-	}
-	if *out == "-" {
-		if err := printKeep(os.Stdout, shown); err != nil {
-			return 0, err
-		}
-		hidden = hidden || shown.Keep == nil
-	}
-	return 3, nil
+	return printVerdict(os.Stdout, res, len(rf.Rules), *out, cfg.Output.ShowText)
 }
 
 // printFindings prints each rule's drift and what verify could not check.
@@ -429,25 +389,6 @@ func printFindings(res *app.VerifyResult) {
 	if res.DriftUnmeasured != "" {
 		fmt.Printf("verify: drift could not be measured: %s\n", app.Printable(res.DriftUnmeasured))
 	}
-}
-
-// printKeep prints the rules that remain safe, so a scheduled Job keeps them in its log: the rules
-// file to emit and deploy to revert, or only its rule IDs when log lines and query text are left out.
-func printKeep(w io.Writer, shown *app.VerifyResult) error {
-	if shown.Keep != nil {
-		b, err := json.MarshalIndent(shown.Keep, "", "  ")
-		if err != nil {
-			return err
-		}
-		_, err = fmt.Fprintf(w, "verify: rules that remain safe (emit and deploy these to revert):\n%s\n", b)
-		return err
-	}
-	ids := "none"
-	if len(shown.KeepIDs) > 0 {
-		ids = strings.Join(shown.KeepIDs, ", ")
-	}
-	_, err := fmt.Fprintf(w, "verify: rules that remain safe: %s; to revert, emit and deploy the rules file without the rules above, which -o FILE writes\n", ids)
-	return err
 }
 
 // writeStepSummary appends the verify result to $GITHUB_STEP_SUMMARY when running in GitHub Actions.
