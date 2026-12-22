@@ -692,3 +692,60 @@ func TestQueryLogFitsLokisMessageLimit(t *testing.T) {
 		t.Fatalf("lines %d, queries %d", res.Lines, len(res.Queries))
 	}
 }
+
+// Found by the 0.1.2 reviews: after a handful of runs, 4.5 of the 4.7 MB a query-log read brought
+// back were the analyzer's own queries. Loki drops them now; the fake does what the filter does.
+func TestQueryLogLeavesOwnQueriesInLoki(t *testing.T) {
+	base := time.Now().Add(-time.Hour).UnixNano()
+	line := func(tags, query string) string {
+		return `level=info caller=metrics.go:285 component=frontend org_id=fake query_type=filter query=` + strconv.Quote(query) + tags
+	}
+	own := []fakeLine{
+		{"loki", base, line(" source=zeroreads", `{service_name="checkout"}`)},
+		{"loki", base + 5, line(" source=ZeroReads", `{service_name="checkout"} |= "x"`)},
+	}
+	other := []fakeLine{
+		{"loki", base + 10, line(" source=grafana", `{service_name="checkout"} |= "a"`)},
+		{"loki", base + 11, line("", `{service_name="checkout"} |= "b"`)},
+		{"loki", base + 12, line(" source=zeroreads source=grafana", `{service_name="checkout"} |= "c"`)},
+		{"loki", base + 13, `level=info msg="starting to tail logs" selectors="{service_name=\"checkout\"}" source=zeroreads`},
+	}
+	all := append(slices.Clone(own), other...)
+	served := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lines, kind := all, "unfiltered"
+		switch q := r.URL.Query().Get("query"); {
+		case strings.Contains(q, `zeroreads_source!~"(?i)zeroreads"`):
+			lines, kind = other, "other"
+		case strings.Contains(q, `zeroreads_source=~"(?i)zeroreads"`):
+			lines, kind = own, "own"
+		}
+		inner := fakeLoki(t, lines, new(int))
+		defer inner.Close()
+		req, _ := http.NewRequest(http.MethodGet, inner.URL+r.URL.RequestURI(), nil)
+		req.Header = r.Header
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		served[kind] += strings.Count(string(body), "caller=metrics.go") + strings.Count(string(body), "starting to tail")
+		w.Write(body)
+	}))
+	defer srv.Close()
+	res, err := (&QueryLog{Logs: &Client{Base: srv.URL}, Selector: `{s="loki"}`}).Read(context.Background(), time.Unix(0, base-1), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Lines != len(other) || served["unfiltered"] > 0 || served["other"] != len(other) || served["own"] > 2 {
+		t.Fatalf("read %d lines, served %v; want only the %d that are not the analyzer's own, and its oldest own line", res.Lines, served, len(other))
+	}
+	if len(res.Queries) != 4 || res.Tails != 1 {
+		t.Fatalf("want 3 queries and a tail as readers, got tails %d, queries %+v", res.Tails, res.Queries)
+	}
+	if !res.Oldest.Equal(time.Unix(0, base)) {
+		t.Fatalf("oldest %v, want the analyzer's own first query at %v", res.Oldest, time.Unix(0, base))
+	}
+}

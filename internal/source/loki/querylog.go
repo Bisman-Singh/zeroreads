@@ -120,12 +120,41 @@ const queryLogLines = ` |~ "caller=metrics\\.go|starting to tail logs|path=/loki
 // any of them would hide the reads it records, so no rule may.
 func (q *QueryLog) EvidenceExpr() string { return q.Selector + queryLogLines }
 
+// ownLabels parses what tells the analyzer's own queries apart, under names no stream carries, so
+// a stream or metadata label of the same name cannot stand in for the line's own key. Like
+// logfmt.Parse, Loki keeps the last of a repeated key.
+const ownLabels = ` | logfmt --strict zeroreads_caller="caller", zeroreads_source="source", zeroreads_msg="msg", zeroreads_path="path"`
+
+// notOwn drops the analyzer's own queries in Loki, so they never fill the pages: after a few runs
+// most of a query log can be its own reads. A line is dropped only when logReader would skip it as
+// one: a line Loki cannot parse strictly, a tail, a pattern request and any other caller or source
+// stay, and Loki keeps tag values as sent, so the source is compared ignoring case.
+const notOwn = ownLabels + ` | __error__!="" or zeroreads_msg="starting to tail logs" or zeroreads_path="/loki/api/v1/patterns"` +
+	` or zeroreads_caller!~"(?s)metrics\\.go.*" or zeroreads_source!~"(?i)zeroreads"`
+
+// own is every line notOwn drops.
+const own = ownLabels + ` | __error__="" | zeroreads_msg!="starting to tail logs" | zeroreads_path!="/loki/api/v1/patterns"` +
+	` | zeroreads_caller=~"(?s)metrics\\.go.*" | zeroreads_source=~"(?i)zeroreads"`
+
+// errSeen stops a read at the line it was looking for.
+var errSeen = errors.New("seen")
+
 // Read collects executed queries between start and end. Queries the analyzer itself sent (tagged
 // with Tag) are excluded.
 func (q *QueryLog) Read(ctx context.Context, start, end time.Time) (Result, error) {
 	// Executions are folded per component as they stream in: a query log can hold millions of lines.
 	r := &logReader{byComponent: map[string]executions{}, other: executions{}, seenAt: newCoverage(start, end)}
-	if err := q.Logs.EachWindow(ctx, q.Selector+queryLogLines, start, end, MaxLines, r.line); err != nil {
+	if err := q.Logs.EachWindow(ctx, q.Selector+queryLogLines+notOwn, start, end, MaxLines, r.line); err != nil {
+		return Result{}, err
+	}
+	// The analyzer's own queries still show the query log was written when they ran: only the
+	// oldest one before every other line can move Oldest back.
+	until := end
+	if !r.res.Oldest.IsZero() {
+		until = r.res.Oldest
+	}
+	err := q.Logs.EachWindow(ctx, q.Selector+queryLogLines+own, start, until, 1, r.ownLine) // the first line is all it needs
+	if err != nil && !errors.Is(err, errSeen) {
 		return Result{}, err
 	}
 	return r.result(), nil
@@ -188,6 +217,16 @@ func (r *logReader) line(e Entry) error {
 		r.query(m, e.TS)
 	}
 	return nil
+}
+
+// ownLine takes the first of the analyzer's own query lines that line would have counted as seen.
+func (r *logReader) ownLine(e Entry) error {
+	m, err := logfmt.Parse(e.Line)
+	if err != nil || !strings.HasPrefix(m["caller"], "metrics.go") || m["query"] == "" {
+		return nil
+	}
+	r.seen(e.TS)
+	return errSeen
 }
 
 // seen extends how far back the query log is known to reach, and when it was written.

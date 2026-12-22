@@ -363,12 +363,16 @@ func TestRulerExecutionsCoveredByItsRules(t *testing.T) {
 		case "/loki/api/v1/rules":
 			w.Write([]byte("rules.yaml:\n  - name: g\n    rules:\n      - record: current\n        expr: sum(rate({service_name=\"checkout\"} |= \"new\" [1m]))\n"))
 		case "/loki/api/v1/query_range":
+			values := [][]string{
+				logLine("ruler", `sum(rate({service_name="checkout"} |= "old"[1m]))`),
+				logLine("ruler", `sum(rate({service_name="checkout"} |= "new"[1m]))`),
+				logLine("frontend", `{service_name="checkout"} |= "user"`),
+			}
+			if end, _ := strconv.ParseInt(r.URL.Query().Get("end"), 10, 64); end <= now.Add(-time.Minute).UnixNano() {
+				values = nil // like Loki, nothing outside the range asked for
+			}
 			json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "streams", "result": []any{
-				map[string]any{"stream": map[string]string{"service_name": "loki"}, "values": [][]string{
-					logLine("ruler", `sum(rate({service_name="checkout"} |= "old"[1m]))`),
-					logLine("ruler", `sum(rate({service_name="checkout"} |= "new"[1m]))`),
-					logLine("frontend", `{service_name="checkout"} |= "user"`),
-				}}}}})
+				map[string]any{"stream": map[string]string{"service_name": "loki"}, "values": values}}}})
 		default:
 			http.NotFound(w, r)
 		}
