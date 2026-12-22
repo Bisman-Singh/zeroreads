@@ -156,10 +156,13 @@ func Markdown(rep *Report) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# zeroreads report\n\nGenerated %s. Discovery window %s, evidence window %s, drain %s.\n\n",
 		rep.GeneratedAt.Format(time.RFC3339), rep.Window, rep.EvidenceWindow, rep.DrainVersion)
-	acted := 0
+	acted, dated := 0, 0
 	for _, r := range rep.Recommendations {
 		if r.Action != "none" {
 			acted++
+		}
+		if r.Action != "none" && r.Dated != "" {
+			dated++
 		}
 	}
 	fmt.Fprintf(&b, "%d rules decided, %d act. Removes %s/day", len(rep.Recommendations), acted, humanBytes(rep.RemovedPerDay))
@@ -167,7 +170,16 @@ func Markdown(rep *Report) string {
 		fmt.Fprintf(&b, ", about %.2f %s a month at your prices (%g %s per GB, %g %s per million lines)",
 			rep.MonthlyCost, p.Currency, p.PerGB, p.Currency, p.PerMillionLines, p.Currency)
 	}
-	b.WriteString(".\n\n## Evidence\n\n")
+	b.WriteString(".\n\n")
+	if dated > 0 {
+		rules := "rules"
+		if dated == 1 {
+			rules = "rule"
+		}
+		fmt.Fprintf(&b, "Left out of these figures: %s/day removed by %d acting %s with a fixed date. Such a rule matches only lines of that date and stops matching once it has passed.\n\n",
+			humanBytes(rep.DatedPerDay), dated, rules)
+	}
+	b.WriteString("## Evidence\n\n")
 	fmt.Fprintf(&b, "- Query log: %s; %d distinct queries from %d lines, oldest %s\n", rep.Evidence.QueryLogLive, rep.Evidence.QueryLogQueries, rep.Evidence.QueryLogLines, rep.Evidence.QueryLogOldest.Format(time.RFC3339))
 	fmt.Fprintf(&b, "- Loki ruler: %d rules\n- Grafana: %d stored queries against this Loki\n", rep.Evidence.RulerRules, rep.Evidence.GrafanaQueries)
 	if rep.Evidence.OpenSearchAuditLines > 0 || rep.Evidence.OpenSearchUses > 0 {
@@ -225,6 +237,9 @@ func markdownRule(b *strings.Builder, r analyze.Recommendation) {
 			bound = " (upper bound until shadow mode measures it)"
 		}
 		fmt.Fprintf(b, "- Removes %s/day%s\n", humanBytes(r.RemovedBytesPerDay), bound)
+	}
+	if r.Action != "none" && r.Dated != "" {
+		fmt.Fprintf(b, "- Fixed date: %s. %s\n", Code(r.Dated), datedConsequence(len(r.Rewrites) > 0))
 	}
 	for _, bl := range r.Blockers {
 		fmt.Fprintf(b, "- Blocked: %s\n", Code(bl))

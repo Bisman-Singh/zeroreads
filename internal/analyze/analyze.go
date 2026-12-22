@@ -146,6 +146,9 @@ type Recommendation struct {
 	Keep      int    // percent kept for sample
 	Readers   []Reader
 	Blockers  []string
+	// Dated is the fixed date the language holds, or "": a rule that matches only lines of one date
+	// stops matching once it has passed, so its volume does not recur.
+	Dated string
 	// Rewrites must be applied for a rollup to keep every reader's numbers.
 	Rewrites []Rewrite
 	// RemovedBytesPerDay is the measured bytes/day this action removes (0 for none). For dedupe it is

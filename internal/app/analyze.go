@@ -41,6 +41,9 @@ type Report struct {
 	RemovedPerDay   float64                  `json:"removed_bytes_per_day"`
 	// MonthlyCost is the saving per month at the operator's prices, 0 when none were given.
 	MonthlyCost float64 `json:"monthly_cost"`
+	// DatedPerDay is what the acting rules with a fixed date removed per day while their lines were
+	// written. It does not recur, so RemovedPerDay and MonthlyCost leave it out.
+	DatedPerDay float64 `json:"dated_bytes_per_day"`
 	// Readers says how many readers were decided exactly and what was assumed for the others.
 	Readers ReaderSummary `json:"readers"`
 }
@@ -204,8 +207,20 @@ func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
 	rep.Recommendations = recs
 	rep.Readers = summarizeReaders(recs)
 	rep.Pricing = pricing.Price{PerGB: c.Pricing.PerGB, PerMillionLines: c.Pricing.PerMillionLines, Currency: c.Pricing.Currency}
-	for _, r := range recs {
+	rep.total(now)
+	return rep, nil
+}
+
+// total adds up what the acting rules remove per day and month. A rule whose language holds a fixed
+// date is marked and counted apart, since the lines it matches are not written again.
+func (rep *Report) total(now time.Time) {
+	for i := range rep.Recommendations {
+		r := &rep.Recommendations[i]
 		if r.Action == "none" {
+			continue
+		}
+		if r.Dated = rule.Dated(r.Candidate.Language, now); r.Dated != "" {
+			rep.DatedPerDay += r.RemovedBytesPerDay
 			continue
 		}
 		rep.RemovedPerDay += r.RemovedBytesPerDay
@@ -216,7 +231,6 @@ func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
 		}
 		rep.MonthlyCost += rep.Pricing.Monthly(r.RemovedBytesPerDay, linesPerDay*frac)
 	}
-	return rep, nil
 }
 
 // subWindows is how many pieces a slice's share is read from, so a burst at the start of a slice

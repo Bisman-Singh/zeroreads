@@ -30,7 +30,7 @@ import (
 
 const usage = `usage:
   zeroreads analyze -c zeroreads.yaml -o DIR
-  zeroreads emit    -c zeroreads.yaml -rules RULES.json [-format collector|vector|fluentbit|policy] [-mode shadow|enforce] [-allow-no-severity-guard] -o FILE
+  zeroreads emit    -c zeroreads.yaml -rules RULES.json [-format collector|vector|fluentbit|policy] [-mode shadow|enforce] [-allow-no-severity-guard] [-include-dated] -o FILE
   zeroreads verify  -c zeroreads.yaml -rules RULES.json [-o KEEP-RULES.json] [-deployed PIPELINE.yaml] [-drift=false] [-json OUT.json]
   zeroreads rewrite -c zeroreads.yaml -rules RULES.json -o DIR [-apply]
   zeroreads reconcile -c zeroreads.yaml -rules RULES.json -before START,END -after START,END [-tolerance 0.05] [-o OUT.json]
@@ -152,13 +152,20 @@ func runAnalyze(ctx context.Context, args []string) error {
 	if err := app.WriteReport(*out, cfg, rep); err != nil {
 		return err
 	}
-	acted := 0
+	acted, dated := 0, 0
 	for _, r := range rep.Recommendations {
 		if r.Action != "none" {
 			acted++
 		}
+		if r.Action != "none" && r.Dated != "" {
+			dated++
+		}
 	}
-	fmt.Printf("%d rules, %d act, %d evidence gaps; wrote %s/report.md, report.json, rules.json\n", len(rep.Recommendations), acted, len(rep.Gaps), *out)
+	fixed := ""
+	if dated > 0 {
+		fixed = fmt.Sprintf(" (%d with a fixed date, left out of the totals)", dated)
+	}
+	fmt.Printf("%d rules, %d act%s, %d evidence gaps; wrote %s/report.md, report.json, rules.json\n", len(rep.Recommendations), acted, fixed, len(rep.Gaps), *out)
 	return nil
 }
 
@@ -170,6 +177,7 @@ func runEmit(args []string, stderr io.Writer) error {
 	format := fs.String("format", "collector", "collector (OpenTelemetry Collector config), vector (Vector config), fluentbit (Fluent Bit YAML) or policy (Telemetry Policy JSON)")
 	out := fs.String("o", "", "output file (default stdout)")
 	unguarded := fs.Bool("allow-no-severity-guard", false, "policy format only: emit although the format cannot keep warning and error records out of a rule")
+	includeDated := fs.Bool("include-dated", false, "also emit rules whose language holds a fixed date, which match only lines of that date")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -194,6 +202,13 @@ func runEmit(args []string, stderr io.Writer) error {
 	rf, err := app.LoadRules(*rulesPath)
 	if err != nil {
 		return err
+	}
+	if !*includeDated {
+		var notes []string
+		rf, notes = rf.WithoutDated()
+		for _, n := range notes {
+			_, _ = fmt.Fprintf(stderr, "emit: %s\n", app.Printable(n)) // a failed write to stderr cannot be reported anywhere
+		}
 	}
 	if err := app.CheckEmit(cfg, rf, *format); err != nil {
 		return err
