@@ -2,7 +2,6 @@ package grafana
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/url"
@@ -97,8 +96,8 @@ func (r *orgReader) listDashboards(ctx context.Context, version string, into map
 	}
 	for _, raw := range items {
 		var d k8sDashboard
-		if err := json.Unmarshal(raw, &d); err != nil {
-			r.gap("dashboards/"+version, "decode: %v", err)
+		if err := fetch.Decode(raw, &d); err != nil {
+			r.gap("dashboards/"+version, "a listed dashboard: %v", err)
 			continue
 		}
 		into[d.Metadata.Name] = d

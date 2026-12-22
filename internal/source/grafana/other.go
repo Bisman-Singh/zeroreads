@@ -2,12 +2,13 @@ package grafana
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/Bisman-Singh/zeroreads/internal/fetch"
 )
 
 func (r *orgReader) loadLibraries(ctx context.Context) {
@@ -111,8 +112,8 @@ func (r *orgReader) shortURLs(ctx context.Context) {
 				Path string `json:"path"`
 			} `json:"spec"`
 		}
-		if err := json.Unmarshal(raw, &s); err != nil {
-			r.gap("shorturls", "decode: %v", err)
+		if err := fetch.Decode(raw, &s); err != nil {
+			r.gap("shorturls", "a listed short link: %v", err)
 			continue
 		}
 		origin := "shorturl:" + s.Metadata.Name
@@ -134,7 +135,7 @@ func (r *orgReader) shortURLs(ctx context.Context) {
 		found := false
 		if panes := q.Get("panes"); panes != "" {
 			var m map[string]explorePane
-			if err := json.Unmarshal([]byte(panes), &m); err != nil {
+			if err := fetch.Decode([]byte(panes), &m); err != nil {
 				r.gap(origin, "panes: %v", err)
 				continue
 			}
@@ -145,7 +146,7 @@ func (r *orgReader) shortURLs(ctx context.Context) {
 		for _, side := range []string{"left", "right"} {
 			if v := q.Get(side); v != "" {
 				var pane explorePane
-				if err := json.Unmarshal([]byte(v), &pane); err != nil {
+				if err := fetch.Decode([]byte(v), &pane); err != nil {
 					r.gap(origin, "%s: %v", side, err)
 					continue
 				}

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/Bisman-Singh/zeroreads/internal/analyze"
-	"github.com/Bisman-Singh/zeroreads/internal/fetch"
 	"github.com/Bisman-Singh/zeroreads/internal/source/opensearch"
 )
 
@@ -75,11 +74,11 @@ func (o OpenSearchConfig) evidence(ctx context.Context, from, now time.Time, ser
 	}
 	cl, err := o.client()
 	if err != nil {
-		return nil, []analyze.Gap{{Source: src, Origin: o.URL, Key: "opensearch-unreadable", Reason: err.Error(), Quiet: fetch.Quiet(err), Outage: true}}
+		return nil, []analyze.Gap{unreadGap(src, o.URL, "opensearch-unreadable", err)}
 	}
 	cat, err := cl.Catalog(ctx)
 	if err != nil {
-		return nil, []analyze.Gap{{Source: src, Origin: o.URL, Key: "opensearch-unreadable", Reason: err.Error(), Quiet: fetch.Quiet(err), Outage: true}}
+		return nil, []analyze.Gap{unreadGap(src, o.URL, "opensearch-unreadable", err)}
 	}
 	res := (&opensearch.Reader{Client: cl, AuditIndex: o.AuditIndex, DashboardsIndex: o.DashboardsIndex, ProveLive: o.ProveLive}).Read(ctx, from, now)
 	rep.Evidence.OpenSearchUses += len(res.Uses)

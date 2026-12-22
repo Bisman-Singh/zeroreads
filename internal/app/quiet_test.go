@@ -41,9 +41,9 @@ func grafanaWithShortLink(t *testing.T) *httptest.Server {
 	return srv
 }
 
-// lokiAnswering is the query-log Loki of queryLogLoki, with the ruler and instant queries answered by
+// lokiHandling is the query-log Loki of queryLogLoki, with the ruler and instant queries answered by
 // the given handlers.
-func lokiAnswering(t *testing.T, rules, query http.HandlerFunc) *httptest.Server {
+func lokiHandling(t *testing.T, rules, query http.HandlerFunc) *httptest.Server {
 	t.Helper()
 	base, err := url.Parse(queryLogLoki(t).URL)
 	if err != nil {
@@ -92,9 +92,9 @@ func TestVerifyLeavesOutQueryTextInErrors(t *testing.T) {
 			http.Error(w, "upstream error for {app=\"pay\"} |= \""+secretText+"\"", http.StatusInternalServerError)
 		})).URL, false, []string{"grafana-unreadable", "HTTP 500"}},
 		"short link path": {queryLogLoki(t).URL, grafanaWithShortLink(t).URL, false, []string{"shorturl:s1", "bad path: a URL does not parse"}},
-		"ruler yaml": {lokiAnswering(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(secretText)) }, nil).URL,
+		"ruler yaml": {lokiHandling(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(secretText)) }, nil).URL,
 			grafanaWithShortLink(t).URL, false, []string{"ruler-unreadable", "does not have the expected shape"}},
-		"drift query": {lokiAnswering(t, nil, echo).URL, grafanaWithShortLink(t).URL, true, []string{"drift could not be measured", "loki: HTTP 400"}},
+		"drift query": {lokiHandling(t, nil, echo).URL, grafanaWithShortLink(t).URL, true, []string{"drift could not be measured", "loki: HTTP 400"}},
 	} {
 		cfg, rf := verifySetup(t, c.loki, c.grafana, false)
 		rf.Rules[0].Template = "heartbeat ok for " + secretText

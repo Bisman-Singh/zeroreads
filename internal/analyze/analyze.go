@@ -81,8 +81,10 @@ type Gap struct {
 	Quiet string `json:"-"`
 	// Key identifies the kind of gap so a policy can acknowledge it deliberately.
 	Key string
-	// Outage means the source could not be read at all: nothing is known about its readers, which
-	// blocks a new rule, while for an enforced one it is a check that failed, not a reason to revert.
+	// Outage means a request for the evidence, a whole source or one object, brought nothing back or
+	// only part of an answer, so its readers were not looked at. That blocks a new rule; for an
+	// enforced one it is a check that failed, not a reason to revert. An answer that came and could
+	// not be read is no outage: it may hold a reader.
 	Outage bool `json:",omitempty"`
 }
 

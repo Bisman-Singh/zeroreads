@@ -91,9 +91,8 @@ func (c *Client) do(ctx context.Context, org int64, path string, out any) error 
 	if res.Status != http.StatusOK {
 		return &HTTPError{Path: path, Status: res.Status, Body: res.Excerpt()}
 	}
-	body := res.Body
-	if err := json.Unmarshal(body, out); err != nil {
-		return fmt.Errorf("grafana: %s: decode: %w", path, err)
+	if err := fetch.Decode(res.Body, out); err != nil {
+		return fmt.Errorf("grafana: %s: %w", path, err)
 	}
 	return nil
 }

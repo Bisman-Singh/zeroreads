@@ -75,8 +75,8 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 	if err := partial(res.Body); err != nil {
 		return fmt.Errorf("opensearch: %s %s: %w", method, path, err)
 	}
-	if err := json.Unmarshal(res.Body, out); err != nil {
-		return fmt.Errorf("opensearch: %s %s: decode: %w", method, path, err)
+	if err := fetch.Decode(res.Body, out); err != nil {
+		return fmt.Errorf("opensearch: %s %s: %w", method, path, err)
 	}
 	return nil
 }
@@ -438,7 +438,7 @@ func (r *Reader) checkAuditSilence(ctx context.Context, start, end time.Time, re
 	}
 	buckets := out.Aggs.Entries.Buckets
 	if len(buckets) == 0 {
-		return fmt.Errorf("opensearch: the audit log's entries per %s of the window could not be counted: the answer had no buckets", bucket)
+		return fmt.Errorf("opensearch: the audit log's entries per %s of the window could not be counted: %w", bucket, fetch.Unexpected("it had no buckets"))
 	}
 	sort.Slice(buckets, func(i, j int) bool { return buckets[i].Key < buckets[j].Key })
 	var silent []string
@@ -629,7 +629,7 @@ func (r *Reader) readAudit(ctx context.Context, start, end time.Time, res *Resul
 			Params    map[string]any      `json:"audit_rest_request_params"`
 			Headers   map[string][]string `json:"audit_rest_request_headers"`
 		}
-		if err := json.Unmarshal(h.Source, &e); err != nil {
+		if err := fetch.Decode(h.Source, &e); err != nil {
 			res.Gaps = append(res.Gaps, Gap{Key: "opensearch-audit-unparsed", Origin: h.ID, Reason: err.Error(), Quiet: fetch.Quiet(err)})
 			return nil
 		}
@@ -715,7 +715,7 @@ func (r *Reader) readMonitors(ctx context.Context, res *Result) error {
 			monitor
 			Monitor *monitor `json:"monitor"`
 		}
-		if err := json.Unmarshal(h.Source, &doc); err != nil {
+		if err := fetch.Decode(h.Source, &doc); err != nil {
 			res.Gaps = append(res.Gaps, Gap{Key: "opensearch-monitors-unparsed", Origin: h.ID, Reason: err.Error(), Quiet: fetch.Quiet(err)})
 			continue
 		}
@@ -753,7 +753,7 @@ func (r *Reader) readMonitors(ctx context.Context, res *Result) error {
 					var u struct {
 						Path string `json:"path"`
 					}
-					if err := json.Unmarshal(raw, &u); err != nil {
+					if err := fetch.Decode(raw, &u); err != nil {
 						res.Uses = append(res.Uses, Use{Source: "monitor", Origin: origin + " input uri (" + err.Error() + ")", Opaque: true})
 						continue
 					}
@@ -805,7 +805,7 @@ func (r *Reader) readSavedObjects(ctx context.Context, res *Result) error {
 				Title string `json:"title"`
 			} `json:"index-pattern"`
 		}
-		if err := json.Unmarshal(h.Source, &doc); err != nil {
+		if err := fetch.Decode(h.Source, &doc); err != nil {
 			res.Gaps = append(res.Gaps, Gap{Key: "opensearch-dashboards-unparsed", Origin: h.ID + " in " + h.Index, Reason: err.Error(), Quiet: fetch.Quiet(err)})
 			return nil
 		}
