@@ -51,7 +51,10 @@ func (c *Client) chunk() time.Duration { return cmp.Or(c.Chunk, 24*time.Hour) }
 
 // Tag is sent as X-Query-Tags on every request, so the analyzer's own queries can be told apart in
 // Loki's query log and never counted as usage.
-const Tag = "Source=zeroreads"
+const Tag = "Source=" + ownSource
+
+// ownSource is the value of Tag, which Loki logs as source=zeroreads.
+const ownSource = "zeroreads"
 
 // Entry is one log line with its stream labels.
 type Entry struct {

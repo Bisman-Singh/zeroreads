@@ -702,9 +702,11 @@ func TestQueryLogLeavesOwnQueriesInLoki(t *testing.T) {
 	}
 	own := []fakeLine{
 		{"loki", base, line(" source=zeroreads", `{service_name="checkout"}`)},
-		{"loki", base + 5, line(" source=ZeroReads", `{service_name="checkout"} |= "x"`)},
+		{"loki", base + 5, line(" source=zeroreads", `{service_name="checkout"} |= "y"`)},
 	}
 	other := []fakeLine{
+		// Loki logs a tag's value as sent, so ZeroReads was sent by another client.
+		{"loki", base + 7, line(" source=ZeroReads", `{service_name="checkout"} |= "x"`)},
 		{"loki", base + 10, line(" source=grafana", `{service_name="checkout"} |= "a"`)},
 		{"loki", base + 11, line("", `{service_name="checkout"} |= "b"`)},
 		{"loki", base + 12, line(" source=zeroreads source=grafana", `{service_name="checkout"} |= "c"`)},
@@ -715,9 +717,9 @@ func TestQueryLogLeavesOwnQueriesInLoki(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		lines, kind := all, "unfiltered"
 		switch q := r.URL.Query().Get("query"); {
-		case strings.Contains(q, `zeroreads_source!~"(?i)zeroreads"`):
+		case strings.Contains(q, `zeroreads_source!="zeroreads"`):
 			lines, kind = other, "other"
-		case strings.Contains(q, `zeroreads_source=~"(?i)zeroreads"`):
+		case strings.Contains(q, `zeroreads_source="zeroreads"`):
 			lines, kind = own, "own"
 		}
 		inner := fakeLoki(t, lines, new(int))
@@ -742,8 +744,8 @@ func TestQueryLogLeavesOwnQueriesInLoki(t *testing.T) {
 	if res.Lines != len(other) || served["unfiltered"] > 0 || served["other"] != len(other) || served["own"] > 2 {
 		t.Fatalf("read %d lines, served %v; want only the %d that are not the analyzer's own, and its oldest own line", res.Lines, served, len(other))
 	}
-	if len(res.Queries) != 4 || res.Tails != 1 {
-		t.Fatalf("want 3 queries and a tail as readers, got tails %d, queries %+v", res.Tails, res.Queries)
+	if len(res.Queries) != 5 || res.Tails != 1 {
+		t.Fatalf("want 4 queries and a tail as readers, got tails %d, queries %+v", res.Tails, res.Queries)
 	}
 	if !res.Oldest.Equal(time.Unix(0, base)) {
 		t.Fatalf("oldest %v, want the analyzer's own first query at %v", res.Oldest, time.Unix(0, base))

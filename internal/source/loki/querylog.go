@@ -128,13 +128,13 @@ const ownLabels = ` | logfmt --strict zeroreads_caller="caller", zeroreads_sourc
 // notOwn drops the analyzer's own queries in Loki, so they never fill the pages: after a few runs
 // most of a query log can be its own reads. A line is dropped only when logReader would skip it as
 // one: a line Loki cannot parse strictly, a tail, a pattern request and any other caller or source
-// stay, and Loki keeps tag values as sent, so the source is compared ignoring case.
+// stay. Loki keeps tag values as sent, so only the exact value Tag sends is the analyzer's.
 const notOwn = ownLabels + ` | __error__!="" or zeroreads_msg="starting to tail logs" or zeroreads_path="/loki/api/v1/patterns"` +
-	` or zeroreads_caller!~"(?s)metrics\\.go.*" or zeroreads_source!~"(?i)zeroreads"`
+	` or zeroreads_caller!~"(?s)metrics\\.go.*" or zeroreads_source!="` + ownSource + `"`
 
 // own is every line notOwn drops.
 const own = ownLabels + ` | __error__="" | zeroreads_msg!="starting to tail logs" | zeroreads_path!="/loki/api/v1/patterns"` +
-	` | zeroreads_caller=~"(?s)metrics\\.go.*" | zeroreads_source=~"(?i)zeroreads"`
+	` | zeroreads_caller=~"(?s)metrics\\.go.*" | zeroreads_source="` + ownSource + `"`
 
 // errSeen stops a read at the line it was looking for.
 var errSeen = errors.New("seen")
@@ -406,8 +406,9 @@ func isProbe(query string) bool {
 	return true
 }
 
-// isOwnQuery recognises the analyzer's tag. Loki lower-cases query-tag values in its log line.
-func isOwnQuery(source string) bool { return strings.EqualFold(source, "zeroreads") }
+// isOwnQuery recognises the analyzer's tag. Loki 3.7.8 logs a tag's key lower-cased and its value as
+// sent, so a value that differs from ownSource only in case is another client's: its query is usage.
+func isOwnQuery(source string) bool { return source == ownSource }
 
 // ProveLive sends a unique marker query to target and waits until it shows up in the query log.
 // It proves the query log is being written and is readable, end to end. The marker is sent without
