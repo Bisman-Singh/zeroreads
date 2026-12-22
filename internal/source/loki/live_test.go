@@ -79,13 +79,13 @@ func TestQueryLogFiltersOnRealLoki(t *testing.T) {
 		`level=info caller=metrics.go:285 component=frontend source=zeroreads query="{service_name=\"checkout\"} |= \"cut`,
 		// Loki parses this strictly, zeroreads does not.
 		`level=info caller=metrics.go:285 source=zeroreads id=brokenmid component="fron"tend query="{a=\"5\"}"`,
-		`level=info caller=metrics.go:285 component=frontend org_id=fake query_type=filter query="{app=\"payments\"} |= \"card\"" source=zeroreads`,
+		`level=info caller=metrics.go:285 component=frontend org_id=fake query_type=filter query="{app=\"payments\", env=\"prod\"} |= \"card\"" source=zeroreads`,
 	}
 	var at []time.Time
 	for i := range lines {
 		at = append(at, now.Add(-10*time.Minute+time.Duration(i)*time.Second))
 	}
-	ql := &QueryLog{Logs: &Client{Base: base}, Selector: livePush(t, base, at, lines), ScopeLabel: "service_name"}
+	ql := &QueryLog{Logs: &Client{Base: base}, Selector: livePush(t, base, at, lines)}
 	res := readUntil(t, ql, now.Add(-time.Hour), 4)
 	if res.Lines != 4 || res.Unparsed != 2 || len(res.Queries) != 2 || res.Foreign != 1 {
 		t.Fatalf("lines %d, unparsed %d, foreign %d, queries %+v; want the grafana and ZeroReads queries, the two lines zeroreads "+

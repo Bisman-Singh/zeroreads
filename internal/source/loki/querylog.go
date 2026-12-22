@@ -29,9 +29,6 @@ type QueryLog struct {
 	Selector string
 	// Silence is the shortest stretch without a query-log line that Read reports; 0 means an hour.
 	Silence time.Duration
-	// ScopeLabel is the label the analyzer selects services by. An own-tagged query that selects
-	// streams any other way, the query log aside, was sent by another client. Empty: not checked.
-	ScopeLabel string
 }
 
 // ExecutedQuery is one distinct query text seen in the query log.
@@ -147,6 +144,9 @@ func (q *QueryLog) edge(ctx context.Context, start, end time.Time, near time.Dur
 // /loki/api/v1/patterns.
 const queryLogLines = ` |~ "caller=metrics\\.go|starting to tail logs|path=/loki/api/v1/patterns "`
 
+// queryLogPattern is the regular expression in queryLogLines.
+const queryLogPattern = `caller=metrics\.go|starting to tail logs|path=/loki/api/v1/patterns `
+
 // EvidenceExpr selects every line the query log is read from, the marker lines included. Removing
 // any of them would hide the reads it records, so no rule may.
 func (q *QueryLog) EvidenceExpr() string { return q.Selector + queryLogLines }
@@ -182,10 +182,7 @@ const own = ownLabels + ` | __error__="" | zeroreads_msg!="starting to tail logs
 // with Tag) are excluded.
 func (q *QueryLog) Read(ctx context.Context, start, end time.Time) (Result, error) {
 	// Executions are folded per component as they stream in: a query log can hold millions of lines.
-	r := &logReader{byComponent: map[string]executions{}, other: executions{}, scopeLabel: q.ScopeLabel, foreign: map[string]int{}}
-	if sel, err := logql.Parse(q.Selector); err == nil && len(sel.Selections) == 1 {
-		r.logSel = sel.Selections[0].Matchers
-	}
+	r := &logReader{byComponent: map[string]executions{}, other: executions{}, foreign: map[string]int{}}
 	if err := q.Logs.EachWindow(ctx, q.Selector+queryLogLines+notOwn, start, end, MaxLines, r.line); err != nil {
 		return Result{}, err
 	}
@@ -231,8 +228,6 @@ type logReader struct {
 	res         Result
 	byComponent map[string]executions // range and instant queries, by the component that logged them
 	other       executions            // tails and pattern requests: logged once each, by one component
-	scopeLabel  string                // the label own queries select services by; empty: not checked
-	logSel      []logql.Matcher       // the query-log selector's matchers
 	foreign     map[string]int        // own-tagged queries the analyzer does not send, by component
 	ownFrontend bool                  // an own query was logged by the frontend
 }
@@ -290,41 +285,37 @@ func (r *logReader) own(m map[string]string) {
 	if m["component"] == "frontend" {
 		r.ownFrontend = true
 	}
-	if r.scopeLabel != "" && !indexOnly(m) && !isProbe(m["query"]) && !r.sends(m["query"]) {
+	if !indexOnly(m) && !isProbe(m["query"]) && !sends(m["query"]) {
 		r.foreign[m["component"]]++
 	}
 }
 
-// sends reports whether query is one the analyzer sends: each selection selects one service by the
-// scope label alone, or the query log. Matchers on Loki's internal __ labels are left aside.
-func (r *logReader) sends(query string) bool {
+// sends reports whether query is one the analyzer sends, under this configuration or an earlier one:
+// each selection selects one service by one label, or reads a query log. Which label and which
+// query-log selector are not checked, since the log still holds queries sent before either was
+// corrected. Matchers on Loki's internal __ labels are left aside.
+func sends(query string) bool {
 	q, err := logql.Parse(query)
 	if err != nil {
 		return false // the analyzer sends only queries it parses
 	}
-	for _, sel := range q.Selections {
-		ms := slices.DeleteFunc(slices.Clone(sel.Matchers), func(m logql.Matcher) bool { return strings.HasPrefix(m.Name, "__") })
-		service := len(ms) == 1 && ms[0].Name == r.scopeLabel && ms[0].Op == "="
-		if !service && !sameMatchers(ms, r.logSel) {
-			return false
-		}
-	}
-	return true
+	return !slices.ContainsFunc(q.Selections, func(sel logql.Selection) bool { return !selectsService(sel) && !readsQueryLog(sel) })
 }
 
-// sameMatchers reports whether a and b hold the same matchers in any order.
-func sameMatchers(a, b []logql.Matcher) bool {
-	key := func(m logql.Matcher) string { return m.Name + "\x00" + m.Op + "\x00" + m.Value }
-	ka, kb := make([]string, len(a)), make([]string, len(b))
-	for i, m := range a {
-		ka[i] = key(m)
+// selectsService reports whether sel selects streams by one label's exact value.
+func selectsService(sel logql.Selection) bool {
+	ms := slices.DeleteFunc(slices.Clone(sel.Matchers), func(m logql.Matcher) bool { return strings.HasPrefix(m.Name, "__") })
+	return len(ms) == 1 && ms[0].Op == "="
+}
+
+// readsQueryLog reports whether sel keeps only query-log lines, by the line filter every read of the
+// query log starts with, or only those naming a marker.
+func readsQueryLog(sel logql.Selection) bool {
+	if len(sel.Stages) == 0 || sel.Stages[0].Negative || len(sel.Stages[0].Alternatives) != 1 {
+		return false
 	}
-	for i, m := range b {
-		kb[i] = key(m)
-	}
-	slices.Sort(ka)
-	slices.Sort(kb)
-	return slices.Equal(ka, kb)
+	f := sel.Stages[0].Alternatives[0]
+	return f.Kind == "regex" && f.Value == queryLogPattern || f.Kind == "contains" && strings.HasPrefix(f.Value, probePrefix)
 }
 
 // seen extends how far back the query log is known to reach.

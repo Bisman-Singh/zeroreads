@@ -154,7 +154,8 @@ func ownQuery(component, query string) string {
 
 // A query tagged as the analyzer's that selects streams it never queries was sent by another client
 // with its tag: it is counted, so the hidden reads do not go unseen. The analyzer selects one service
-// by the scope label alone, or the query log. With a frontend, its lines are the ones checked.
+// by one label, or the query log by its line filter. The label and the query-log selector may be ones
+// configured earlier. With a frontend, its lines are the ones checked.
 func TestQueryLogCountsOwnTagsOnOtherQueries(t *testing.T) {
 	base := time.Now().Add(-time.Hour).UnixNano()
 	queries := []struct {
@@ -168,10 +169,20 @@ func TestQueryLogCountsOwnTagsOnOtherQueries(t *testing.T) {
 		{`{s="loki"} |= "zeroreads_probe_x"`, false},
 		{`{zeroreads_probe="zeroreads_probe_0123"}`, false},
 		{`vector(1)`, false},
-		{`{app="payments"} |= "card"`, true},
+		{`{app="payments"} |= "card"`, false},
+		{`{service_name="checkout", __tenant_id__="a"}`, false},
+		{`{service_name="loki", container="loki"} |~ "caller=metrics\\.go|starting to tail logs|path=/loki/api/v1/patterns " | logfmt --strict | __error__=""`, false},
+		{`{service_name="loki", container="loki"} |= "zeroreads_probe_0a"`, false},
+		{`{service_name="loki", container="loki"} |= "caller=metrics.go"`, true},
+		{`{service_name="loki", container="loki"} !~ "caller=metrics\\.go|starting to tail logs|path=/loki/api/v1/patterns "`, true},
+		{`{service_name="loki", container="loki"} |= "x" or "zeroreads_probe_0a"`, true},
+		{`{__tenant_id__="a"}`, true},
+		{`{app="payments", env="prod"} |= "card"`, true},
+		{`{service_name!="checkout"}`, true},
 		{`{service_name="checkout", level="error"}`, true},
 		{`{service_name=~"checkout|auth"}`, true},
-		{`sum(count_over_time({service_name="checkout"} [1h])) / sum(count_over_time({namespace="prod"} [1h]))`, true},
+		{`sum(count_over_time({service_name="checkout"} [1h])) / sum(count_over_time({namespace="prod"} [1h]))`, false},
+		{`sum(count_over_time({service_name="checkout"} [1h])) / sum(count_over_time({namespace="prod", app="a"} [1h]))`, true},
 		{`{service_name="checkout"`, true},
 	}
 	var lines []fakeLine
@@ -183,26 +194,51 @@ func TestQueryLogCountsOwnTagsOnOtherQueries(t *testing.T) {
 		}
 	}
 	// A querier leg of a query the frontend logged is not checked twice.
-	lines = append(lines, fakeLine{"loki", base + 100, ownQuery("querier", `{app="payments"} |= "card"`)})
+	lines = append(lines, fakeLine{"loki", base + 100, ownQuery("querier", `{app="payments", env="prod"} |= "card"`)})
 	srv, _ := queryLogFake(t, `{s="loki"}`, lines)
-	read := func(scope string) Result {
+	read := func() Result {
 		t.Helper()
-		res, err := (&QueryLog{Logs: &Client{Base: srv.URL}, Selector: `{s="loki"}`, ScopeLabel: scope}).Read(context.Background(), time.Unix(0, base-1), time.Now())
+		res, err := (&QueryLog{Logs: &Client{Base: srv.URL}, Selector: `{s="loki"}`}).Read(context.Background(), time.Unix(0, base-1), time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
 		return res
 	}
-	if res := read("service_name"); res.Foreign != want || len(res.Queries) != 0 || res.Lines != 0 || !res.Oldest.Equal(time.Unix(0, base)) {
+	if res := read(); res.Foreign != want || len(res.Queries) != 0 || res.Lines != 0 || !res.Oldest.Equal(time.Unix(0, base)) {
 		t.Fatalf("foreign %d, want %d; queries %v, lines %d, oldest %v", res.Foreign, want, res.Queries, res.Lines, res.Oldest)
 	}
-	if res := read(""); res.Foreign != 0 {
-		t.Fatalf("without a scope label nothing is checked: foreign %d", res.Foreign)
-	}
 	// Without a frontend the querier logs each query as it was sent.
-	srv, _ = queryLogFake(t, `{s="loki"}`, []fakeLine{{"loki", base, ownQuery("querier", `{app="payments"}`)}, {"loki", base + 1, ownQuery("querier", `{service_name="checkout"}`)}})
-	if res := read("service_name"); res.Foreign != 1 {
+	srv, _ = queryLogFake(t, `{s="loki"}`, []fakeLine{{"loki", base, ownQuery("querier", `{app="payments", env="prod"}`)}, {"loki", base + 1, ownQuery("querier", `{service_name="checkout"}`)}})
+	if res := read(); res.Foreign != 1 {
 		t.Fatalf("querier only: foreign %d, want 1", res.Foreign)
+	}
+}
+
+// Every query 0.1.2 sent is recognised, whatever label and query-log selector it was configured with:
+// a query log holds a month of them after an upgrade.
+func TestQueriesOfTheLastReleaseAreOwn(t *testing.T) {
+	const svc = `{app="checkout"}`
+	for name, q := range map[string]string{
+		"sample":             svc,
+		"lines":              svc + " |~ `\\Aheartbeat ok\\z`",
+		"field lines":        svc + ` | json zeroreads_field="msg" | zeroreads_field=~` + "`ok`",
+		"line count":         "sum(count_over_time(" + svc + " |~ `ok` [86400s]))",
+		"byte count":         "sum(bytes_over_time(" + svc + " |~ `ok` [86400s]))",
+		"field count":        "sum(count_over_time(" + svc + ` | json zeroreads_field="msg" | zeroreads_field=~` + "`ok` [86400s]))",
+		"streams":            "count(sum by (app, pod) (count_over_time(" + svc + " [86400s])))",
+		"streams without":    "count(sum by (app, pod) (count_over_time(" + svc + " !~ `ok` !~ `done` [86400s])))",
+		"streams, fields":    "count(sum by (app) (count_over_time(" + svc + ` | json zeroreads_f0="msg" | zeroreads_f0!~` + "`ok`" + ` | __error__="" [86400s])))`,
+		"drift":              "sum(count_over_time(" + svc + " |~ `ok.*` !~ `ok` [86400s]))",
+		"drift lines":        svc + " |~ `ok.*` !~ `ok`",
+		"drift, field":       "sum(count_over_time(" + svc + ` | json zeroreads_field="msg" | zeroreads_field=~` + "`ok.*` | zeroreads_field!~`ok` [86400s]))",
+		"drift lines, field": svc + ` | json zeroreads_field="msg" | zeroreads_field=~` + "`ok.*` | zeroreads_field!~`ok`",
+		"rollup records":     "sum(sum_over_time(" + svc + " |= `zeroreads_rollup` " + `| zeroreads_rule="r-0123" | unwrap zeroreads_dedup_count [3600s]))`,
+		"query log":          `{namespace="logging", container=~"loki.*"} |~ "caller=metrics\\.go|starting to tail logs|path=/loki/api/v1/patterns "`,
+		"query-log marker":   `{namespace="logging", container=~"loki.*"} |= "zeroreads_probe_0123456789abcdef"`,
+	} {
+		if !sends(q) {
+			t.Errorf("%s: %s counts as another client's", name, q)
+		}
 	}
 }
 

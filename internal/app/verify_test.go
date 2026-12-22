@@ -579,7 +579,8 @@ func TestQueryLogTagReusedIsAGap(t *testing.T) {
 	}{
 		{`sum(count_over_time({service_name="checkout"} |~ "x" [1h]))`, false},
 		{`{service_name="loki"} |= "zeroreads_probe_0a"`, false},
-		{`{app="payments"} |= "card"`, true},
+		{`sum(count_over_time({app="payments"} [1h]))`, false}, // sent before scope.loki_label was corrected
+		{`{app="payments", env="prod"} |= "card"`, true},
 		{`{service_name="checkout", level="error"}`, true},
 	} {
 		tagged := []logLine{{now.Add(-time.Hour), `level=info caller=metrics.go:285 component=frontend org_id=fake query_type=filter query=` + strconv.Quote(c.query) + ` source=zeroreads`}}

@@ -710,7 +710,7 @@ func (c *Config) queryLogEvidence(ctx context.Context, from, now time.Time, rep 
 	if err != nil {
 		return nil, []analyze.Gap{queryLogUnread("querylog-unreadable", err)}
 	}
-	ql := &loki.QueryLog{Logs: logs, Selector: c.Evidence.QueryLog.Selector, Silence: maxQueryLogSilence, ScopeLabel: c.Scope.LokiLabel}
+	ql := &loki.QueryLog{Logs: logs, Selector: c.Evidence.QueryLog.Selector, Silence: maxQueryLogSilence}
 	gaps := c.proveQueryLog(ctx, ql, target, rep)
 	res, err := ql.Read(ctx, from, now)
 	if err != nil {
