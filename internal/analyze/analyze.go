@@ -377,11 +377,8 @@ func (d *decision) blockers(rec Recommendation, c Candidate, lang *automaton.Pat
 	if len(rec.Readers) > 0 && !rollupOK {
 		out = append(out, fmt.Sprintf("%d quer%s read these lines", len(rec.Readers), plural(len(rec.Readers), "y", "ies")))
 	}
-	switch w, found, err := automaton.Intersects(lang, d.errorLike, 0); {
-	case err != nil:
-		out = append(out, "could not prove the lines are not error-like: "+err.Error())
-	case found:
-		out = append(out, fmt.Sprintf("lines can be error-like, e.g. %q", w))
+	if why := ErrorLike(lang, d.errorLike); why != "" {
+		out = append(out, why)
 	}
 	for _, s := range c.Severities {
 		if severe.MatchString(s) {
@@ -400,6 +397,18 @@ func (d *decision) blockers(rec Recommendation, c Candidate, lang *automaton.Pat
 		out = append(out, fmt.Sprintf("only %.0f bytes/day, under the policy minimum", perDay))
 	}
 	return out
+}
+
+// ErrorLike is why lines in lang can be error-like, or "" when none can: a line matching the
+// policy's error pattern exists in lang, or that cannot be proven either way.
+func ErrorLike(lang, errorPattern *automaton.Pattern) string {
+	switch w, found, err := automaton.Intersects(lang, errorPattern, 0); {
+	case err != nil:
+		return "could not prove the lines are not error-like: " + err.Error()
+	case found:
+		return fmt.Sprintf("lines can be error-like, e.g. %q", w)
+	}
+	return ""
 }
 
 // chooseAction takes the first action in the policy's order of preference that keeps what the

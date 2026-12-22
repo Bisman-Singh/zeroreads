@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -320,10 +321,22 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 	for _, r := range rf.Rules {
 		languages[r.ID] = r.Language
 	}
+	errorLike, err := automaton.Compile(cmp.Or(c.Policy.ErrorPattern, analyze.DefaultErrorPattern))
+	if err != nil {
+		return nil, fmt.Errorf("policy.error_pattern: %w", err)
+	}
 	for _, r := range rf.Rules {
 		reasons, err := rf.readersOf(r, parsed, scoped, languages)
 		if err != nil {
 			return nil, err
+		}
+		// The error pattern in force now decides, whatever pattern the rule was analysed under.
+		why, err := errorLikeRule(r, errorLike)
+		if err != nil {
+			return nil, err
+		}
+		if why != "" {
+			reasons = append(reasons, why)
 		}
 		reasons = append(append([]string(nil), forEveryRule...), reasons...)
 		if len(reasons) > 0 {
@@ -334,6 +347,15 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 		res.Keep.Rules = append(res.Keep.Rules, r)
 	}
 	return res, nil
+}
+
+// errorLikeRule is why rule r's lines can be error-like, or "" when none can.
+func errorLikeRule(r EnforcedRule, errorLike *automaton.Pattern) (string, error) {
+	lang, err := automaton.Compile(r.Language)
+	if err != nil {
+		return "", fmt.Errorf("rule %s: %w", r.ID, err)
+	}
+	return analyze.ErrorLike(lang, errorLike), nil
 }
 
 // services are the rules' services, in first-seen order.
