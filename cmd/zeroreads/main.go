@@ -392,7 +392,8 @@ func runVerify(ctx context.Context, args []string) (int, error) {
 		}
 	}
 	if err := writeStepSummary(res, len(rf.Rules)); err != nil {
-		return 0, err
+		// A runner's file can belong to another user than the image runs as. The verdict says the same.
+		fmt.Fprintf(os.Stderr, "verify: the step summary was not written: %v\n", err)
 	}
 	printFindings(res)
 	return printVerdict(os.Stdout, res, len(rf.Rules), *out, cfg.Output.ShowText)
