@@ -57,6 +57,10 @@ func printVerdict(w io.Writer, res *app.VerifyResult, total int, out string, sho
 			return 0, err
 		}
 	}
+	if res.GapsOnly {
+		b.WriteString("verify: no reader was found; only the evidence gaps above fail the rules. " +
+			"Fix each gap, or add its key to policy.acknowledge if nobody depends on what it can hide, and run verify again\n")
+	}
 	if res.TextHidden || revert && out == "-" && !show && len(res.Keep.Rules) > 0 {
 		fmt.Fprintf(&b, "verify: %s\n", app.HiddenTextNote)
 	}

@@ -293,6 +293,8 @@ type Violation struct {
 type VerifyResult struct {
 	CheckedAt  time.Time   `json:"checked_at"`
 	Violations []Violation `json:"violations"`
+	// GapsOnly means that evidence gaps alone fail every rule: no reader was found.
+	GapsOnly bool `json:"gaps_only,omitempty"`
 	// Keep is the rules file with every violating rule removed: enforce it to revert.
 	Keep *RulesFile `json:"keep"`
 	// KeepIDs names Keep's rules in a result shown without log lines and query text, which leaves
@@ -378,6 +380,7 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 	text := &disclosure{show: c.Output.ShowText}
 	res.Unchecked = c.unacknowledged(outages, text)
 	forEveryRule := c.unacknowledged(missing, text)
+	gapCount, gapsOnly := len(forEveryRule), true
 	forEveryRule = append(forEveryRule, c.drainChanges(rf)...)
 	forEveryRule = append(forEveryRule, c.scopeChanges(rf, c.Runtime)...)
 	if opt.Deployed != nil {
@@ -407,6 +410,7 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 		if why != "" {
 			reasons = append(reasons, why)
 		}
+		gapsOnly = gapsOnly && len(reasons) == 0
 		reasons = append(append([]string(nil), forEveryRule...), reasons...)
 		if len(reasons) > 0 {
 			sort.Strings(reasons)
@@ -432,6 +436,7 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 	if len(ev.undecided) > 0 {
 		res.Unchecked = append(res.Unchecked, ev.report(c.deadline(), text))
 	}
+	res.GapsOnly = gapsOnly && gapCount > 0 && len(forEveryRule) == gapCount && len(rf.Rules) > 0 && len(res.Unchecked) == 0
 	res.TextHidden = text.hidden
 	return res, nil
 }
