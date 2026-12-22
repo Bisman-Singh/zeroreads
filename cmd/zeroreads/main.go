@@ -170,36 +170,19 @@ func runEmit(args []string) error {
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
-	if *format == "policy" {
+	switch *format {
+	case "policy":
 		// policy-go 1.12.1 treats a negated matcher on an absent field as no match, and the most
 		// restrictive policy wins, so "unless the level is warning or worse" cannot be expressed.
 		if !*unguarded {
 			return fmt.Errorf("the Telemetry Policy format cannot express the severity guard: a warning or error record in a rule's language would be removed; pass -allow-no-severity-guard to emit anyway")
 		}
-		rf, err := app.LoadRules(*rulesPath)
-		if err != nil {
-			return err
+	case "collector", "vector", "fluentbit":
+		if *mode != string(emit.Shadow) && *mode != string(emit.Enforce) {
+			return fmt.Errorf("-mode must be shadow or enforce")
 		}
-		scratch, err := os.MkdirTemp("", "zeroreads-policy")
-		if err != nil {
-			return err
-		}
-		defer func() { _ = os.RemoveAll(scratch) }() // a leftover temporary directory is harmless
-		b, skips, err := app.EmitPolicies(rf, scratch)
-		if err != nil {
-			return err
-		}
-		for _, s := range skips {
-			fmt.Fprintf(os.Stderr, "not emitted as a policy: %s: %s\n", s.RuleID, app.Printable(s.Reason))
-		}
-		fmt.Fprintf(os.Stderr, "policies verified against %s\n", emit.PolicyRuntime)
-		return writeOutput(*out, b)
-	}
-	if *format != "collector" && *format != "vector" && *format != "fluentbit" {
+	default:
 		return fmt.Errorf("-format must be collector, vector, fluentbit or policy")
-	}
-	if *mode != string(emit.Shadow) && *mode != string(emit.Enforce) {
-		return fmt.Errorf("-mode must be shadow or enforce")
 	}
 	cfg, err := app.LoadConfig(*cfgPath)
 	if err != nil {
@@ -209,6 +192,12 @@ func runEmit(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := app.CheckEmit(cfg, rf, *format); err != nil {
+		return err
+	}
+	if *format == "policy" {
+		return emitPolicies(rf, *out)
+	}
 	emitter := map[string]func(*app.Config, *app.RulesFile, emit.Mode) ([]byte, error){
 		"collector": app.EmitCollector, "vector": app.EmitVector, "fluentbit": app.EmitFluentBit}[*format]
 	b, err := emitter(cfg, rf, emit.Mode(*mode))
@@ -216,6 +205,24 @@ func runEmit(args []string) error {
 		return err
 	}
 	return writeOutput(*out, b)
+}
+
+// emitPolicies writes the rules as Telemetry Policies and says which could not be.
+func emitPolicies(rf *app.RulesFile, out string) error {
+	scratch, err := os.MkdirTemp("", "zeroreads-policy")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(scratch) }() // a leftover temporary directory is harmless
+	b, skips, err := app.EmitPolicies(rf, scratch)
+	if err != nil {
+		return err
+	}
+	for _, s := range skips {
+		fmt.Fprintf(os.Stderr, "not emitted as a policy: %s: %s\n", s.RuleID, app.Printable(s.Reason))
+	}
+	fmt.Fprintf(os.Stderr, "policies verified against %s\n", emit.PolicyRuntime)
+	return writeOutput(out, b)
 }
 
 // writeOutput writes an emitted runtime configuration to path, or to stdout when path is empty.
