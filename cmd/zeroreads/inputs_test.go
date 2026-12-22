@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,7 +41,7 @@ func TestWritersRefuseTheirInputs(t *testing.T) {
 		inputs[f] = string(b)
 	}
 	emitTo := func(out string) error {
-		return runEmit([]string{"-c", "zeroreads.yaml", "-rules", "rules.json", "-mode", "shadow", "-o", out}, io.Discard)
+		return emitCmd([]string{"-c", "zeroreads.yaml", "-rules", "rules.json", "-mode", "shadow", "-o", out})
 	}
 	outputs := []string{"collector.yaml", "./collector.yaml", filepath.Join(d, "collector.yaml"), "link.yaml", "sub/../collector.yaml", "zeroreads.yaml", "rules.json"}
 	if err := os.Mkdir("sub", 0o755); err != nil {

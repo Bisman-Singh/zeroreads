@@ -32,7 +32,7 @@ func TestEmitLeavesOutDatedRules(t *testing.T) {
 	}
 	emitted := func(args ...string) string {
 		t.Helper()
-		if err := runEmit(append([]string{"-c", cfg, "-rules", rules, "-o", out}, args...), io.Discard); err != nil {
+		if err := emitCmd(append([]string{"-c", cfg, "-rules", rules, "-o", out}, args...)); err != nil {
 			t.Fatal(err)
 		}
 		b, err := os.ReadFile(out)
@@ -48,3 +48,6 @@ func TestEmitLeavesOutDatedRules(t *testing.T) {
 		t.Fatalf("-include-dated must emit both rules:\n%s", got)
 	}
 }
+
+// emitCmd runs emit as the command line does, for the tests of this package that need it.
+func emitCmd(args []string) error { return runEmit(args, io.Discard) }
