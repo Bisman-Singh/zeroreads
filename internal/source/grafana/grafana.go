@@ -270,15 +270,18 @@ func (r *orgReader) note(origin, format string, a ...any) {
 
 // addQuery adds a query that runs on the datasource ref names, resolved to the Loki UIDs ds. A ref by a
 // UID or name these credentials cannot list has an unknown type, so the query decides, the same way
-// wherever it is stored: LogQL that selects streams may read any Loki, LogQL without a selector reads
-// no line on any datasource, and a query that is not LogQL may still be a Loki query zeroreads cannot
-// read, which is a gap. It is never a query that reads nothing.
+// wherever it is stored: LogQL that selects streams may read any Loki, and LogQL without a selector
+// reads no line on any datasource. A query that is not LogQL but may still run on Loki, by its
+// variables or in a newer Loki, is a gap; any other, such as PromQL on a deleted Prometheus, reads no
+// Loki.
 func (r *orgReader) addQuery(origin string, ref any, ds []string, expr string, hidden bool) {
 	if name, unknown := r.unknownDatasource(ref); unknown && len(ds) == 0 && strings.TrimSpace(expr) != "" {
 		q, err := logql.Parse(expr)
 		switch {
 		case err != nil:
-			r.unknownGap(origin, name, expr)
+			if logql.MayBeLogQL(expr) {
+				r.unknownGap(origin, name, expr)
+			}
 			return
 		case len(q.Selections) > 0:
 			ds = []string{AnyLoki}
@@ -301,7 +304,7 @@ func (r *orgReader) unknownGap(origin, name, expr string) {
 		}
 		r.unknownSeen[k] = true
 	}
-	r.gap(origin, "runs on datasource %q, which these credentials cannot see, and its query is not LogQL, so whether it reads Loki is unknown", name)
+	r.gap(origin, "runs on datasource %q, which these credentials cannot see, and its query does not parse as LogQL but may still run on Loki, so whether it reads Loki is unknown", name)
 }
 
 // unknownDatasource is the name ref gives a datasource when that is only a UID or name the credentials
