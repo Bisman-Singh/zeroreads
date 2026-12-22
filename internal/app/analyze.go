@@ -372,15 +372,11 @@ func (c *Config) discover(ctx context.Context, lc *loki.Client, svc string, star
 		return nil, nil, nil, err
 	}
 	groups := map[string][]string{}
-	levelsBy := map[string]map[string]bool{}
+	levelsBy, errorsBy := setsBy{}, setsBy{}
 	for i, t := range tmpls {
 		groups[t] = append(groups[t], lines.texts[i])
-		if lines.levels[i] != "" {
-			if levelsBy[t] == nil {
-				levelsBy[t] = map[string]bool{}
-			}
-			levelsBy[t][lines.levels[i]] = true
-		}
+		levelsBy.add(t, lines.levels[i])
+		errorsBy.add(t, lines.errors[i])
 	}
 	m := measure{lc: lc, svc: svc, field: field, window: end.Sub(start), logged: span, end: end, streamLabels: streamLabels}
 	var cands []analyze.Candidate
@@ -398,6 +394,7 @@ func (c *Config) discover(ctx context.Context, lc *loki.Client, svc string, star
 				}
 			}
 		default:
+			cand.ErrorFields = slices.Sorted(maps.Keys(errorsBy[tpl]))
 			cands = append(cands, cand)
 			slow.answer()
 		}
@@ -405,12 +402,28 @@ func (c *Config) discover(ctx context.Context, lc *loki.Client, svc string, star
 	return cands, skipped, notes, nil
 }
 
+// setsBy is a set of values per template.
+type setsBy map[string]map[string]bool
+
+// add puts v, unless it is empty, in template t's set.
+func (s setsBy) add(t, v string) {
+	if v == "" {
+		return
+	}
+	if s[t] == nil {
+		s[t] = map[string]bool{}
+	}
+	s[t][v] = true
+}
+
 // templatedLines are a service's sampled lines as drain templates them: the whole line, or the
-// templated field of a structured record, with the level each line carries (aligned by index).
+// templated field of a structured record, with the level each line carries and the name of a field
+// that holds an error on it (aligned by index).
 type templatedLines struct {
 	inputs       []templating.Input
 	texts        []string
 	levels       []string
+	errors       []string
 	unstructured int // records of a structured service without a string field: they get no rule
 }
 
@@ -421,6 +434,7 @@ func (c *Config) templatedTexts(entries []loki.Entry, field string) templatedLin
 			out.inputs = append(out.inputs, templating.Input{Body: e.Line})
 			out.texts = append(out.texts, e.Line)
 			out.levels = append(out.levels, c.levelOf(e, nil))
+			out.errors = append(out.errors, errorFieldOf(e, nil))
 			continue
 		}
 		var m map[string]any
@@ -436,6 +450,7 @@ func (c *Config) templatedTexts(entries []loki.Entry, field string) templatedLin
 		out.inputs = append(out.inputs, templating.Input{Fields: m})
 		out.texts = append(out.texts, v)
 		out.levels = append(out.levels, c.levelOf(e, m))
+		out.errors = append(out.errors, errorFieldOf(e, m))
 	}
 	return out
 }
@@ -478,6 +493,17 @@ func valuesOf(k string, e loki.Entry, record map[string]any) []string {
 		out = append(out, strconv.FormatFloat(v, 'f', -1, 64))
 	}
 	return slices.DeleteFunc(out, func(v string) bool { return v == "" })
+}
+
+// errorFieldOf names the field that holds an error on a line, in Loki's labels and structured
+// metadata or in a structured record's own fields, or "" when none does.
+func errorFieldOf(e loki.Entry, record map[string]any) string {
+	for _, k := range emit.DefaultErrorKeys() {
+		if emit.HoldsError(e.Labels[k]) || emit.HoldsError(e.Labels[lokiName(k)]) || emit.HoldsError(record[k]) {
+			return k
+		}
+	}
+	return ""
 }
 
 // templates runs the embedded drain processor over the inputs twice: the first pass converges the

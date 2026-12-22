@@ -1,8 +1,10 @@
 package emit
 
 import (
+	"encoding/json"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -26,9 +28,26 @@ const LetterKey = "s"
 
 const severeLetter = `\A[WEF]\z`
 
+// DefaultErrorKeys are the fields that hold an error beside a record's level: a record reported at
+// info with one of them set still tells of an error. The dotted ones are OpenTelemetry's.
+func DefaultErrorKeys() []string {
+	return []string{"error", "err", "exception", "exception.type", "exception.message"}
+}
+
+// errorObjects are the error fields that can hold an object with a message, as pino writes err. Fluent
+// Bit's conditions read strings only, so it checks the message.
+func errorObjects() []string { return []string{"error", "err", "exception"} }
+
+// noError is what a logger writes into an error field when there is no error.
+const noError = `[ \t]*(?:null|nil|<nil>|none|false|0|-|\{\}|\[\])?[ \t]*`
+
+// noErrorValue matches an error field's text when it holds no error.
+const noErrorValue = `(?i)\A` + noError + `\z`
+
 var (
 	severeLevelRe  = regexp.MustCompile(SeverePattern)
 	severeLetterRe = regexp.MustCompile(severeLetter)
+	noErrorRe      = regexp.MustCompile(noErrorValue)
 )
 
 // SevereLevel reports whether a level field's value is a warning or above, as the guard reads it.
@@ -37,9 +56,30 @@ func SevereLevel(value string) bool { return severeLevelRe.MatchString(value) }
 // SevereLetterLevel is SevereLevel for LetterKey.
 func SevereLetterLevel(value string) bool { return severeLetterRe.MatchString(value) }
 
+// HoldsError reports whether a decoded JSON value of an error field is an error, as the guard reads it.
+func HoldsError(v any) bool {
+	text := ""
+	switch v := v.(type) {
+	case nil:
+		return false
+	case string:
+		text = v
+	case float64:
+		text = strconv.FormatFloat(v, 'f', -1, 64)
+	default:
+		b, err := json.Marshal(v)
+		if err != nil {
+			return true // not a value JSON decoding gives; a field that is set counts
+		}
+		text = string(b)
+	}
+	return !noErrorRe.MatchString(text)
+}
+
 // fieldGuards are the OTTL conditions that hold only when no level field of r's record is at warning
-// or above. All fields are read in one expression, one per line, with <nil> for an absent one: a
-// condition of its own for each would repeat the pattern for every field of every rule.
+// or above and no error field is set. All fields are read in one expression, one per line, with <nil>
+// for an absent one: a condition of its own for each would repeat the pattern for every field of
+// every rule.
 func (r Rule) fieldGuards(configured []string) []string {
 	letter := []string{LetterKey}
 	if slices.Contains(configured, LetterKey) {
@@ -47,6 +87,7 @@ func (r Rule) fieldGuards(configured []string) []string {
 	}
 	guards := []string{
 		"not IsMatch(" + r.fieldLines(withDefaults(DefaultSeverityKeys(), configured, sameString)) + ", " + ottlString(`(?im)^`+severeValue) + ")",
+		"IsMatch(" + r.fieldLines(DefaultErrorKeys()) + ", " + ottlString(`(?i)\A`+noError+`(?:\n`+noError+`)*\z`) + ")",
 	}
 	for _, k := range letter {
 		for _, f := range r.fields(k) {

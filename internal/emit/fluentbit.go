@@ -120,6 +120,7 @@ func FluentBit(files [][]byte, t FluentBitTarget, rules []Rule, mode Mode) ([]by
 		func() ([]any, error) { return t.tagFilters(rules, mode) },
 		t.severityFilters,
 		t.severityNumberFilters,
+		t.errorFilters,
 		func() ([]any, error) { return t.severeLineFilters(rules) },
 		func() ([]any, error) { return t.measureFilters(rules, mode) },
 		func() ([]any, error) { return t.enforceFilters(rules, mode) },
@@ -281,6 +282,24 @@ func (t FluentBitTarget) severityNumberFilters() ([]any, error) {
 	out := []any{map[string]any{"name": "type_converter", "alias": "zeroreads_level_text", "match": t.Match, "int_key": ints, "float_key": floats}}
 	out = append(out, checks...)
 	return append(out, map[string]any{"name": "modify", "alias": "zeroreads_level_text_clean", "match": t.Match, "remove_wildcard": levelText}), nil
+}
+
+// errorFilters untag a record with an error field that holds text, or an object with a message, other
+// than a value for no error.
+func (t FluentBitTarget) errorFilters() ([]any, error) {
+	none, err := dialect.Onigmo(`(?i)` + noError)
+	if err != nil {
+		return nil, err
+	}
+	keys := t.beside(DefaultErrorKeys())
+	for _, k := range t.beside(errorObjects()) {
+		keys = append(keys, slices.Concat(k, []string{"message"}))
+	}
+	var out []any
+	for i, k := range keys {
+		out = append(out, t.untag(fmt.Sprintf("zeroreads_error_%d", i), accessor(k), `\A(?!`+none+`\z)`))
+	}
+	return out, nil
 }
 
 // severeLineFilters untag a record whose text, at any rule's text path, names a level of warning or

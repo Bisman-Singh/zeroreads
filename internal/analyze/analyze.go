@@ -38,6 +38,9 @@ type Candidate struct {
 	Logged time.Duration
 	// Severities seen on sampled lines (from the pipeline or backend metadata).
 	Severities []string
+	// ErrorFields are the fields beside the text, such as error or exception, that hold an error on a
+	// sampled line.
+	ErrorFields []string `json:",omitempty"`
 	// StreamLabels are the index label names of the service's streams in the backend; a counting
 	// query grouped by any other label cannot be rewritten for a rollup.
 	StreamLabels map[string]bool
@@ -410,6 +413,9 @@ func (d *decision) blockers(rec Recommendation, c Candidate, lang *automaton.Pat
 		if severe.MatchString(s) {
 			out = append(out, "sampled lines carry severity "+s)
 		}
+	}
+	for _, f := range c.ErrorFields {
+		out = append(out, "sampled lines carry an error in their field "+f)
 	}
 	if d.exemptIDs[rec.ID] {
 		out = append(out, "exempt by policy")

@@ -221,7 +221,7 @@ func vectorNamesFree(transforms, sinks map[string]any) error {
 }
 
 // tagProgram is the VRL that tags each event with at most one rule (rules are disjoint) and its byte
-// length. An event whose level field or text says warning or worse is never tagged, so it is neither
+// length. An event whose level field, error field or text says warning or worse is never tagged, so it is neither
 // measured nor removed.
 func (t VectorTarget) tagProgram(rules []Rule, mode Mode) (string, error) {
 	severe, err := dialect.Rust(SeverePattern)
@@ -272,9 +272,14 @@ func (t VectorTarget) tagProgram(rules []Rule, mode Mode) (string, error) {
 	return tag.String(), nil
 }
 
-// fieldGuards writes the check of MongoDB's level letter, unless s is configured as a level field.
+// fieldGuards writes the checks of the fields that are no plain level: MongoDB's letter, unless s is
+// configured as a level field, and the error fields, where anything but a value for no error counts.
 func (t VectorTarget) fieldGuards(tag *strings.Builder) error {
 	letter, err := dialect.Rust(severeLetter)
+	if err != nil {
+		return err
+	}
+	none, err := dialect.Rust(noErrorValue)
 	if err != nil {
 		return err
 	}
@@ -282,6 +287,9 @@ func (t VectorTarget) fieldGuards(tag *strings.Builder) error {
 		if !slices.Contains(t.SeverityPaths, p) {
 			fmt.Fprintf(tag, "if is_string(%s) && match(string!(%s), r'%s') { zeroreads_severe = true }\n", p, p, letter)
 		}
+	}
+	for _, p := range t.beside(DefaultErrorKeys()) {
+		fmt.Fprintf(tag, "if exists(%s) && !match(to_string(%s) ?? encode_json(%s), r'%s') { zeroreads_severe = true }\n", p, p, p, none)
 	}
 	return nil
 }

@@ -124,8 +124,8 @@ const SevereLinePattern = `(?i)\A[^\n]{0,64}?(?:` + WordStart + `(?:(?:` + level
 	`|` + WordStart + `(?:` + SevereNames + `)` + WordEnd + `|` + SevereAnywhere
 
 // GuardedCondition is Condition plus the runtime severity guard: whatever analysis concluded, a
-// record at warning or above, by a level field or by its text, is never measured as removable and
-// never removed.
+// record at warning or above, by a level field, an error field or its text, is never measured as
+// removable and never removed.
 func (r Rule) GuardedCondition(keys []string) string {
 	g := []string{r.Condition(), "not IsMatch(" + r.target() + ", " + ottlString(SevereLinePattern) + ")",
 		"log.severity_number < SEVERITY_NUMBER_WARN", "not IsMatch(log.severity_text, " + ottlString(SeverePattern) + ")"}
