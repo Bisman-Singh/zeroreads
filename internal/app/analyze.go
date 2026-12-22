@@ -839,7 +839,7 @@ func (c *Config) readGrafana(ctx context.Context, g GrafanaConfig, rep *Report) 
 		rep.Notes = append(rep.Notes, fmt.Sprintf("grafana %s org %d %s: %s", g.URL, n.Org, n.Origin, n.Reason))
 	}
 	for _, gp := range res.Gaps {
-		gaps = append(gaps, analyze.Gap{Source: "grafana", Origin: fmt.Sprintf("org %d %s", gp.Org, gp.Origin), Key: grafanaGapKey(g.URL, gp), Reason: gp.Reason})
+		gaps = append(gaps, analyze.Gap{Source: "grafana", Origin: fmt.Sprintf("org %d %s", gp.Org, gp.Origin), Key: grafanaGapKey(g.URL, gp), Reason: gp.Reason, Outage: gp.Outage})
 	}
 	return qs, gaps
 }

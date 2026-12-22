@@ -70,7 +70,7 @@ func (c *Config) openSearchEvidence(ctx context.Context, from, now time.Time, se
 func (o OpenSearchConfig) evidence(ctx context.Context, from, now time.Time, services []string, rep *Report) ([]analyze.ScopedReader, []analyze.Gap) {
 	src := "opensearch " + o.Name
 	gap := func(g opensearch.Gap) analyze.Gap {
-		return analyze.Gap{Source: src, Origin: g.Origin, Key: g.Key, Reason: g.Reason}
+		return analyze.Gap{Source: src, Origin: g.Origin, Key: g.Key, Reason: g.Reason, Outage: g.Outage}
 	}
 	cl, err := o.client()
 	if err != nil {

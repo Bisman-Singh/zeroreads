@@ -421,3 +421,54 @@ func TestVerifyOutageKeepsProvenReaders(t *testing.T) {
 		t.Fatalf("keep %d, unchecked %q", len(res.Keep.Rules), res.Unchecked)
 	}
 }
+
+// grafanaWithBrokenDashboard is a Grafana whose search finds dashboard d1, which no list returns and
+// which answers 500 when read; every other request answers as an empty Grafana does.
+func grafanaWithBrokenDashboard(t *testing.T, lokiURL string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch p := r.URL.Path; {
+		case p == "/api/orgs":
+			w.Write([]byte(`[{"id":1}]`))
+		case p == "/api/datasources":
+			w.Write([]byte(`[{"uid":"loki","type":"loki","url":"` + lokiURL + `"}]`))
+		case p == "/api/search" && r.URL.Query().Get("page") == "1":
+			w.Write([]byte(`[{"uid":"d1","type":"dash-db"}]`))
+		case p == "/api/search", p == "/api/v1/provisioning/alert-rules":
+			w.Write([]byte(`[]`))
+		case strings.HasSuffix(p, "/dashboards/d1"):
+			http.Error(w, "upstream connect error", http.StatusInternalServerError)
+		case strings.HasPrefix(p, "/apis/"):
+			w.Write([]byte(`{"items":[]}`))
+		case p == "/api/library-elements":
+			w.Write([]byte(`{"result":{"totalCount":0,"elements":[]}}`))
+		case p == "/api/query-history":
+			w.Write([]byte(`{"result":{"totalCount":0,"queryHistory":[]}}`))
+		case p == "/api/datasources/correlations":
+			w.Write([]byte(`{"correlations":[],"totalCount":0}`))
+		default:
+			t.Errorf("unexpected Grafana request %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// One dashboard that cannot be read is an outage like a whole Grafana: nothing about it is known, so
+// verify cannot check the rules and reverts none.
+func TestVerifyGrafanaObjectOutageRevertsNothing(t *testing.T) {
+	loki := queryLogLoki(t)
+	c, rf := verifySetup(t, loki.URL, grafanaWithBrokenDashboard(t, loki.URL).URL, false)
+	c.Policy.Acknowledge = append(c.Policy.Acknowledge, "grafana-queryhistory:"+grafanaHost(c.Evidence.Grafana[0].URL))
+	res, err := Verify(context.Background(), c, rf, time.Now(), VerifyOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Violations) != 0 || len(res.Keep.Rules) != 2 {
+		t.Fatalf("an unreadable dashboard is not a reason to revert: %+v", res.Violations)
+	}
+	if len(res.Unchecked) != 1 || !strings.Contains(res.Unchecked[0], "dashboard:d1") || !strings.Contains(res.Unchecked[0], "HTTP 500") {
+		t.Fatalf("the dashboard must be named: %q", res.Unchecked)
+	}
+}

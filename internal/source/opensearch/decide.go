@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Bisman-Singh/zeroreads/internal/automaton"
+	"github.com/Bisman-Singh/zeroreads/internal/fetch"
 )
 
 // Catalog is the cluster's current names: indices, aliases and data streams.
@@ -380,7 +381,8 @@ func (c *Client) VerifyScope(ctx context.Context, s Scope) (Scope, []Gap, []stri
 		all, err2 := count("*,.*", q)
 		switch {
 		case err1 != nil || err2 != nil:
-			gaps = append(gaps, Gap{Key: "opensearch-scope-unverified", Origin: origin, Reason: fmt.Sprintf("the service's documents could not be counted: %v %v", err1, err2)})
+			gaps = append(gaps, Gap{Key: "opensearch-scope-unverified", Origin: origin, Reason: fmt.Sprintf("the service's documents could not be counted: %v %v", err1, err2),
+				Outage: fetch.Unanswered(err1) || fetch.Unanswered(err2)})
 		case inScope == 0:
 			gaps = append(gaps, Gap{Key: "opensearch-scope-empty", Origin: origin,
 				Reason: "no document of this service is in the scope's indices, so the indices or the service field are configured wrong or its lines do not arrive"})

@@ -166,7 +166,17 @@ type Use struct {
 }
 
 // Gap is evidence that could not be read.
-type Gap struct{ Key, Origin, Reason string }
+type Gap struct {
+	Key, Origin, Reason string
+	// Outage means a request brought back nothing usable, or only part of an answer, so what it was
+	// for was not looked at. A gap about something read but not understood is not one.
+	Outage bool
+}
+
+// unread is a gap for what a failed request was for; err decides whether it is an outage.
+func unread(key, origin string, err error) Gap {
+	return Gap{Key: key, Origin: origin, Reason: err.Error(), Outage: fetch.Unanswered(err)}
+}
 
 // Result is everything read.
 type Result struct {
@@ -190,6 +200,9 @@ type Reader struct {
 	maxPages int // the most pages one scroll reads; 0 means maxScrollPages
 }
 
+// errNotSeen means the audit log answered every search, and none held the marker.
+var errNotSeen = errors.New("not recorded")
+
 // probePrefix names the marker index a liveness probe searches; it never exists.
 const probePrefix = "zeroreads-probe-"
 
@@ -199,19 +212,21 @@ func (r *Reader) Read(ctx context.Context, start, end time.Time) Result {
 	r.checkAuditConfig(ctx, &res)
 	if r.ProveLive {
 		if err := r.proveLive(ctx); err != nil {
-			res.Gaps = append(res.Gaps, Gap{Key: "opensearch-audit-not-live", Origin: r.AuditIndex, Reason: err.Error()})
+			g := unread("opensearch-audit-not-live", r.AuditIndex, err)
+			g.Outage = g.Outage && !errors.Is(err, errNotSeen) // the audit log answered without the marker
+			res.Gaps = append(res.Gaps, g)
 		}
 	}
 	if err := r.readAudit(ctx, start, end, &res); err != nil {
-		res.Gaps = append(res.Gaps, Gap{Key: "opensearch-audit-unreadable", Origin: r.AuditIndex, Reason: err.Error()})
+		res.Gaps = append(res.Gaps, unread("opensearch-audit-unreadable", r.AuditIndex, err))
 	} else if err := r.checkAuditWindow(ctx, start, end, &res); err != nil {
-		res.Gaps = append(res.Gaps, Gap{Key: "opensearch-audit-unreadable", Origin: r.AuditIndex, Reason: err.Error()})
+		res.Gaps = append(res.Gaps, unread("opensearch-audit-unreadable", r.AuditIndex, err))
 	}
 	if err := r.readMonitors(ctx, &res); err != nil {
-		res.Gaps = append(res.Gaps, Gap{Key: "opensearch-monitors-unreadable", Origin: "alerting", Reason: err.Error()})
+		res.Gaps = append(res.Gaps, unread("opensearch-monitors-unreadable", "alerting", err))
 	}
 	if err := r.readSavedObjects(ctx, &res); err != nil {
-		res.Gaps = append(res.Gaps, Gap{Key: "opensearch-dashboards-unreadable", Origin: r.DashboardsIndex, Reason: err.Error()})
+		res.Gaps = append(res.Gaps, unread("opensearch-dashboards-unreadable", r.DashboardsIndex, err))
 	}
 	r.checkSearchPipelines(ctx, &res)
 	res.Gaps = append(res.Gaps, Gap{Key: "opensearch-plugins", Origin: "notebooks, reporting, anomaly detection, observability, query workbench",
@@ -232,7 +247,8 @@ func (r *Reader) checkSearchPipelines(ctx context.Context, res *Result) {
 	case notFound(err, ""):
 		return // none defined
 	case err != nil:
-		res.Gaps = append(res.Gaps, Gap{Key: "opensearch-search-pipelines", Origin: "search pipelines", Reason: "search pipelines could not be listed: " + err.Error()})
+		res.Gaps = append(res.Gaps, Gap{Key: "opensearch-search-pipelines", Origin: "search pipelines", Reason: "search pipelines could not be listed: " + err.Error(),
+			Outage: fetch.Unanswered(err)})
 	case len(out) > 0:
 		var names []string
 		for n := range out {
@@ -263,7 +279,7 @@ func (r *Reader) checkAuditConfig(ctx context.Context, res *Result) {
 	}
 	if err := r.Client.do(ctx, http.MethodGet, "/_plugins/_security/api/audit", nil, &out); err != nil {
 		res.Gaps = append(res.Gaps, Gap{Key: "opensearch-audit-config-unreadable", Origin: "security plugin",
-			Reason: "the audit configuration could not be read, so it is unknown which requests are logged: " + err.Error()})
+			Reason: "the audit configuration could not be read, so it is unknown which requests are logged: " + err.Error(), Outage: fetch.Unanswered(err)})
 		return
 	}
 	a := out.Config.Audit
@@ -337,7 +353,7 @@ func (r *Reader) proveLive(ctx context.Context) error {
 			}
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("marker search %s never appeared in %s within %s: audit logging is off, does not log AUTHENTICATED REST requests, is not stored in that index, or ignores this user", marker, r.AuditIndex, timeout)
+			return fmt.Errorf("marker search %s never appeared in %s within %s: audit logging is off, does not log AUTHENTICATED REST requests, is not stored in that index, or ignores this user: %w", marker, r.AuditIndex, timeout, errNotSeen)
 		}
 		select {
 		case <-ctx.Done():

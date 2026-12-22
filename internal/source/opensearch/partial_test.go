@@ -16,6 +16,54 @@ import (
 // shards hold is unseen, so it must be a gap. Found by the bug hunt: two of five shards failed on every
 // search and no gap said so.
 func TestPartialAnswersAreGaps(t *testing.T) {
+	srv := partialServer(t)
+	c := &Client{Base: srv.URL}
+	res := (&Reader{Client: c, AuditIndex: "security-auditlog-*", DashboardsIndex: ".kibana*"}).Read(context.Background(), time.Unix(1, 0), time.Now())
+	keys := gapKeys(res)
+	for _, k := range []string{"opensearch-audit-unreadable", "opensearch-dashboards-unreadable"} {
+		if !strings.Contains(keys[k], "2 of 5 shards failed (node_disconnected) and the search timed out") {
+			t.Errorf("%s: %q", k, keys[k])
+		}
+	}
+	if len(res.Uses) != 0 {
+		t.Errorf("uses read from a partial answer: %+v", res.Uses)
+	}
+	// A partial count cannot prove that no document lacks the service field, or that none is outside.
+	scope, gaps, _ := c.VerifyScope(context.Background(), Scope{Indices: []string{"logs-a"}, ServiceField: "service.name", Service: "a"})
+	if scope.ServiceField != "" || len(gaps) != 1 || gaps[0].Key != "opensearch-scope-unverified" || !strings.Contains(gaps[0].Reason, "shards failed") {
+		t.Errorf("scope %+v, gaps %+v", scope, gaps)
+	}
+}
+
+// What a partial answer or a failed request was for was not looked at: an outage, as when the whole
+// cluster cannot be reached. An answer that arrived but does not decode is not one.
+func TestUnansweredRequestsAreOutages(t *testing.T) {
+	srv := partialServer(t)
+	c := &Client{Base: srv.URL}
+	res := (&Reader{Client: c, AuditIndex: "security-auditlog-*", DashboardsIndex: ".kibana*"}).Read(context.Background(), time.Unix(1, 0), time.Now())
+	for _, g := range res.Gaps {
+		if want := strings.HasSuffix(g.Key, "-unreadable"); g.Outage != want {
+			t.Errorf("%s outage %v: %s", g.Key, g.Outage, g.Reason)
+		}
+	}
+	_, gaps, _ := c.VerifyScope(context.Background(), Scope{Indices: []string{"logs-a"}, ServiceField: "service.name", Service: "a"})
+	if len(gaps) != 1 || !gaps[0].Outage {
+		t.Errorf("a partial count: %+v", gaps)
+	}
+	garbled := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, `{"hits":`) }))
+	defer garbled.Close()
+	res = (&Reader{Client: &Client{Base: garbled.URL}, AuditIndex: "security-auditlog-*", DashboardsIndex: ".kibana*"}).Read(context.Background(), time.Unix(1, 0), time.Now())
+	for _, g := range res.Gaps {
+		if g.Outage {
+			t.Errorf("%s from an answer that does not decode is an outage: %s", g.Key, g.Reason)
+		}
+	}
+}
+
+// partialServer answers every search from three of five shards, timed out, and every count from three
+// of five shards.
+func partialServer(t *testing.T) *httptest.Server {
+	t.Helper()
 	first := float64(0)
 	f := &fake{auditCfg: fullAudit, firstTS: &first, audit: []map[string]any{{"audit_request_layer": "REST", "audit_category": "AUTHENTICATED",
 		"audit_rest_request_path": "/logs-other/_search", "audit_rest_request_method": "GET"}}}
@@ -40,21 +88,6 @@ func TestPartialAnswersAreGaps(t *testing.T) {
 		w.WriteHeader(rec.Code)
 		_, _ = w.Write(body)
 	}))
-	defer srv.Close()
-	c := &Client{Base: srv.URL}
-	res := (&Reader{Client: c, AuditIndex: "security-auditlog-*", DashboardsIndex: ".kibana*"}).Read(context.Background(), time.Unix(1, 0), time.Now())
-	keys := gapKeys(res)
-	for _, k := range []string{"opensearch-audit-unreadable", "opensearch-dashboards-unreadable"} {
-		if !strings.Contains(keys[k], "2 of 5 shards failed (node_disconnected) and the search timed out") {
-			t.Errorf("%s: %q", k, keys[k])
-		}
-	}
-	if len(res.Uses) != 0 {
-		t.Errorf("uses read from a partial answer: %+v", res.Uses)
-	}
-	// A partial count cannot prove that no document lacks the service field, or that none is outside.
-	scope, gaps, _ := c.VerifyScope(context.Background(), Scope{Indices: []string{"logs-a"}, ServiceField: "service.name", Service: "a"})
-	if scope.ServiceField != "" || len(gaps) != 1 || gaps[0].Key != "opensearch-scope-unverified" || !strings.Contains(gaps[0].Reason, "shards failed") {
-		t.Errorf("scope %+v, gaps %+v", scope, gaps)
-	}
+	t.Cleanup(srv.Close)
+	return srv
 }

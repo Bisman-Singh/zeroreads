@@ -47,6 +47,15 @@ type Response struct {
 	secrets []string
 }
 
+// Unanswered reports whether err means a request brought back nothing usable: it failed, or the server
+// answered with an error status or only part of an answer. An answer that arrived but could not be
+// decoded is not: something was there, and what it holds is unknown.
+func Unanswered(err error) bool {
+	var syntax *json.SyntaxError
+	var typ *json.UnmarshalTypeError
+	return err != nil && !errors.As(err, &syntax) && !errors.As(err, &typ)
+}
+
 // OK reports a 2xx status.
 func (r Response) OK() bool { return r.Status/100 == 2 }
 

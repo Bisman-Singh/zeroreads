@@ -26,7 +26,7 @@ func (r *orgReader) loadLibraries(ctx context.Context) {
 			} `json:"result"`
 		}
 		if err := r.do(ctx, fmt.Sprintf("/api/library-elements?kind=1&perPage=100&page=%d", page), &resp); err != nil {
-			r.gap("librarypanels", "list: %v", err)
+			r.unread("librarypanels", err, "list: %v", err)
 			return
 		}
 		for _, e := range resp.Result.Elements {
@@ -69,7 +69,7 @@ func (r *orgReader) alertRules(ctx context.Context) {
 		} `json:"data"`
 	}
 	if err := r.do(ctx, "/api/v1/provisioning/alert-rules", &rules); err != nil {
-		r.gap("alertrules", "list: %v", err)
+		r.unread("alertrules", err, "list: %v", err)
 		return
 	}
 	for _, rule := range rules {
@@ -99,7 +99,7 @@ func (r *orgReader) alertRules(ctx context.Context) {
 func (r *orgReader) shortURLs(ctx context.Context) {
 	items, err := r.listK8sStable(ctx, "shorturl.grafana.app", "v1beta1", "shorturls")
 	if err != nil {
-		r.gap("shorturls", "list: %v", err)
+		r.unread("shorturls", err, "list: %v", err)
 		return
 	}
 	for _, raw := range items {
@@ -228,7 +228,7 @@ func (r *orgReader) queryHistory(ctx context.Context) {
 			} `json:"result"`
 		}
 		if err := r.do(ctx, fmt.Sprintf("/api/query-history?limit=100&page=%d", page), &resp); err != nil {
-			r.gap("queryhistory", "list: %v", err)
+			r.unread("queryhistory", err, "list: %v", err)
 			return
 		}
 		for _, h := range resp.Result.QueryHistory {
@@ -259,7 +259,7 @@ func (r *orgReader) correlations(ctx context.Context) {
 			TotalCount int `json:"totalCount"`
 		}
 		if err := r.do(ctx, fmt.Sprintf("/api/datasources/correlations?limit=100&page=%d", page), &resp); err != nil {
-			r.gap("correlations", "list: %v", err)
+			r.unread("correlations", err, "list: %v", err)
 			return
 		}
 		for _, c := range resp.Correlations {

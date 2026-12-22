@@ -37,7 +37,7 @@ func (r *orgReader) dashboards(ctx context.Context) {
 	r.loadLibraries(ctx)
 	want, err := r.searchDashboards(ctx)
 	if err != nil {
-		r.gap("dashboards/search", "list: %v", err) // nothing to check the list against
+		r.unread("dashboards/search", err, "list: %v", err) // nothing to check the list against
 	}
 	listed := map[string]map[string]k8sDashboard{"v1": {}, "v2": {}}
 	listErr := map[string]error{}
@@ -58,7 +58,7 @@ func (r *orgReader) dashboards(ctx context.Context) {
 		}
 	}
 	for _, v := range slices.Sorted(maps.Keys(listErr)) {
-		r.gap("dashboards/"+v, "list: %v", listErr[v])
+		r.unread("dashboards/"+v, listErr[v], "list: %v", listErr[v])
 	}
 	parsed := map[string]bool{}
 	failed := map[string]string{}
@@ -109,7 +109,7 @@ func (r *orgReader) readUnlisted(ctx context.Context, uids []string, into map[st
 		var d k8sDashboard
 		path := fmt.Sprintf("/apis/dashboard.grafana.app/v1/namespaces/%s/dashboards/%s", namespace(r.org), url.PathEscape(uid))
 		if err := r.do(ctx, path, &d); err != nil {
-			r.gap("dashboard:"+uid, "found by search but not listed, and reading it failed: %v", err)
+			r.unread("dashboard:"+uid, err, "found by search but not listed, and reading it failed: %v", err)
 			continue
 		}
 		into[uid] = d
