@@ -187,9 +187,12 @@ type run struct {
 	text string
 }
 
+// runsOf cuts v into runs. A digit or letter run is a slice of v, so a long one costs no copying. A
+// byte that is no UTF-8 is one other rune, U+FFFD.
 func runsOf(v string) []run {
 	var out []run
-	for _, r := range v {
+	start := 0 // where the last run starts in v
+	for i, r := range v {
 		k := byte('o')
 		switch {
 		case r >= '0' && r <= '9':
@@ -198,9 +201,10 @@ func runsOf(v string) []run {
 			k = 'a'
 		}
 		if k != 'o' && len(out) > 0 && out[len(out)-1].kind == k {
-			out[len(out)-1].text += string(r)
+			out[len(out)-1].text = v[start : i+1] // digits and letters are one byte each
 			continue
 		}
+		start = i
 		out = append(out, run{kind: k, text: string(r)})
 	}
 	return out
