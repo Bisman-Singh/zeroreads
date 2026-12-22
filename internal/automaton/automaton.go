@@ -77,11 +77,12 @@ var ErrLimit = errors.New("automaton: state or work limit exceeded")
 // DefaultLimit bounds the explored product states.
 const DefaultLimit = 200000
 
-// workPerState bounds the work of a question as a multiple of its state limit. Each state is
-// stepped once per character-class cell and pattern, and a pattern of many Unicode classes has
-// hundreds of cells, so counting states alone does not bound time. The largest question in the unit
-// and e2e suites needs about 66,000 steps; the bound for the default limit is 3.2 million.
-const workPerState = 16
+// workPerState bounds the work of a question as a multiple of its state limit. A step costs one
+// unit per pattern and one per state live in it, for every character-class cell: a pattern of many
+// Unicode classes has hundreds of cells, and one of nested repetitions hundreds of live states, so
+// counting product states alone does not bound time. The largest of 2,277 public dashboard queries
+// needs about 1.1 million units; the bound for the default limit is 6.4 million.
+const workPerState = 32
 
 // Glob is the anchored pattern of a wildcard expression, where * matches any run of characters and
 // everything else is literal, as index names and Fluent Bit tags use them.
@@ -358,14 +359,14 @@ func (s *search) run(limit int) (string, bool, error) {
 			return s.witness(nodes, qi), true, nil
 		}
 		closures := s.closures(n)
-		cs := cells(s.cuts(closures))
-		if work += len(cs) * len(s.machines); work > maxWork {
-			return "", false, ErrLimit
-		}
-		for _, cell := range cs {
+		live := liveStates(closures)
+		for _, cell := range cells(s.cuts(closures)) {
 			rep, ok := representative(cell)
 			if !ok {
 				continue
+			}
+			if work += len(s.machines) + live[classOf(rep)]; work > maxWork {
+				return "", false, ErrLimit
 			}
 			child, alive := s.child(qi, rep, closures[classOf(rep)])
 			if !alive {
@@ -383,6 +384,17 @@ func (s *search) run(limit int) (string, bool, error) {
 		}
 	}
 	return "", false, nil
+}
+
+// liveStates is, for each class of the next rune, how many states all machines step on it.
+func liveStates(closures map[ctx][]closure) [ctxOther + 1]int {
+	var live [ctxOther + 1]int
+	for c, row := range closures {
+		for _, cl := range row {
+			live[c] += len(cl.pcs)
+		}
+	}
+	return live
 }
 
 // start is the search's first state: every machine at its start, before any rune.
