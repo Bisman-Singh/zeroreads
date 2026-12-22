@@ -192,14 +192,11 @@ func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
 		pol.Actions = acts
 	}
 	recs, err := analyze.DecideContext(decisions, cands, queries, scoped, gaps, pol)
+	if err == nil {
+		err = c.decided(ctx, decisions, rep)
+	}
 	if err != nil {
 		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err // stopped: a report of undecided readers would mean nothing
-	}
-	if decisions.Err() != nil {
-		rep.Notes = append(rep.Notes, fmt.Sprintf("evaluation.deadline of %s ran out: every query not decided by then counts as reading the rules it was not decided for", c.deadline()))
 	}
 	if err := c.keepStreams(ctx, lc, recs, start, now); err != nil {
 		return nil, err
@@ -653,6 +650,18 @@ func withoutRulerExecutions(qs []analyze.UsageQuery, rep *Report) []analyze.Usag
 		rep.Notes = append(rep.Notes, fmt.Sprintf("%d queries the ruler executed are covered by its rules, which are read directly", dropped))
 	}
 	return out
+}
+
+// decided says how deciding ended: an error when ctx was stopped, since a report of undecided readers
+// would mean nothing, and a note when the evaluation deadline cut it short.
+func (c *Config) decided(ctx, decisions context.Context, rep *Report) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if decisions.Err() != nil {
+		rep.Notes = append(rep.Notes, fmt.Sprintf("evaluation.deadline of %s ran out: every query not decided by then counts as reading the rules it was not decided for", c.deadline()))
+	}
+	return nil
 }
 
 // queryLogOrigin names where an executed query was logged.
