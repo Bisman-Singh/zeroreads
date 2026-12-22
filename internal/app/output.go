@@ -355,13 +355,6 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 			return nil, err
 		}
 	}
-	if opt.Drift {
-		// Drift never fails a rule, and Loki being unreachable must not hide the readers found elsewhere.
-		if res.Drift, err = c.Drift(ctx, rf, now); err != nil {
-			res.DriftUnmeasured = text.err(err)
-		}
-		text.drift(res.Drift)
-	}
 	parsed := parseQueries(queries)
 	languages := make(map[string]string, len(rf.Rules))
 	for _, r := range rf.Rules {
@@ -391,6 +384,17 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 			continue
 		}
 		res.Keep.Rules = append(res.Keep.Rules, r)
+	}
+	if opt.Drift {
+		// Drift never fails a rule, so it only gets the time the decisions leave: a slow or unreachable
+		// Loki must not hide the readers found, nor keep the run past its deadline.
+		if res.Drift, err = c.Drift(decisions, rf, now); err != nil {
+			res.DriftUnmeasured = text.err(err)
+			if decisions.Err() != nil {
+				res.DriftUnmeasured = fmt.Sprintf("evaluation.deadline of %s ran out before the drift of all %d rules was measured; set a longer deadline, or run verify with -drift=false", c.deadline(), len(rf.Rules))
+			}
+		}
+		text.drift(res.Drift)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err // stopped: what was not decided proves nothing either way
