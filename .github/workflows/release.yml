@@ -4,11 +4,14 @@ on:
     tags: ["v*"]
   workflow_dispatch: {} # a rehearsal: everything a release does except signing and publishing
 permissions: {}
+env:
+  GOPROXY: https://proxy.golang.org|direct # any proxy error falls back to the origin; go.sum still checks every module
 jobs:
   # A release is a commit on main that CI passed: the e2e on kind, the runtime suite and the rest.
   gate:
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read # to find this commit's CI run
@@ -28,6 +31,7 @@ jobs:
   release:
     needs: gate
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     permissions:
       contents: write  # the GitHub release
       packages: write  # the image on ghcr.io
@@ -51,6 +55,7 @@ jobs:
   rehearse:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
