@@ -178,11 +178,11 @@ a level. The analysis does. The level fields are listed under `scope.severity_ke
 configuration can switch the guard off. Their names are case sensitive. Each check is tested against the
 real engine.
 
-Numeric levels count in both checks: 0 to 4, as syslog and GELF write warning and above, and 40 or more, as
-pino and bunyan do. They count in a level field, and anywhere in the line as a JSON body's `level`, `lvl`,
-`severity`, `loglevel`, `log.level` or journald's `PRIORITY`. The letters W, E and F count there too, and in
-MongoDB's `s`. 5 to 39 do not count, so Python's levelno 30 is not recognised. Monolog's numeric levels start
-at 100 for debug, so every line of its JSON counts as severe, and those services get no rule.
+Numeric levels count in both checks: 0 to 4, as syslog and GELF write warning and above, 40 to 99, as pino
+and bunyan do, and 300 or more, as Monolog and Google Cloud do. They count in a level field, and anywhere in
+the line as a JSON body's `level`, `lvl`, `severity`, `loglevel`, `log.level` or journald's `PRIORITY`. The
+letters W, E and F count there too, and in MongoDB's `s`. 5 to 39 do not count, so Python's levelno 30 is not
+recognised. 100 to 299 do not count either: they are debug, info and notice for Monolog and Google Cloud.
 
 A line that names no level, exception or crash is judged only by its readers. A bare stack frame such as
 `at com.example.Charge.run(Charge.java:42)` is one. If nobody reads it, a rule can remove it while the

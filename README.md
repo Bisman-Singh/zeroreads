@@ -140,11 +140,11 @@ zeroreads does not see queries from before the evidence window or against a Loki
 7. **Warnings and errors are kept.** A rule gets no action when its pattern could match an error-like word
    or a level of warning or above. That covers short forms such as WRN, prefixes such as klog's
    `W1221 10:02:11`, coloured levels, exception names such as `NullPointerException`, panics and crashes.
-   Numeric levels of 0 to 4 and of 40 or more count too. 5 to 39 do not, so Python's levelno 30 is not
-   recognised. Monolog's JSON starts at 100, so every such line counts as severe and those services get no
-   rule. Loki counts every stored line of a rule by its level, so one rare error blocks the rule. Loki
-   cannot tell the level of every line. A line that names no level, exception or crash, such as a bare stack
-   frame, is judged only by its readers.
+   Numeric levels of 0 to 4, 40 to 99 and 300 or more count too. 5 to 39 do not, so Python's levelno 30 is
+   not recognised. Nor do 100 to 299, which are debug, info and notice for Monolog and Google Cloud. Loki
+   counts every stored line of a rule by its level, so one rare error blocks the rule. Loki cannot tell the
+   level of every line. A line that names no level, exception or crash, such as a bare stack frame, is
+   judged only by its readers.
 8. **A runtime guard checks again.** The Collector, Vector and Fluent Bit rules never measure or remove a
    record whose level field says warning or worse, whose `error`, `err` or `exception` field holds an
    error, or whose text names such a level in its first 64 characters. A coloured level, an exception name,
