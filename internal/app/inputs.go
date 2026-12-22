@@ -6,12 +6,16 @@ import (
 )
 
 // Inputs are the files a command reads: the given paths, such as the zeroreads config and the rules,
-// and every pipeline config the zeroreads config names.
+// every file the zeroreads config names, and the certificates SSL_CERT_FILE names for Go's TLS.
 func (c *Config) Inputs(paths ...string) []string {
 	out := append([]string(nil), paths...)
 	out = append(out, c.Collector.ConfigFiles...)
 	out = append(out, c.Vector.ConfigFiles...)
-	return append(out, c.FluentBit.ConfigFiles...)
+	out = append(out, c.FluentBit.ConfigFiles...)
+	for _, o := range c.Evidence.OpenSearch {
+		out = append(out, o.CAFile)
+	}
+	return append(out, os.Getenv("SSL_CERT_FILE"))
 }
 
 // RefuseInput is an error when writing path would replace one of the inputs, however either is
