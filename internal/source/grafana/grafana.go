@@ -143,7 +143,7 @@ func (c *Client) Read(ctx context.Context) (Result, error) {
 			res.Gaps = append(res.Gaps, Gap{Org: org, Origin: "datasources", Reason: err.Error(), Quiet: fetch.Quiet(err), Outage: fetch.Unanswered(err)})
 			continue // without datasources no query can be attributed; everything in this org is a gap
 		}
-		r.datasourceSettings()
+		r.datasourceSettings(ctx)
 		r.dashboards(ctx)
 		r.libraryPanels(ctx)
 		r.alertRules(ctx)

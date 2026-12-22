@@ -31,7 +31,7 @@ func (r *orgReader) loadLibraries(ctx context.Context) {
 		for _, e := range resp.Result.Elements {
 			r.libraries[e.UID] = true
 			r.classicPanels("librarypanel:"+e.UID, []any{withoutLibraryRef(e.Model)})
-			r.links("librarypanel:"+e.UID, e.Model)
+			r.links(ctx, "librarypanel:"+e.UID, e.Model)
 		}
 		if len(resp.Result.Elements) == 0 || page*100 >= resp.Result.TotalCount {
 			return
@@ -78,7 +78,7 @@ func (r *orgReader) alertRules(ctx context.Context) {
 		if rule.Record != nil {
 			kind = "recordingrule"
 		}
-		r.links(kind+":"+rule.UID, rule.Annotations) // a runbook or a summary often links to the logs
+		r.links(ctx, kind+":"+rule.UID, rule.Annotations) // a runbook or a summary often links to the logs
 		for i, d := range rule.Data {
 			if d.DatasourceUID == "__expr__" || d.DatasourceUID == "-100" {
 				continue // server-side expressions do not read logs
@@ -128,11 +128,16 @@ func (r *orgReader) shortURLs(ctx context.Context) {
 			r.gap(origin, "bad path: %v", err)
 			continue
 		}
-		if drilldown {
-			r.drilldownLink(origin, u.Path, linkParams(u.RawQuery))
+		q, err := linkParams(u.RawQuery)
+		if err != nil {
+			r.gap(origin, "%v", err)
 			continue
 		}
-		found, why := r.exploreLink(origin, linkParams(u.RawQuery))
+		if drilldown {
+			r.drilldownLink(origin, u.Path, q)
+			continue
+		}
+		found, why := r.exploreLink(origin, q)
 		for _, err := range why {
 			r.gap(origin, "%v", err)
 		}
@@ -192,7 +197,7 @@ func (r *orgReader) correlations(ctx context.Context) {
 		}
 		for _, c := range resp.Correlations {
 			if c.Type != "" && c.Type != "query" {
-				r.links("correlation:"+c.UID, c.Config.Target) // a URL, which can open Explore
+				r.links(ctx, "correlation:"+c.UID, c.Config.Target) // a URL, which can open Explore
 				continue
 			}
 			ds, _ := r.resolve(c.TargetUID)

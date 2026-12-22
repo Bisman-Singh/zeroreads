@@ -72,8 +72,10 @@ func (r *orgReader) dashboards(ctx context.Context) {
 			}
 			if v == "v1" {
 				r.classicDashboard(name, d.Spec)
+				r.links(ctx, "dashboard:"+name, d.Spec)
 			} else {
 				r.v2Dashboard(name, d.Spec)
+				r.links(ctx, "dashboard:"+name, d.Spec)
 			}
 			parsed[name] = true
 		}
@@ -198,7 +200,6 @@ func (r *orgReader) classicDashboard(uid string, spec map[string]any) {
 	}
 	panels, _ := spec["panels"].([]any)
 	r.classicPanels(origin, panels)
-	r.links(origin, spec)
 }
 
 func (r *orgReader) classicPanels(origin string, panels []any) {
@@ -266,7 +267,6 @@ func (r *orgReader) v2Dashboard(uid string, spec map[string]any) {
 			r.addQuery(fmt.Sprintf("%s/annotation:%d", origin, i), ref, ds, expr, hasEnable && !enabled)
 		}
 	}
-	r.links(origin, spec)
 	elements, _ := spec["elements"].(map[string]any)
 	for key, e := range elements {
 		em, _ := e.(map[string]any)

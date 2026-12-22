@@ -1,7 +1,9 @@
 package grafana
 
 import (
+	"context"
 	"encoding/json"
+	"maps"
 	"regexp"
 	"slices"
 
@@ -27,15 +29,15 @@ type storedDatasource struct {
 // datasource read no lines: a link from a trace to metrics runs on a metrics datasource, one to profiles
 // on a profiles datasource, and an internal derived field or data link gives its text to the target in a
 // field Loki ignores.
-func (r *orgReader) datasourceSettings() {
+func (r *orgReader) datasourceSettings(ctx context.Context) {
 	for _, d := range r.settings {
 		r.traceLogs(d)
-		for name, raw := range d.jsonData {
+		for i, name := range slices.Sorted(maps.Keys(d.jsonData)) {
 			var v any
-			if name == "tracesToLogs" || name == "tracesToLogsV2" || json.Unmarshal(raw, &v) != nil {
+			if name == "tracesToLogs" || name == "tracesToLogsV2" || json.Unmarshal(d.jsonData[name], &v) != nil {
 				continue // the whole list decoded, so each part does
 			}
-			r.links("datasource:"+d.uid+"/"+name, v)
+			r.links(ctx, "datasource:"+d.uid+"/"+shortName(name, i), v)
 		}
 	}
 }

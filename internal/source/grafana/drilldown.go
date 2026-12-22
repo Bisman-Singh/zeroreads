@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -27,7 +26,8 @@ var strayPercent = regexp.MustCompile(`%(?:[0-9a-fA-F]{2})?`)
 
 // linkParams decodes a link's query as a browser does. url.ParseQuery drops a parameter that holds a
 // semicolon or a stray percent sign, and a filter lost from a link would change what it is taken to read.
-func linkParams(query string) url.Values {
+// A link with more parameters than the parser takes is an error.
+func linkParams(query string) (url.Values, error) {
 	query = strings.ReplaceAll(query, ";", "%3B")
 	query = strayPercent.ReplaceAllStringFunc(query, func(m string) string {
 		if m == "%" {
@@ -35,8 +35,11 @@ func linkParams(query string) url.Values {
 		}
 		return m
 	})
-	q, _ := url.ParseQuery(query) // nothing it refuses is left
-	return q
+	q, err := url.ParseQuery(query)
+	if err != nil {
+		return nil, errParams // only their number is left to refuse
+	}
+	return q, nil
 }
 
 // drilldownLink reads a Logs Drilldown link. The app builds its queries from the link's variables:
@@ -48,6 +51,8 @@ func (r *orgReader) drilldownLink(origin, path string, q url.Values) {
 		r.gap(origin, "%v", errDrilldown)
 	}
 }
+
+var errParams = errors.New("a link with too many parameters")
 
 var errDrilldown = errors.New("a Logs Drilldown link without a stream filter that can be read, so the streams it shows are unknown")
 
@@ -111,14 +116,15 @@ func drilldownMatchers(path string, filters []string) []string {
 		if f.op != "=" && f.op != "=~" {
 			continue
 		}
-		if !slices.Contains(keys, f.key) {
+		if len(byKey[f.key]) == 0 {
 			keys = append(keys, f.key)
 		}
 		byKey[f.key] = append(byKey[f.key], f)
 	}
 	var out []string
+	compared := brokenDownLabel(path)
 	for _, key := range keys {
-		if key == brokenDownLabel(path) && len(others) > 1 {
+		if key == compared && len(others) > 1 {
 			continue // the page compares the label's values, so it leaves the filters on it out
 		}
 		if m, ok := drilldownMatcher(key, byKey[key]); ok {
