@@ -102,7 +102,7 @@ func (e engine) print(b *strings.Builder, re *syntax.Regexp) error {
 	case syntax.OpStar, syntax.OpPlus, syntax.OpQuest, syntax.OpRepeat:
 		return e.repeat(b, re)
 	case syntax.OpConcat:
-		for _, s := range re.Sub {
+		for _, s := range joinRepeats(re.Sub) {
 			if err := e.print(b, s); err != nil {
 				return err
 			}
@@ -170,4 +170,81 @@ func (e engine) repeat(b *strings.Builder, re *syntax.Regexp) error {
 		b.WriteString("?")
 	}
 	return nil
+}
+
+// Go prints expr for Go's regexp, as the Collector's OTTL and the policy engine run it. Go matches
+// in linear time, but it follows every way a text can be shared between consecutive repetitions, so
+// those are joined here as for the other engines. An expression with nothing to join is returned as
+// it is.
+func Go(expr string) (string, error) {
+	re, err := syntax.Parse(expr, syntax.Perl)
+	if err != nil {
+		return "", err
+	}
+	if !joinAll(re) {
+		return expr, nil
+	}
+	return re.String(), nil
+}
+
+// joinAll joins repetitions in every concatenation of re, in place, and reports whether it joined any.
+func joinAll(re *syntax.Regexp) bool {
+	changed := false
+	for _, s := range re.Sub {
+		if joinAll(s) {
+			changed = true
+		}
+	}
+	if re.Op == syntax.OpConcat {
+		if j := joinRepeats(re.Sub); len(j) < len(re.Sub) {
+			re.Sub, changed = j, true
+		}
+	}
+	return changed
+}
+
+// maxCount is the largest repetition count Go's parser accepts, so a printed pattern stays one that
+// every engine and Go itself read.
+const maxCount = 1000
+
+// joinRepeats writes consecutive counted repetitions of the same one-character expression as one:
+// C{a,b}C{c,d} matches exactly what C{a+c,b+d} does. Inferred languages split a long length range
+// into such parts for Loki, and a backtracking engine such as Onigmo tries every way to share a
+// near-miss text between them.
+func joinRepeats(subs []*syntax.Regexp) []*syntax.Regexp {
+	var out []*syntax.Regexp
+	for _, s := range subs {
+		if n := len(out); n > 0 {
+			if j, ok := joined(out[n-1], s); ok {
+				out[n-1] = j
+				continue
+			}
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// joined is x followed by y as one repetition, when both are bounded counted repetitions of the same
+// one-character expression with the same greediness.
+func joined(x, y *syntax.Regexp) (*syntax.Regexp, bool) {
+	if x.Op != syntax.OpRepeat || y.Op != syntax.OpRepeat || x.Max < 0 || y.Max < 0 ||
+		x.Flags&syntax.NonGreedy != y.Flags&syntax.NonGreedy || !oneChar(x.Sub[0]) || !x.Sub[0].Equal(y.Sub[0]) {
+		return nil, false
+	}
+	if x.Max+y.Max > maxCount {
+		return nil, false
+	}
+	return &syntax.Regexp{Op: syntax.OpRepeat, Flags: x.Flags, Sub: x.Sub, Min: x.Min + y.Min, Max: x.Max + y.Max}, true
+}
+
+// oneChar reports whether re always matches exactly one character.
+func oneChar(re *syntax.Regexp) bool {
+	switch re.Op {
+	case syntax.OpCharClass, syntax.OpAnyChar, syntax.OpAnyCharNotNL:
+		return true
+	case syntax.OpLiteral:
+		return len(re.Rune) == 1
+	}
+	return false
 }

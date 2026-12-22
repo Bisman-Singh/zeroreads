@@ -68,7 +68,7 @@ func Policies(rules []Rule, dir string) ([]byte, []PolicySkip, error) {
 			ID: r.ID, Name: "zeroreads " + r.ID, Enabled: true,
 			Log: policyLog{Keep: keep, Match: []map[string]any{
 				{"resource_attribute": map[string]any{"path": []string{r.ScopeAttr}}, "equals": r.ScopeValue},
-				{"log_field": "body", "regex": r.Language},
+				{"log_field": "body", "regex": r.goPattern()},
 			}},
 		})
 		kept = append(kept, r)

@@ -12,6 +12,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/Bisman-Singh/zeroreads/internal/automaton"
+	"github.com/Bisman-Singh/zeroreads/internal/dialect"
 	"github.com/Bisman-Singh/zeroreads/internal/topology"
 )
 
@@ -159,7 +160,16 @@ func (r Rule) Condition() string {
 		guard = "IsMap(log.body) and "
 	}
 	return fmt.Sprintf(`resource.attributes[%s] == %s and %sIsMatch(%s, %s)`,
-		ottlString(r.ScopeAttr), ottlString(r.ScopeValue), guard, r.target(), ottlString(r.Language))
+		ottlString(r.ScopeAttr), ottlString(r.ScopeValue), guard, r.target(), ottlString(r.goPattern()))
+}
+
+// goPattern is the rule's language as Go's regexp runs it, with split length ranges joined.
+func (r Rule) goPattern() string {
+	p, err := dialect.Go(r.Language)
+	if err != nil {
+		return r.Language // unreachable: CheckRules refuses a language that does not parse
+	}
+	return p
 }
 
 // SampleThreshold returns T, 64 lowercase hex digits, such that a line is kept exactly when the
