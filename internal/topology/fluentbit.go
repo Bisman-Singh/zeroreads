@@ -16,10 +16,10 @@ type FluentBitConfig struct {
 }
 
 // LoadFluentBit merges Fluent Bit YAML files (later files win; lists are replaced). A configuration
-// with includes is refused: Fluent Bit adds the included files' pipelines to its own, which these
+// with includes, in any spelling, is refused: Fluent Bit adds the included files' pipelines to its own, which these
 // merge rules do not model.
 func LoadFluentBit(files ...[]byte) (*FluentBitConfig, error) {
-	merged, err := MergeFiles("fluent bit", files)
+	merged, err := MergeFluentBit(files)
 	if err != nil {
 		return nil, err
 	}
@@ -29,23 +29,86 @@ func LoadFluentBit(files ...[]byte) (*FluentBitConfig, error) {
 	}
 	p := asMap(merged["pipeline"])
 	c := &FluentBitConfig{}
-	for _, x := range asList(p["filters"]) {
-		c.Filters = append(c.Filters, lowerKeys(asMap(x)))
+	for i, x := range asList(p["filters"]) {
+		f, err := foldKeys(asMap(x))
+		if err != nil {
+			return nil, fmt.Errorf("topology: fluent bit filter %d: %w", i, err)
+		}
+		c.Filters = append(c.Filters, f)
 	}
-	for _, x := range asList(p["outputs"]) {
-		c.Outputs = append(c.Outputs, lowerKeys(asMap(x)))
+	for i, x := range asList(p["outputs"]) {
+		o, err := foldKeys(asMap(x))
+		var procs map[string]any
+		if err == nil {
+			procs, err = foldKeys(asMap(o["processors"]))
+		}
+		if err != nil {
+			return nil, fmt.Errorf("topology: fluent bit output %d: %w", i, err)
+		}
+		if _, ok := o["processors"]; ok {
+			o["processors"] = procs
+		}
+		c.Outputs = append(c.Outputs, o)
 	}
 	return c, nil
 }
 
-// lowerKeys lower-cases a plugin's property names: Fluent Bit reads them case-insensitively, so
-// Match and match are the same property.
-func lowerKeys(m map[string]any) map[string]any {
-	out := make(map[string]any, len(m))
-	for k, v := range m {
-		out[strings.ToLower(k)] = v
+// MergeFluentBit merges Fluent Bit YAML files like MergeFiles, with the section names zeroreads reads
+// spelled in lower case first: Fluent Bit matches them case-insensitively, so Pipeline is pipeline.
+func MergeFluentBit(files [][]byte) (map[string]any, error) {
+	return mergeFiles("fluent bit", files, func(m map[string]any) error {
+		if err := foldNames(m, "includes", "pipeline"); err != nil {
+			return err
+		}
+		return foldNames(asMap(m["pipeline"]), "inputs", "filters", "outputs")
+	})
+}
+
+// foldNames renames each key of m that equals one of names ignoring case to that name.
+func foldNames(m map[string]any, names ...string) error {
+	for _, name := range names {
+		var found []string
+		for k := range m {
+			if strings.EqualFold(k, name) {
+				found = append(found, k)
+			}
+		}
+		if err := oneSpelling(found); err != nil {
+			return err
+		}
+		if len(found) == 1 && found[0] != name {
+			m[name] = m[found[0]]
+			delete(m, found[0])
+		}
 	}
-	return out
+	return nil
+}
+
+// foldKeys lower-cases a map's keys: Fluent Bit reads plugin property names and processor groups
+// case-insensitively, so Match and match are the same property.
+func foldKeys(m map[string]any) (map[string]any, error) {
+	spellings := map[string][]string{}
+	for k := range m {
+		spellings[strings.ToLower(k)] = append(spellings[strings.ToLower(k)], k)
+	}
+	out := make(map[string]any, len(m))
+	for lower, found := range spellings {
+		if err := oneSpelling(found); err != nil {
+			return nil, err
+		}
+		out[lower] = m[found[0]]
+	}
+	return out, nil
+}
+
+// oneSpelling refuses two keys that differ only in case: Fluent Bit reads both, and one map key
+// cannot say which value is meant.
+func oneSpelling(found []string) error {
+	if len(found) < 2 {
+		return nil
+	}
+	sort.Strings(found)
+	return fmt.Errorf("%s are one name to Fluent Bit, which reads each of them; give it once", strings.Join(found, " and "))
 }
 
 func asList(v any) []any { l, _ := v.([]any); return l }

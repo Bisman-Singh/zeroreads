@@ -113,10 +113,18 @@ func (c *Config) check() error {
 // MergeFiles merges YAML configuration files in order, later files winning, as the runtime does
 // with several configuration flags.
 func MergeFiles(runtime string, files [][]byte) (map[string]any, error) {
+	return mergeFiles(runtime, files, func(map[string]any) error { return nil })
+}
+
+// mergeFiles is MergeFiles with each file's map passed through normalize before it is merged.
+func mergeFiles(runtime string, files [][]byte, normalize func(map[string]any) error) (map[string]any, error) {
 	merged := map[string]any{}
 	for i, f := range files {
 		var m map[string]any
 		if err := yaml.Unmarshal(f, &m); err != nil {
+			return nil, fmt.Errorf("topology: %s file %d: %w", runtime, i, err)
+		}
+		if err := normalize(m); err != nil {
 			return nil, fmt.Errorf("topology: %s file %d: %w", runtime, i, err)
 		}
 		merged = mergeMaps(merged, m)

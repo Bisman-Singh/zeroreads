@@ -98,6 +98,10 @@ func FluentBit(files [][]byte, t FluentBitTarget, rules []Rule, mode Mode) ([]by
 	if err := t.checkArchive(files, rules, mode); err != nil {
 		return nil, err
 	}
+	// The rules go into the user's filter list whatever its section names are spelled with.
+	if cfg, err = topology.MergeFluentBit(files); err != nil {
+		return nil, err
+	}
 	pipeline := child(cfg, "pipeline")
 	filters, _ := pipeline["filters"].([]any)
 	pos, err := t.insertAt(filters)
