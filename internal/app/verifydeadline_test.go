@@ -148,8 +148,8 @@ func TestSlowGrafanaEndsAtTheDeadline(t *testing.T) {
 	}
 }
 
-// A read the deadline ended may have missed a reader, so no verdict says that gaps alone fail the rules,
-// even when the config accepts an unreadable query log.
+// A read the deadline ended may have missed a reader. The config can accept a query log that cannot be
+// read, not one that was read in part: verify could not look, and says so.
 func TestAnUnfinishedReadIsNotGapsOnly(t *testing.T) {
 	for _, stuck := range []bool{false, true} {
 		lk := queryLogLoki(t)
@@ -160,11 +160,36 @@ func TestAnUnfinishedReadIsNotGapsOnly(t *testing.T) {
 		c.Policy.Acknowledge = append(c.Policy.Acknowledge, "querylog-unreadable")
 		c.Evaluation.Deadline.Duration = 5 * time.Second
 		res := timedVerify(t, c, rf)
-		if len(res.Violations) != len(rf.Rules) || len(res.Unchecked) != 0 {
+		want := 0
+		if stuck {
+			want = 1
+		}
+		if len(res.Violations) != len(rf.Rules) || len(res.Unchecked) != want {
 			t.Fatalf("stuck %v: violations %v, unchecked %q", stuck, res.Violations, res.Unchecked)
 		}
 		if res.GapsOnly == stuck {
 			t.Errorf("stuck %v: GapsOnly is %v", stuck, res.GapsOnly)
+		}
+	}
+}
+
+// Acknowledging every gap does not make a read the deadline cut short a passed check, and a reader found
+// elsewhere still fails its rule.
+func TestAnAcknowledgedReadCutShortFailsTheCheck(t *testing.T) {
+	for _, stored := range []string{"", heartbeats} {
+		lk := stuckRead(t, queryLogLoki(t), 0)
+		grafana := grafanaAnswering(t, lk.URL, nil)
+		if stored != "" {
+			grafana = grafanaAlert(t, lk.URL, stored)
+		}
+		c, rf := deadlineSetup(t, lk.URL, grafana.URL, 2*time.Second)
+		c.Policy.Acknowledge = append(c.Policy.Acknowledge, "querylog-unreadable")
+		res := timedVerify(t, c, rf)
+		if len(res.Unchecked) != 1 || !strings.Contains(res.Unchecked[0], "evaluation.deadline of 2s ended the reading") || !strings.Contains(res.Unchecked[0], "policy.acknowledge does not cover a read that was cut short") {
+			t.Errorf("unchecked %q", res.Unchecked)
+		}
+		if v := violations(res); (stored != "") != (len(v) == 1) {
+			t.Errorf("stored %q: violations %v", stored, v)
 		}
 	}
 }

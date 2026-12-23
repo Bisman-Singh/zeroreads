@@ -365,7 +365,7 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 	ev := &evaluation{ctx: decisions}
 	rep := &Report{}
 	queries, scoped, gaps := c.evidence(reading, now, rf.services(), rep)
-	readToEnd := reading.Err() == nil
+	cutShort := reading.Err() != nil
 	topoGaps, err := c.topologyGaps(rep)
 	if err != nil {
 		return nil, err
@@ -382,7 +382,7 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 		}
 	}
 	text := &disclosure{show: c.Output.ShowText}
-	res.Unchecked = c.unacknowledged(outages, text)
+	res.Unchecked = c.unread(cutShort, c.unacknowledged(outages, text))
 	forEveryRule := c.unacknowledged(missing, text)
 	gapCount, gapsOnly := len(forEveryRule), true
 	forEveryRule = append(forEveryRule, c.drainChanges(rf)...)
@@ -440,9 +440,19 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 	if len(ev.undecided) > 0 {
 		res.Unchecked = append(res.Unchecked, ev.report(c.deadline(), text))
 	}
-	res.GapsOnly = gapsOnly && gapCount > 0 && len(forEveryRule) == gapCount && len(rf.Rules) > 0 && len(res.Unchecked) == 0 && readToEnd
+	res.GapsOnly = gapsOnly && gapCount > 0 && len(forEveryRule) == gapCount && len(rf.Rules) > 0 && len(res.Unchecked) == 0
 	res.TextHidden = text.hidden
 	return res, nil
+}
+
+// unread is what could not be checked, never nothing when the deadline cut the reading short: what was left
+// can hold a reader, whatever policy.acknowledge accepts.
+func (c *Config) unread(cutShort bool, unchecked []string) []string {
+	if !cutShort || len(unchecked) > 0 {
+		return unchecked
+	}
+	return []string{fmt.Sprintf("evaluation.deadline of %s ended the reading of the evidence before it was complete, and policy.acknowledge does not cover a read that was cut short: "+
+		"set a longer deadline, below the time limit of the job that runs this, or shorten evidence.window, which then says less", c.deadline())}
 }
 
 // errorPattern is policy.error_pattern, or the default when it is unset.
