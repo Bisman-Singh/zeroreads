@@ -5,12 +5,12 @@ Guidance for anyone changing this repository, people and coding agents alike.
 ## What it is
 
 A Go CLI (plus a Helm chart and a GitHub Action) that decides which log lines nobody reads, proves it
-from usage evidence, and writes pipeline configuration that removes them. It is a safety tool first:
-a wrong "unread" removes logs someone needs.
+from usage evidence, and writes pipeline configuration that removes them. The report is the product, and
+removing lines is experimental. It is a safety tool first: a wrong "unread" removes logs someone needs.
 
 ## Stack
 
-- Go 1.27.3 (the exact version in `go.mod`), module `github.com/Bisman-Singh/zeroreads`.
+- Go 1.27.5 (the exact version in `go.mod`), module `github.com/Bisman-Singh/zeroreads`.
 - Evidence: Loki 3.7.8 (query log, ruler), Grafana 13.2.2, OpenSearch and Dashboards 3.8.0 (beta).
 - Enforcement: OpenTelemetry Collector contrib 0.161.0, Vector 0.58.0, Fluent Bit 5.1.2, policy-go 1.12.1.
 - Tests: unit tests, differential tests against the real runtimes in docker, and end-to-end tests on a
@@ -33,7 +33,7 @@ golangci-lint run --build-tags e2e,docker ./...   # v2.14.0 built with the modul
 go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
 gitleaks git --config .gitleaks.toml --redact .   # v8.30.1, every commit, as CI scans them
 ./scripts/check-runtimes.sh   # real Vector, Fluent Bit and Collector in docker
-./e2e/run.sh                  # everything on kind (about 90 minutes); REUSE=1 E2E_RUN=<regexp> for one suite;
+./e2e/run.sh                  # everything on kind (about 75 minutes); REUSE=1 E2E_RUN=<regexp> for one suite;
                               # E2E_CORPUS=1 also measures the public dashboard corpus (needs the internet)
 ./e2e/demo/run.sh             # after e2e/run.sh: the OpenTelemetry demo as a realistic workload (about an hour)
 ```

@@ -1,20 +1,31 @@
 image:
   repository: ghcr.io/bisman-singh/zeroreads
   tag: ""          # defaults to the chart appVersion
-  digest: ""       # sha256:... runs exactly the image a release published and signed, whatever the tag
+  digest: ""       # sha256:... runs exactly the image a release published and signed, whatever the tag.
+                   # Change it, or tag, in the same upgrade as the chart
   pullPolicy: IfNotPresent
 
-# How often enforced rules are re-checked. A failed Job (exit code 3) means a rule is no longer safe;
-# its logs list the reason and the revert.
-schedule: "*/15 * * * *"
+# How often enforced rules are re-checked. Removal is experimental. A failed Job with exit code 3 means
+# a rule is no longer safe or the deployed value is not what emit writes, and its logs say what to do.
+# Exit code 1 means the check could not run in full, for example because a source was unreachable. Nothing
+# is reverted, and readers in a source it could not read stay unchecked until it can.
+# Loki logs every query each run sends. In a test of an earlier build with 17 rules, one run added 6.3 MB,
+# which is about 150 MB a day at this default. A run more often than evidence.max_silence, 6 hours by
+# default, also keeps the query log from looking silent when nobody else queries Loki.
+schedule: "0 * * * *"
 concurrencyPolicy: Forbid
 successfulJobsHistoryLimit: 3
 failedJobsHistoryLimit: 5
 backoffLimit: 0
+# When Kubernetes stops the Job. Keep it a few minutes above evaluation.deadline in config, 10 minutes by
+# default, so verify ends by itself and says what it could not check. If you raise one, raise both.
 activeDeadlineSeconds: 900
 
-# config, rules, files and deployed are stored in a ConfigMap: keep credentials out of them and pass
-# them through env or envFrom instead, as the *_env settings and the pipelines' ${env:...} expect.
+# config, rules, files and deployed are stored in one ConfigMap: keep credentials out of them and pass
+# them through env or envFrom instead, as the *_env settings and the pipelines' ${env:...} expect. A
+# ConfigMap holds 1 MiB, and each enforced Collector rule adds about 11 kB to deployed. The chart refuses
+# values that are too large. Then leave deployed empty and run verify -deployed where you deploy the
+# pipeline config.
 
 # zeroreads.yaml, verbatim. Paths inside it must point under /etc/zeroreads.
 config: ""
@@ -22,8 +33,8 @@ config: ""
 rules: ""
 # Extra files placed next to the config, e.g. the collector configuration: {name: content}.
 files: {}
-# The pipeline config actually deployed, verbatim. When set, verify also fails if it is not exactly
-# what emit produces for the rules (a hand edit, or rules deployed from another rules.json).
+# The pipeline config actually deployed, verbatim. When set, verify also fails if it is not exactly what
+# this version's emit produces for the rules. A hand edit, another rules.json or an upgrade can cause that.
 deployed: ""
 
 # Environment for credentials referenced by *_env settings in the config.

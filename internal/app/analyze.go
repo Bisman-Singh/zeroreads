@@ -179,12 +179,16 @@ func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
 		return nil, err
 	}
 	gaps = append(gaps, topoGaps...)
+	acknowledged := c.Policy.Acknowledge
+	if rep.partRead != nil { // what was left out can hold a reader, whatever the policy accepts
+		acknowledged = slices.DeleteFunc(slices.Clone(acknowledged), func(key string) bool { return key == "querylog-unreadable" })
+	}
 	for i := range gaps {
-		gaps[i].Acknowledged = slices.Contains(c.Policy.Acknowledge, gaps[i].Key)
+		gaps[i].Acknowledged = slices.Contains(acknowledged, gaps[i].Key)
 	}
 	rep.Gaps = gaps
 
-	pol := analyze.Policy{Actions: c.Policy.Actions, SamplePercent: c.Policy.SamplePercent, Acknowledged: c.Policy.Acknowledge,
+	pol := analyze.Policy{Actions: c.Policy.Actions, SamplePercent: c.Policy.SamplePercent, Acknowledged: acknowledged,
 		Exempt: c.Policy.Exempt, ErrorPattern: c.errorPattern(), MinDailyBytes: c.Policy.MinDailyBytes}
 	if c.Runtime != "collector" {
 		var acts []string

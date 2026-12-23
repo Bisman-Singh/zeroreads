@@ -1,5 +1,5 @@
 name: zeroreads verify
-description: Fail the job when an enforced log reduction rule is no longer safe, and say why.
+description: Re-check experimental log removal rules. Exit 3 when one is no longer safe, 1 when the check could not run in full.
 inputs:
   config:
     description: Path to zeroreads.yaml in the workspace
@@ -10,5 +10,5 @@ inputs:
 runs:
   using: docker
   # The released image, not a build from source on every run. Kept equal to the chart's appVersion.
-  image: docker://ghcr.io/bisman-singh/zeroreads:0.1.2
+  image: docker://ghcr.io/bisman-singh/zeroreads:0.1.3
   args: ["verify", "-c", "${{ inputs.config }}", "-rules", "${{ inputs.rules }}"]
