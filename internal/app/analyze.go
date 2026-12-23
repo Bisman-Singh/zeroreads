@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Bisman-Singh/zeroreads/internal/analyze"
+	"github.com/Bisman-Singh/zeroreads/internal/emit"
 	"github.com/Bisman-Singh/zeroreads/internal/fetch"
 	"github.com/Bisman-Singh/zeroreads/internal/logql"
 	"github.com/Bisman-Singh/zeroreads/internal/pricing"
@@ -41,6 +43,10 @@ type Report struct {
 	RemovedPerDay   float64                  `json:"removed_bytes_per_day"`
 	// MonthlyCost is the saving per month at the operator's prices, 0 when none were given.
 	MonthlyCost float64 `json:"monthly_cost"`
+	// UpperBoundPerDay and UpperBoundMonthlyCost are the parts of RemovedPerDay and MonthlyCost that
+	// come from rules marked UpperBound: dedupe and rollup rules, which may remove much less.
+	UpperBoundPerDay      float64 `json:"upper_bound_bytes_per_day"`
+	UpperBoundMonthlyCost float64 `json:"upper_bound_monthly_cost"`
 	// DatedPerDay is what the acting rules with a fixed date removed per day while their lines were
 	// written. It does not recur, so RemovedPerDay and MonthlyCost leave it out.
 	DatedPerDay float64 `json:"dated_bytes_per_day"`
@@ -54,6 +60,8 @@ type Skipped struct {
 	Template string `json:"template"`
 	Samples  int    `json:"samples"`
 	Reason   string `json:"reason"`
+
+	timeout error // the measurement that timed out, when that is the reason
 }
 
 // EvidenceSummary says what usage evidence was read.
@@ -128,8 +136,6 @@ func (c *Config) volumeQuery(fn, service, field, language string, window time.Du
 
 // Analyze gathers every piece of evidence and decides.
 func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
-	decisions, cancel := c.decisions(ctx, time.Now())
-	defer cancel()
 	rep := &Report{GeneratedAt: now.UTC(), Window: c.Discovery.Window.String(), EvidenceWindow: c.Evidence.Window.String()}
 	v, err := templating.DrainVersion()
 	if err != nil {
@@ -141,6 +147,9 @@ func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
 		return nil, err
 	}
 	start := now.Add(-c.Discovery.Window.Duration)
+	if why := c.Scope.mismatch(); why != "" && removesByAttribute(c.Runtime) {
+		rep.Notes = append(rep.Notes, why+", then run analyze again: emit, verify and rewrite refuse these rules until then")
+	}
 
 	services := c.Scope.Services
 	if len(services) == 0 {
@@ -153,14 +162,18 @@ func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
 	rep.Services = services
 
 	var cands []analyze.Candidate
+	var slow patience
 	for _, svc := range services {
-		cs, skipped, notes, err := c.discover(ctx, lc, svc, start, now)
+		cs, skipped, notes, err := c.discover(ctx, lc, svc, start, now, &slow)
 		if err != nil {
 			return nil, fmt.Errorf("service %s: %w", svc, err)
 		}
 		cands = append(cands, cs...)
 		rep.Skipped = append(rep.Skipped, skipped...)
 		rep.Notes = append(rep.Notes, notes...)
+	}
+	if err := slow.none(); err != nil {
+		return nil, err
 	}
 
 	queries, scoped, gaps := c.evidence(ctx, now, services, rep)
@@ -194,6 +207,10 @@ func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
 		}
 		pol.Actions = acts
 	}
+	// The deadline bounds the decisions alone. Discovery and the evidence take as long as the logs are
+	// large, and past the deadline every query counts as a reader of every rule.
+	decisions, cancel := c.decisions(ctx, time.Now())
+	defer cancel()
 	recs, err := analyze.DecideContext(decisions, cands, queries, scoped, gaps, pol)
 	if err == nil {
 		err = c.decided(ctx, decisions, rep)
@@ -204,11 +221,25 @@ func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
 	if err := c.keepStreams(ctx, lc, recs, start, now); err != nil {
 		return nil, err
 	}
+	if err := c.keepDisjoint(ctx, recs, now); err != nil {
+		return nil, err
+	}
 	rep.Recommendations = recs
 	rep.Readers = summarizeReaders(recs)
 	rep.Pricing = pricing.Price{PerGB: c.Pricing.PerGB, PerMillionLines: c.Pricing.PerMillionLines, Currency: c.Pricing.Currency}
 	rep.total(now)
 	return rep, nil
+}
+
+// keepDisjoint blocks acting rules that can match the same lines as another. It has a deadline of its
+// own: one spent waiting for Loki would leave every pair unproven and block nearly all rules.
+func (c *Config) keepDisjoint(ctx context.Context, recs []analyze.Recommendation, now time.Time) error {
+	pairs, cancel := c.decisions(ctx, time.Now())
+	defer cancel()
+	if err := analyze.KeepDisjoint(pairs, recs, now); err != nil {
+		return err
+	}
+	return ctx.Err() // stopped: unproven pairs would mean nothing
 }
 
 // total adds up what the acting rules remove per day and month. A rule whose language holds a fixed
@@ -229,7 +260,12 @@ func (rep *Report) total(now time.Time) {
 		if r.Action == "sample" {
 			frac = float64(100-r.Keep) / 100
 		}
-		rep.MonthlyCost += rep.Pricing.Monthly(r.RemovedBytesPerDay, linesPerDay*frac)
+		cost := rep.Pricing.Monthly(r.RemovedBytesPerDay, linesPerDay*frac)
+		rep.MonthlyCost += cost
+		if r.UpperBound {
+			rep.UpperBoundPerDay += r.RemovedBytesPerDay
+			rep.UpperBoundMonthlyCost += cost
+		}
 	}
 }
 
@@ -239,15 +275,16 @@ const subWindows = 20
 
 // sample reads up to SampleLinesPerService lines of a service spread over the window: it counts
 // the lines in each slice first, gives each slice a share of the budget proportional to its count,
-// and reads each slice's share spread over sub-windows, so bursts neither waste nor exhaust it.
-func (c *Config) sample(ctx context.Context, lc *loki.Client, svc string, start, end time.Time) ([]loki.Entry, error) {
+// and reads each slice's share spread over sub-windows, so bursts neither waste nor exhaust it. It
+// also returns the time from the first to the last slice that holds a line.
+func (c *Config) sample(ctx context.Context, lc *loki.Client, svc string, start, end time.Time) ([]loki.Entry, time.Duration, error) {
 	slices := split(start, end, c.Discovery.Slices)
 	counts := make([]int, len(slices))
 	total := 0
 	for i, w := range slices {
 		v, err := c.scalar(ctx, lc, c.volumeQuery("count_over_time", svc, "", "", w.End.Sub(w.Start)), w.End)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		counts[i] = int(v)
 		total += int(v)
@@ -261,7 +298,7 @@ func (c *Config) sample(ctx context.Context, lc *loki.Client, svc string, start,
 		if share >= counts[i] {
 			all, err := lc.QueryRange(ctx, c.selector(svc), w.Start, w.End, loki.MaxLines)
 			if err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			out = append(out, all...)
 			continue
@@ -270,12 +307,30 @@ func (c *Config) sample(ctx context.Context, lc *loki.Client, svc string, start,
 		for _, sw := range split(w.Start, w.End, parts) {
 			part, err := lc.Sample(ctx, c.selector(svc), sw.Start, sw.End, (share+parts-1)/parts)
 			if err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			out = append(out, part...)
 		}
 	}
-	return out, nil
+	return out, logged(slices, counts), nil
+}
+
+// logged is the time from the start of the first window with a line to the end of the last.
+func logged(windows []Window, counts []int) time.Duration {
+	first, last := -1, -1
+	for i, n := range counts {
+		if n == 0 {
+			continue
+		}
+		if first < 0 {
+			first = i
+		}
+		last = i
+	}
+	if first < 0 {
+		return 0
+	}
+	return windows[last].End.Sub(windows[first].Start)
 }
 
 // split divides [start, end) into n consecutive windows; the last one ends exactly at end.
@@ -290,9 +345,9 @@ func split(start, end time.Time, n int) []Window {
 }
 
 // discover samples one service, templates it, infers languages and measures each exactly.
-func (c *Config) discover(ctx context.Context, lc *loki.Client, svc string, start, end time.Time) ([]analyze.Candidate, []Skipped, []string, error) {
+func (c *Config) discover(ctx context.Context, lc *loki.Client, svc string, start, end time.Time, slow *patience) ([]analyze.Candidate, []Skipped, []string, error) {
 	field := c.Scope.Structured[svc]
-	entries, err := c.sample(ctx, lc, svc, start, end)
+	entries, span, err := c.sample(ctx, lc, svc, start, end)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("sampling: %w", err)
 	}
@@ -317,19 +372,16 @@ func (c *Config) discover(ctx context.Context, lc *loki.Client, svc string, star
 		return nil, nil, nil, err
 	}
 	groups := map[string][]string{}
-	levelsBy := map[string]map[string]bool{}
+	levelsBy, errorsBy := setsBy{}, setsBy{}
 	for i, t := range tmpls {
 		groups[t] = append(groups[t], lines.texts[i])
-		if lines.levels[i] != "" {
-			if levelsBy[t] == nil {
-				levelsBy[t] = map[string]bool{}
-			}
-			levelsBy[t][lines.levels[i]] = true
-		}
+		levelsBy.add(t, lines.levels[i])
+		errorsBy.add(t, lines.errors[i])
 	}
-	m := measure{lc: lc, svc: svc, field: field, window: end.Sub(start), end: end, streamLabels: streamLabels}
+	m := measure{lc: lc, svc: svc, field: field, window: end.Sub(start), logged: span, end: end, streamLabels: streamLabels}
 	var cands []analyze.Candidate
 	var skipped []Skipped
+	unlevelled := 0.0
 	for _, tpl := range slices.Sorted(maps.Keys(groups)) {
 		cand, skip, err := c.candidate(ctx, m, tpl, groups[tpl], slices.Sorted(maps.Keys(levelsBy[tpl])))
 		switch {
@@ -337,19 +389,47 @@ func (c *Config) discover(ctx context.Context, lc *loki.Client, svc string, star
 			return nil, nil, nil, err
 		case skip != nil:
 			skipped = append(skipped, *skip)
+			if skip.timeout != nil {
+				if err := slow.timeout(skip.timeout); err != nil {
+					return nil, nil, nil, err
+				}
+			}
 		default:
+			cand.ErrorFields = slices.Sorted(maps.Keys(errorsBy[tpl]))
 			cands = append(cands, cand)
+			slow.answer()
+			unlevelled += cand.Unlevelled
 		}
+	}
+	if unlevelled > 0 {
+		notes = append(notes, fmt.Sprintf("%s: Loki stored %.0f of the lines rules were decided on without a level (no detected_level), "+
+			"so an error among them is known only by its text or from the sampled lines", svc, unlevelled))
 	}
 	return cands, skipped, notes, nil
 }
 
+// setsBy is a set of values per template.
+type setsBy map[string]map[string]bool
+
+// add puts v, unless it is empty, in template t's set.
+func (s setsBy) add(t, v string) {
+	if v == "" {
+		return
+	}
+	if s[t] == nil {
+		s[t] = map[string]bool{}
+	}
+	s[t][v] = true
+}
+
 // templatedLines are a service's sampled lines as drain templates them: the whole line, or the
-// templated field of a structured record, with the level each line carries (aligned by index).
+// templated field of a structured record, with the level each line carries and the name of a field
+// that holds an error on it (aligned by index).
 type templatedLines struct {
 	inputs       []templating.Input
 	texts        []string
 	levels       []string
+	errors       []string
 	unstructured int // records of a structured service without a string field: they get no rule
 }
 
@@ -360,6 +440,7 @@ func (c *Config) templatedTexts(entries []loki.Entry, field string) templatedLin
 			out.inputs = append(out.inputs, templating.Input{Body: e.Line})
 			out.texts = append(out.texts, e.Line)
 			out.levels = append(out.levels, c.levelOf(e, nil))
+			out.errors = append(out.errors, errorFieldOf(e, nil))
 			continue
 		}
 		var m map[string]any
@@ -375,28 +456,57 @@ func (c *Config) templatedTexts(entries []loki.Entry, field string) templatedLin
 		out.inputs = append(out.inputs, templating.Input{Fields: m})
 		out.texts = append(out.texts, v)
 		out.levels = append(out.levels, c.levelOf(e, m))
+		out.errors = append(out.errors, errorFieldOf(e, m))
 	}
 	return out
 }
 
-// levelOf reads a line's level from Loki's labels and structured metadata (dots become underscores
-// there) and, for structured records, from the record's own fields, where a number such as pino's 50
-// is read as its decimal text.
+// lokiName is a field's name as Loki stores it in a label or structured metadata: every character
+// that a label name cannot hold becomes an underscore.
+func lokiName(key string) string { return notLabel.ReplaceAllString(key, "_") }
+
+var notLabel = regexp.MustCompile(`[^a-zA-Z0-9_]`)
+
+// levelOf reads a line's level from Loki's labels and structured metadata and, for structured
+// records, from the record's own fields, where a number such as pino's 50 is read as its decimal text.
+// A line can carry several level fields: one at warning or above wins, as it does for the guard.
 func (c *Config) levelOf(e loki.Entry, record map[string]any) string {
+	first := ""
 	for _, k := range c.Scope.SeverityKeys {
-		if v := e.Labels[k]; v != "" {
-			return v
-		}
-		if v := e.Labels[strings.ReplaceAll(k, ".", "_")]; v != "" {
-			return v
-		}
-		switch v := record[k].(type) {
-		case string:
-			if v != "" {
+		for _, v := range valuesOf(k, e, record) {
+			if emit.SevereLevel(v) {
 				return v
 			}
-		case float64:
-			return strconv.FormatFloat(v, 'f', -1, 64)
+			first = cmp.Or(first, v)
+		}
+	}
+	for _, v := range valuesOf(emit.LetterKey, e, record) {
+		if emit.SevereLetterLevel(v) {
+			return v
+		}
+	}
+	return first
+}
+
+// valuesOf are the values of level field k on a line: its label, or the name Loki stores it under,
+// and a structured record's own field.
+func valuesOf(k string, e loki.Entry, record map[string]any) []string {
+	out := []string{e.Labels[k], e.Labels[lokiName(k)]}
+	switch v := record[k].(type) {
+	case string:
+		out = append(out, v)
+	case float64:
+		out = append(out, strconv.FormatFloat(v, 'f', -1, 64))
+	}
+	return slices.DeleteFunc(out, func(v string) bool { return v == "" })
+}
+
+// errorFieldOf names the field that holds an error on a line, in Loki's labels and structured
+// metadata or in a structured record's own fields, or "" when none does.
+func errorFieldOf(e loki.Entry, record map[string]any) string {
+	for _, k := range emit.DefaultErrorKeys() {
+		if emit.HoldsError(e.Labels[k]) || emit.HoldsError(e.Labels[lokiName(k)]) || emit.HoldsError(record[k]) {
+			return k
 		}
 	}
 	return ""
@@ -428,6 +538,7 @@ type measure struct {
 	lc           *loki.Client
 	svc, field   string
 	window       time.Duration
+	logged       time.Duration
 	end          time.Time
 	streamLabels map[string]bool
 }
@@ -452,29 +563,90 @@ func (c *Config) candidate(ctx context.Context, m measure, tpl string, samples, 
 		return analyze.Candidate{}, nil, fmt.Errorf("template %q: %w", tpl, err)
 	}
 	constant := !slices.ContainsFunc(lang.Positions, func(p rule.Position) bool { return p.Kind != "literal" })
-	lines, err := c.scalar(ctx, m.lc, c.volumeQuery("count_over_time", m.svc, m.field, lang.Regex, m.window), m.end)
+	lines, err := c.countByLevel(ctx, m, lang.Regex)
 	if err != nil {
-		return c.unmeasured(m, tpl, lang, err)
+		return c.unmeasured(ctx, m, tpl, lang, err)
 	}
 	bytes, err := c.scalar(ctx, m.lc, c.volumeQuery("bytes_over_time", m.svc, m.field, lang.Regex, m.window), m.end)
 	if err != nil {
-		return c.unmeasured(m, tpl, lang, err)
+		return c.unmeasured(ctx, m, tpl, lang, err)
 	}
 	return analyze.Candidate{
 		Service: m.svc, Scope: map[string]string{c.Scope.LokiLabel: m.svc}, Template: tpl, Language: lang.Regex,
 		Structured: m.field != "", Field: m.field, Constant: constant, Samples: lang.Samples,
-		Lines: lines, Bytes: bytes, Window: m.window, Severities: levels, StreamLabels: m.streamLabels,
+		Lines: lines.total, Bytes: bytes, Window: m.window, Logged: m.logged, Severities: levels, StreamLabels: m.streamLabels,
+		StoredSevere: lines.severe, LevelsUncounted: lines.uncounted, Unlevelled: lines.unlevelled,
 	}, nil, nil
+}
+
+// levelCount is how many of a rule's stored lines there are, and at which levels.
+type levelCount struct {
+	total      float64
+	severe     map[string]float64 // lines per level of warning or above, by field and value
+	unlevelled float64            // lines Loki holds without any level field
+	uncounted  string             // why the lines could not be counted per level
+}
+
+// levelLabels are the labels and structured metadata names a stored line's level can be in. Loki
+// itself writes detected_level, from the level fields and text it knows, unless discovery is off.
+func (c *Config) levelLabels() []string {
+	var out []string
+	for _, k := range c.Scope.SeverityKeys {
+		if n := lokiName(k); labelName.MatchString(n) && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// countByLevel counts a service's stored lines in language, all of them, per level field. Sampled
+// lines miss a rare error whose text is the same as an info line's; this count does not.
+func (c *Config) countByLevel(ctx context.Context, m measure, language string) (levelCount, error) {
+	labels := c.levelLabels()
+	counted := c.volumeQuery("count_over_time", m.svc, m.field, language, m.window)
+	if len(labels) == 0 {
+		n, err := c.scalar(ctx, m.lc, counted, m.end)
+		return levelCount{total: n}, err
+	}
+	series, err := m.lc.Instant(ctx, "sum by ("+strings.Join(labels, ", ")+") "+strings.TrimPrefix(counted, "sum"), m.end)
+	if errors.Is(err, loki.ErrSeriesLimit) {
+		out := levelCount{uncounted: fmt.Sprintf("Loki refused to count these lines by level, more than %s series: "+
+			"one of the fields %s holds something else than levels", cmp.Or(loki.SeriesLimit(err), "the allowed"), strings.Join(labels, ", "))}
+		out.total, err = c.scalar(ctx, m.lc, counted, m.end)
+		return out, err
+	}
+	if err != nil {
+		return levelCount{}, err
+	}
+	out := levelCount{severe: map[string]float64{}}
+	for _, s := range series {
+		out.total += s.Value
+		if len(s.Labels) == 0 {
+			out.unlevelled += s.Value
+		}
+		for _, l := range labels {
+			if v := s.Labels[l]; v != "" && emit.SevereLevel(v) {
+				out.severe[l+" "+v] += s.Value
+				break
+			}
+		}
+	}
+	return out, nil
 }
 
 // unmeasured is a template whose volume could not be measured. A query Loki cannot parse skips only
 // that template, with the reason: every check of a rule queries Loki with its language, so it could
-// never be checked, and the other templates are measured with queries of their own. Anything else
-// stops the analysis.
-func (c *Config) unmeasured(m measure, tpl string, lang rule.Language, err error) (analyze.Candidate, *Skipped, error) {
+// never be checked, and the other templates are measured with queries of their own. A query that timed
+// out skips its template too, since a rule needs its volume; patience says when that is Loki's failure.
+// Anything else stops the analysis.
+func (c *Config) unmeasured(ctx context.Context, m measure, tpl string, lang rule.Language, err error) (analyze.Candidate, *Skipped, error) {
 	if loki.Refused(err) {
 		return analyze.Candidate{}, &Skipped{Service: m.svc, Template: tpl, Samples: lang.Samples,
 			Reason: "Loki refused the query measuring its lines, so no rule over them can be checked: " + err.Error()}, nil
+	}
+	if loki.TimedOut(err) && ctx.Err() == nil {
+		return analyze.Candidate{}, &Skipped{Service: m.svc, Template: tpl, Samples: lang.Samples, timeout: err,
+			Reason: timedOutReason("the query measuring its lines", err) + ", so its volume is unknown and it gets no rule"}, nil
 	}
 	return analyze.Candidate{}, nil, fmt.Errorf("measuring %q: %w", tpl, err)
 }
@@ -514,27 +686,41 @@ func (c *Config) keepStreams(ctx context.Context, lc *loki.Client, recs []analyz
 		}
 		bySvc[r.Candidate.Service] = append(bySvc[r.Candidate.Service], i)
 	}
+	var slow patience
 	for _, svc := range svcs {
 		sc := streamCount{c: c, lc: lc, recs: recs, svc: svc, rng: rangeOf(now.Sub(start)), at: now,
 			labels: slices.Sorted(maps.Keys(recs[bySvc[svc][0]].Candidate.StreamLabels))}
 		err := sc.keep(ctx, bySvc[svc])
 		if errors.Is(err, loki.ErrSeriesLimit) {
-			blockUncounted(recs, bySvc[svc], svc, loki.SeriesLimit(err))
+			blockUncounted(recs, bySvc[svc], overSeriesLimit(svc, loki.SeriesLimit(err)))
 			continue
+		}
+		if loki.TimedOut(err) && ctx.Err() == nil {
+			blockUncounted(recs, bySvc[svc], timedOutReason("counting the streams of "+svc, err)+", "+unknownStreams)
+			if err = slow.timeout(err); err == nil {
+				continue
+			}
 		}
 		if err != nil {
 			return fmt.Errorf("counting streams of %s: %w", svc, err)
 		}
+		slow.answer()
 	}
 	return nil
 }
 
-// blockUncounted blocks every removing rule of a service whose streams Loki refused to count: one
-// stream per label set is more series than one query may hold.
-func blockUncounted(recs []analyze.Recommendation, idx []int, svc, limit string) {
-	limit = cmp.Or(limit, "the")
-	why := fmt.Sprintf("Loki refused to count the streams of %s: they are more than %s series its limits_config.max_query_series allows, "+
-		"so it is not known whether removing these lines would make some streams disappear; raise the limit above the number of streams", svc, limit)
+// unknownStreams is why a rule is blocked when its service's streams could not be counted.
+const unknownStreams = "so it is not known whether removing these lines would make some streams disappear"
+
+// overSeriesLimit says that Loki refused to count a service's streams: one stream per label set is more
+// series than one query may hold.
+func overSeriesLimit(svc, limit string) string {
+	return fmt.Sprintf("Loki refused to count the streams of %s: they are more than %s series its limits_config.max_query_series allows, "+
+		unknownStreams+"; raise the limit above the number of streams", svc, cmp.Or(limit, "the"))
+}
+
+// blockUncounted blocks every removing rule of a service whose streams could not be counted.
+func blockUncounted(recs []analyze.Recommendation, idx []int, why string) {
 	for _, i := range idx {
 		if removes(recs[i].Action) {
 			blockRemoval(&recs[i], why)
@@ -724,7 +910,7 @@ func (c *Config) queryLogEvidence(ctx context.Context, from, now time.Time, rep 
 	if err != nil {
 		return nil, []analyze.Gap{queryLogUnread("querylog-unreadable", err)}
 	}
-	ql := &loki.QueryLog{Logs: logs, Selector: c.Evidence.QueryLog.Selector, Silence: maxQueryLogSilence}
+	ql := &loki.QueryLog{Logs: logs, Selector: c.Evidence.QueryLog.Selector, Silence: min(c.maxSilence(), maxSilenceProbe)}
 	gaps := c.proveQueryLog(ctx, ql, target, rep)
 	res, err := ql.Read(ctx, from, now)
 	if err != nil {
@@ -751,7 +937,7 @@ func (c *Config) queryLogEvidence(ctx context.Context, from, now time.Time, rep 
 		gaps = append(gaps, queryLogGap("querylog-window",
 			fmt.Sprintf("the query log starts at %s, after the evidence window start %s", res.Oldest.UTC().Format(time.RFC3339), from.UTC().Format(time.RFC3339))))
 	}
-	if g, ok := silenceGap(res.Silences); ok {
+	if g, ok := silenceGap(res.Silences, c.maxSilence()); ok {
 		gaps = append(gaps, g)
 	}
 	var qs []analyze.UsageQuery
@@ -761,17 +947,17 @@ func (c *Config) queryLogEvidence(ctx context.Context, from, now time.Time, rep 
 	return qs, gaps
 }
 
-// maxQueryLogSilence is the longest stretch inside the evidence window that the query log may go
-// without a line. A Loki in use logs queries all day: dashboards, alert rules, the chart's verify
-// every 15 minutes. A longer silence means the log was not written or not collected, and a reader
-// that ran only then is unknown. Six hours lets a quiet night pass and catches a lost working day.
-const maxQueryLogSilence = 6 * time.Hour
+// maxSilenceProbe is the shortest silence the read looks for when evidence.max_silence is longer. Loki
+// counts lines in steps of half of it, and refuses a range longer than its query length limit.
+const maxSilenceProbe = 48 * time.Hour
 
-// silenceGap is the gap for the query log's silent stretches longer than maxQueryLogSilence.
-func silenceGap(silences []loki.Silence) (analyze.Gap, bool) {
+// silenceGap is the gap for the query log's silent stretches longer than limit, evidence.max_silence.
+// A silence does not say why: nobody queried, or the log was not written or not collected, and a
+// reader that ran only then is unknown.
+func silenceGap(silences []loki.Silence, limit time.Duration) (analyze.Gap, bool) {
 	var long []loki.Silence
 	for _, s := range silences {
-		if s.End.Sub(s.Start) > maxQueryLogSilence {
+		if s.End.Sub(s.Start) > limit {
 			long = append(long, s)
 		}
 	}
@@ -779,12 +965,13 @@ func silenceGap(silences []loki.Silence) (analyze.Gap, bool) {
 		return analyze.Gap{}, false
 	}
 	longest := slices.MaxFunc(long, func(a, b loki.Silence) int { return cmp.Compare(a.End.Sub(a.Start), b.End.Sub(b.Start)) })
-	why := fmt.Sprintf("the query log has no line from %s to %s (%s)", longest.Start.Format(time.RFC3339), longest.End.Format(time.RFC3339),
-		longest.End.Sub(longest.Start).Round(time.Minute))
+	why := fmt.Sprintf("the query log has no line from %s to %s (%s, longer than evidence.max_silence of %s)", longest.Start.Format(time.RFC3339), longest.End.Format(time.RFC3339),
+		longest.End.Sub(longest.Start).Round(time.Minute), limit)
 	if len(long) > 1 {
-		why += fmt.Sprintf(", and %d more stretches longer than %s", len(long)-1, maxQueryLogSilence)
+		why += fmt.Sprintf(", and %d more such stretches", len(long)-1)
 	}
-	return queryLogGap("querylog-silent", why+": queries run then are unknown"), true
+	return queryLogGap("querylog-silent", why+": queries run then are unknown. "+
+		"A scheduled query, such as verify's own, keeps the log from looking silent"), true
 }
 
 // proveQueryLog sends a marker query, tail and pattern request and waits for each in the query log.
@@ -900,7 +1087,8 @@ func (c *Config) readGrafana(ctx context.Context, g GrafanaConfig, rep *Report) 
 // that object, with its Grafana and org. A gap about a whole kind in one org (every alert rule, the
 // dashboards) names the kind, the Grafana and the org. The two that are limits of the credentials or the
 // API for a whole Grafana, organisations that cannot be listed and other users' query history, name the
-// kind and the Grafana.
+// kind and the Grafana. A kind says one condition: what is acknowledged for good, such as other users'
+// query history or a listed object that does not decode, never covers a request that failed.
 func grafanaGapKey(grafanaURL string, g grafana.Gap) string {
 	kind, _, object := strings.Cut(g.Origin, ":")
 	kind, _, _ = strings.Cut(kind, "/")

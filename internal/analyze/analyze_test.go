@@ -389,7 +389,7 @@ const jsonLevels = `(?i)"(?:level|lvl|severity|loglevel|log\.level)"\s*:\s*"?(?:
 // act carries a line the guard would keep, so enforcement removes what shadow mode measured. And both
 // know every level below, so neither can lose one.
 func TestDefaultPatternCoversTheLineGuard(t *testing.T) {
-	const limit = 5 * automaton.DefaultLimit // the whole-pattern proof needs more states than one rule's check gets
+	const limit = 20 * automaton.DefaultLimit // the whole-pattern proof needs more states than one rule's check gets
 	ok, w, err := automaton.Subset(automaton.MustCompile(emit.SevereLinePattern), automaton.MustCompile(DefaultErrorPattern), limit)
 	if err != nil || !ok {
 		t.Fatalf("subset %v, err %v: %q matches the line guard and not the default error pattern", ok, err, w)

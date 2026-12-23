@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -34,8 +35,20 @@ type Candidate struct {
 	Lines  float64
 	Bytes  float64
 	Window time.Duration
+	// Logged is the time from the first to the last part of Window in which the service logged.
+	Logged time.Duration
 	// Severities seen on sampled lines (from the pipeline or backend metadata).
 	Severities []string
+	// ErrorFields are the fields beside the text, such as error or exception, that hold an error on a
+	// sampled line.
+	ErrorFields []string `json:",omitempty"`
+	// StoredSevere is how many of Lines the backend holds per level of warning or above, such as
+	// "detected_level error". It counts every line, where Severities knows only the sampled ones.
+	StoredSevere map[string]float64 `json:",omitempty"`
+	// LevelsUncounted is why Lines could not be counted per level, or "".
+	LevelsUncounted string `json:",omitempty"`
+	// Unlevelled is how many of Lines the backend holds without any level.
+	Unlevelled float64 `json:",omitempty"`
 	// StreamLabels are the index label names of the service's streams in the backend; a counting
 	// query grouped by any other label cannot be rewritten for a rollup.
 	StreamLabels map[string]bool
@@ -109,14 +122,15 @@ type Policy struct {
 var severe = regexp.MustCompile(emit.SeverePattern)
 
 // DefaultErrorPattern flags any language that can contain an error-like word, a level of warning or
-// above in any common spelling, or a klog or Telegraf level prefix. Plain-text levels come as words
-// such as WARNING, SEVERE and CRITICAL; as short tokens: WRN ERR FTL PNC from zerolog and Serilog,
-// ERRO FATA PANI from logrus, EROR CRIT from log15, DPANIC from zap, fail and crit from .NET; or as a
-// prefix letter: klog and glog W1221 10:02:11, Telegraf W! and E!. A JSON body's numeric level counts
-// too, as emit.SevereJSONLevel reads it. Every line emit.SevereLinePattern matches also matches it, so
-// the runtime guard never stops a rule decided with it.
-const DefaultErrorPattern = `(?i)(?:\b|_)(?:err|error|errors|eror|erro|warn|warning|wrn|fatal|fata|ftl|crit|critical|panic|pani|pnc|dpanic|severe|exception|fail|failed|failure|denied|refused|timeout|timed out|unavailable|declined|emerg|emergency|alert)(?:\b|_)` +
-	`|\b[wef]\d{4} \d\d:\d\d:\d\d|\b[we]! |` + emit.SevereJSONLevel
+// above in any common spelling, or an exception or crash as emit.SevereNames lists them. Plain-text
+// levels come as words such as WARNING, SEVERE and CRITICAL; as short tokens: WRN ERR FTL PNC from
+// zerolog and Serilog, ERRO FATA PANI from logrus, EROR CRIT from log15, DPANIC from zap, fail and
+// crit from .NET; or as a prefix: klog and glog W1221 10:02:11, Telegraf W! and E!, [E], the kernel's
+// <3>. A colour code before any of them does not hide it. A JSON body's numeric level counts too, as
+// emit.SevereJSONLevel reads it. Every line emit.SevereLinePattern matches also matches it, so the
+// runtime guard never stops a rule decided with it.
+const DefaultErrorPattern = `(?i)` + emit.WordStart + `(?:(?:err|error|errors|eror|erro|warn|warning|wrn|fatal|fata|ftl|crit|critical|panic|pani|pnc|dpanic|severe|exception|fail|failed|failure|denied|refused|timeout|timed out|deadline[ _]exceeded|unavailable|declined|emerg|emergency|alert|` + emit.SevereNames + `)` + emit.WordEnd +
+	`|` + emit.SeverePrefix + `)|` + emit.SevereLetter + `|` + emit.SevereAnywhere
 
 // DefaultPolicy keeps every line recoverable as a count and never drops outright.
 func DefaultPolicy() Policy {
@@ -149,10 +163,14 @@ type Recommendation struct {
 	// Dated is the fixed date the language holds, or "": a rule that matches only lines of one date
 	// stops matching once it has passed, so its volume does not recur.
 	Dated string
+	// Overlaps is the acting rule that can match some of the same lines, or "". This rule was blocked
+	// for it, so no line is counted or removed twice.
+	Overlaps string `json:",omitempty"`
 	// Rewrites must be applied for a rollup to keep every reader's numbers.
 	Rewrites []Rewrite
-	// RemovedBytesPerDay is the measured bytes/day this action removes (0 for none). For dedupe it is
-	// an upper bound until shadow mode measures it.
+	// RemovedBytesPerDay is the measured bytes/day this action removes (0 for none). UpperBound marks
+	// it as the most the action could remove: dedupe and rollup keep a record per interval, and how
+	// many lines each record stands for is not measured here.
 	RemovedBytesPerDay float64
 	UpperBound         bool
 }
@@ -404,6 +422,15 @@ func (d *decision) blockers(rec Recommendation, c Candidate, lang *automaton.Pat
 			out = append(out, "sampled lines carry severity "+s)
 		}
 	}
+	for _, f := range c.ErrorFields {
+		out = append(out, "sampled lines carry an error in their field "+f)
+	}
+	for _, level := range slices.Sorted(maps.Keys(c.StoredSevere)) {
+		out = append(out, fmt.Sprintf("Loki holds %.0f of these lines at %s", c.StoredSevere[level], level))
+	}
+	if c.LevelsUncounted != "" {
+		out = append(out, c.LevelsUncounted)
+	}
 	if d.exemptIDs[rec.ID] {
 		out = append(out, "exempt by policy")
 	}
@@ -462,6 +489,7 @@ func (d *decision) chooseAction(rec *Recommendation, c Candidate, perDay float64
 	switch rec.Action {
 	case "rollup":
 		rec.RemovedBytesPerDay = perDay
+		rec.UpperBound = true
 		rec.Rewrites = uniqueRewrites(rec.Readers)
 	case "archive", "aggregate", "drop":
 		rec.RemovedBytesPerDay = perDay // an archived line leaves Loki; the archive keeps it elsewhere
@@ -559,7 +587,7 @@ func combineRewrite(recs []Recommendation, sq storedQuery, idx []int, languages 
 	lost := false
 	for _, i := range idx {
 		if err != nil || !res.Changed || !proven(nq, recs[i].ID, recs[i].Candidate, languages) {
-			recs[i].Action, recs[i].RemovedBytesPerDay, recs[i].Rewrites = "none", 0, nil
+			recs[i].Action, recs[i].RemovedBytesPerDay, recs[i].UpperBound, recs[i].Rewrites = "none", 0, false, nil
 			recs[i].Blockers = append(recs[i].Blockers, "a stored query reading these lines also reads another rolled-up rule, and the combined rewrite could not be proven")
 			lost = true
 			continue

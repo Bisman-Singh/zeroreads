@@ -78,19 +78,24 @@ func vrlString(s string) string {
 }
 
 func (t VectorTarget) severityPaths() []string {
+	return withDefaults(t.beside(DefaultSeverityKeys()), t.SeverityPaths, sameString)
+}
+
+// beside are the VRL paths of keys at the top level and beside every structured field.
+func (t VectorTarget) beside(keys []string) []string {
 	parents := []string{""}
 	for _, svc := range slices.Sorted(maps.Keys(t.FieldPaths)) {
 		if p := vrlParent(t.FieldPaths[svc]); p != "" {
 			parents = append(parents, p)
 		}
 	}
-	var defaults []string
+	var out []string
 	for _, parent := range parents {
-		for _, k := range defaultSeverityKeys() {
-			defaults = append(defaults, parent+"."+vrlField(k))
+		for _, k := range keys {
+			out = append(out, parent+"."+vrlField(k))
 		}
 	}
-	return withDefaults(defaults, t.SeverityPaths, sameString)
+	return withDefaults(out, nil, sameString)
 }
 
 // vrlParent is a VRL path without its last segment, or "" for a path of one segment. A dot inside a
@@ -216,7 +221,7 @@ func vectorNamesFree(transforms, sinks map[string]any) error {
 }
 
 // tagProgram is the VRL that tags each event with at most one rule (rules are disjoint) and its byte
-// length. An event whose level field or text says warning or worse is never tagged, so it is neither
+// length. An event whose level field, error field or text says warning or worse is never tagged, so it is neither
 // measured nor removed.
 func (t VectorTarget) tagProgram(rules []Rule, mode Mode) (string, error) {
 	severe, err := dialect.Rust(SeverePattern)
@@ -228,11 +233,17 @@ func (t VectorTarget) tagProgram(rules []Rule, mode Mode) (string, error) {
 		return "", err
 	}
 	var tag strings.Builder
-	tag.WriteString("zeroreads_severe = is_integer(.severity_number) && int!(.severity_number) >= 13\n")
+	tag.WriteString("zeroreads_severe = false\n")
+	for _, p := range t.beside([]string{"severity_number"}) {
+		fmt.Fprintf(&tag, "if is_integer(%s) && int!(%s) >= 13 { zeroreads_severe = true }\n", p, p)
+	}
 	for _, p := range t.severityPaths() {
 		fmt.Fprintf(&tag, "if is_string(%s) && match(string!(%s), r'%s') { zeroreads_severe = true }\n", p, p, severe)
 		// A numeric level, such as pino's 50, is checked as its decimal text.
 		fmt.Fprintf(&tag, "if (is_integer(%s) || is_float(%s)) && match(to_string!(%s), r'%s') { zeroreads_severe = true }\n", p, p, p, severe)
+	}
+	if err := t.fieldGuards(&tag); err != nil {
+		return "", err
 	}
 	tag.WriteString("if !zeroreads_severe {\n")
 	for i, r := range rules {
@@ -259,6 +270,28 @@ func (t VectorTarget) tagProgram(rules []Rule, mode Mode) (string, error) {
 	}
 	tag.WriteString("}\n")
 	return tag.String(), nil
+}
+
+// fieldGuards writes the checks of the fields that are no plain level: MongoDB's letter, unless s is
+// configured as a level field, and the error fields, where anything but a value for no error counts.
+func (t VectorTarget) fieldGuards(tag *strings.Builder) error {
+	letter, err := dialect.Rust(severeLetter)
+	if err != nil {
+		return err
+	}
+	none, err := dialect.Rust(noErrorValue)
+	if err != nil {
+		return err
+	}
+	for _, p := range t.beside([]string{LetterKey}) {
+		if !slices.Contains(t.SeverityPaths, p) {
+			fmt.Fprintf(tag, "if is_string(%s) && match(string!(%s), r'%s') { zeroreads_severe = true }\n", p, p, letter)
+		}
+	}
+	for _, p := range t.beside(DefaultErrorKeys()) {
+		fmt.Fprintf(tag, "if exists(%s) && !match(to_string(%s) ?? encode_json(%s), r'%s') { zeroreads_severe = true }\n", p, p, p, none)
+	}
+	return nil
 }
 
 // addMeasurement adds the per-rule counters and the sink that receives them.

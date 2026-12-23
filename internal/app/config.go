@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/Bisman-Singh/zeroreads/internal/emit"
 	"github.com/Bisman-Singh/zeroreads/internal/source/grafana"
 
 	"go.yaml.in/yaml/v3"
@@ -41,15 +42,29 @@ type Config struct {
 
 // EvaluationConfig bounds the decisions of one run.
 type EvaluationConfig struct {
-	// Deadline is how long after the command starts zeroreads stops deciding which queries read which
-	// rules. The default fits inside the chart's 15-minute Job deadline with time to report. Past it,
-	// analyze counts every query not yet decided as a reader, and verify exits 1 naming them.
+	// Deadline is when zeroreads stops deciding which queries read which rules. Verify counts it from
+	// its start, so the default fits inside the chart's 15-minute Job deadline with time to report;
+	// past it, verify exits 1 naming the queries not yet decided. Analyze counts it from its first
+	// decision, after discovery and the evidence; past it, every query not yet decided is a reader.
 	Deadline Duration `yaml:"deadline"`
 }
 
-// defaultDeadline is counted from the start of a run, reading the evidence included, so it leaves
+// defaultDeadline is counted from the start of verify, reading the evidence included, so it leaves
 // five minutes of the chart's 15-minute activeDeadlineSeconds to report.
 const defaultDeadline = 10 * time.Minute
+
+// defaultMaxSilence catches a lost working day. A quiet night can last longer: where nothing queries
+// Loki or OpenSearch then, neither people nor alert rules nor a scheduled verify, it is a gap too.
+const defaultMaxSilence = 6 * time.Hour
+
+// minMaxSilence is the shortest evidence.max_silence: below it, the time between two batches of a log
+// that is being collected would be a gap.
+const minMaxSilence = time.Minute
+
+// maxSilence is evidence.max_silence, or its default in a config that was not loaded.
+func (c *Config) maxSilence() time.Duration {
+	return cmp.Or(c.Evidence.MaxSilence.Duration, defaultMaxSilence)
+}
 
 // deadline is evaluation.deadline, or its default in a config that was not loaded.
 func (c *Config) deadline() time.Duration {
@@ -77,7 +92,8 @@ type LokiConfig struct {
 	BearerTokenEnv string `yaml:"bearer_token_env"`
 }
 
-// ScopeConfig says how a rule's scope is named in the pipeline and in Loki.
+// ScopeConfig says how a rule's scope is named in the pipeline and in Loki. OTelAttribute and LokiLabel
+// must name the same thing: readers are judged by the label, and lines are removed by the attribute.
 type ScopeConfig struct {
 	OTelAttribute string   `yaml:"otel_attribute"` // e.g. service.name
 	LokiLabel     string   `yaml:"loki_label"`     // e.g. service_name
@@ -88,6 +104,9 @@ type ScopeConfig struct {
 	// SeverityKeys are the fields that carry a line's level in Loki (labels, structured metadata) and
 	// in structured records. Sampled lines at warning or above there block their template's rule.
 	SeverityKeys []string `yaml:"severity_keys"`
+
+	// unset names otel_attribute or loki_label when it was left to its default and the other was not.
+	unset string
 }
 
 // DiscoveryConfig bounds template discovery and volume measurement.
@@ -109,10 +128,15 @@ type DrainConfig struct {
 
 // EvidenceConfig lists every usage source.
 type EvidenceConfig struct {
-	Window   Duration        `yaml:"window"`
-	QueryLog QueryLogConfig  `yaml:"query_log"`
-	Ruler    bool            `yaml:"ruler"`
-	Grafana  []GrafanaConfig `yaml:"grafana"`
+	Window Duration `yaml:"window"`
+	// MaxSilence is the longest stretch inside the window that the query log may go without a line,
+	// or an OpenSearch audit log without a request. A longer one is a gap: nobody queried, or the log
+	// was not written or not collected, and it cannot say which. Raise it where nobody queries for
+	// longer than that, such as at night.
+	MaxSilence Duration        `yaml:"max_silence"`
+	QueryLog   QueryLogConfig  `yaml:"query_log"`
+	Ruler      bool            `yaml:"ruler"`
+	Grafana    []GrafanaConfig `yaml:"grafana"`
 	// OpenSearch clusters that receive the analysed logs, referenced by sinks.
 	OpenSearch []OpenSearchConfig `yaml:"opensearch"`
 }
@@ -291,14 +315,9 @@ func LoadConfig(path string) (*Config, error) {
 }
 
 func (c *Config) defaults() {
-	if c.Scope.OTelAttribute == "" {
-		c.Scope.OTelAttribute = "service.name"
-	}
-	if c.Scope.LokiLabel == "" {
-		c.Scope.LokiLabel = "service_name"
-	}
+	c.Scope.defaults()
 	// Configured level fields add to the defaults: an empty or partial list must never hide a level.
-	for _, k := range []string{"level", "severity", "severity_text", "detected_level", "lvl", "loglevel", "log.level"} {
+	for _, k := range emit.DefaultSeverityKeys() {
 		if !slices.Contains(c.Scope.SeverityKeys, k) {
 			c.Scope.SeverityKeys = append(c.Scope.SeverityKeys, k)
 		}
@@ -317,6 +336,9 @@ func (c *Config) defaults() {
 	}
 	if c.Evidence.Window.Duration == 0 {
 		c.Evidence.Window.Duration = 30 * 24 * time.Hour
+	}
+	if c.Evidence.MaxSilence.Duration == 0 {
+		c.Evidence.MaxSilence.Duration = defaultMaxSilence
 	}
 	if c.Evaluation.Deadline.Duration == 0 {
 		c.Evaluation.Deadline.Duration = defaultDeadline
@@ -443,6 +465,13 @@ func (c *Config) validateScope() error {
 	if !labelName.MatchString(c.Scope.LokiLabel) {
 		return fmt.Errorf("scope.loki_label %q is not a Loki label name", c.Scope.LokiLabel)
 	}
+	listed := map[string]bool{}
+	for _, svc := range c.Scope.Services {
+		if listed[svc] {
+			return fmt.Errorf("scope.services lists %q more than once; its lines would be counted more than once, so list it once", svc)
+		}
+		listed[svc] = true
+	}
 	for svc, f := range c.Scope.Structured {
 		if !fieldName.MatchString(f) {
 			return fmt.Errorf("scope.structured.%s: %q is not a plain field name (letters, digits and _)", svc, f)
@@ -455,12 +484,15 @@ func (c *Config) validateBounds() error {
 	for name, v := range map[string]int64{
 		"discovery.window": int64(c.Discovery.Window.Duration), "discovery.slices": int64(c.Discovery.Slices),
 		"discovery.sample_lines_per_service": int64(c.Discovery.SampleLinesPerService), "discovery.min_samples": int64(c.Discovery.MinSamples),
-		"evidence.window": int64(c.Evidence.Window.Duration), "vector.dedupe_ms": int64(c.Vector.DedupeMS),
+		"evidence.window": int64(c.Evidence.Window.Duration), "evidence.max_silence": int64(c.Evidence.MaxSilence.Duration), "vector.dedupe_ms": int64(c.Vector.DedupeMS),
 		"evaluation.deadline": int64(c.Evaluation.Deadline.Duration),
 	} {
 		if v < 0 || (v == 0 && name != "vector.dedupe_ms") {
 			return fmt.Errorf("%s must be positive", name)
 		}
+	}
+	if c.Evidence.MaxSilence.Duration < minMaxSilence {
+		return fmt.Errorf("evidence.max_silence must be at least %s: Loki's own logs arrive in batches", minMaxSilence)
 	}
 	if c.Policy.MinDailyBytes < 0 {
 		return fmt.Errorf("policy.min_daily_bytes must not be negative")

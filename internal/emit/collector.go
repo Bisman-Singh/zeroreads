@@ -47,11 +47,6 @@ type Target struct {
 	SeverityKeys []string
 }
 
-// defaultSeverityKeys are the level fields always checked.
-func defaultSeverityKeys() []string {
-	return []string{"level", "severity", "lvl", "loglevel", "log.level"}
-}
-
 // withDefaults returns defaults followed by the configured entries not among them. Configured level
 // fields only ever add to the guard: an empty or partial list must never switch it off.
 func withDefaults[T any](defaults, configured []T, key func(T) string) []T {
@@ -68,11 +63,17 @@ func withDefaults[T any](defaults, configured []T, key func(T) string) []T {
 
 func sameString(s string) string { return s }
 
+// colour is an ANSI colour code, or erase to end of line, as console loggers write around a level.
+const colour = `\x1b\[[0-9;:]*(?-i:[mK])`
+
 // SeverePattern matches a level field's value of warning or above, case-insensitively, in any common
 // spelling: warn, warning, error, err, fatal, critical, crit, alert, emerg, emergency, panic, severe,
 // the short forms wrn eror erro fata ftl pani pnc dpanic, .NET's fail, the single letters W E F
-// a parser keeps when it captures klog's leading letter as the level, and a severe number.
-const SeverePattern = `(?i)\A\s*[\[(]?(?:warn|wrn|err|eror|fata|ftl|crit|alert|emerg|pani|pnc|dpanic|severe|fail|[wef]\b|` + severeNumber + `)`
+// a parser keeps when it captures klog's leading letter as the level, and a severe number. Colour
+// codes may stand before it, as winston writes them into its JSON level.
+const SeverePattern = `(?i)\A` + severeValue
+
+const severeValue = `(?:\s|` + colour + `)*[\[(]?(?:` + colour + `)*(?:warn|wrn|err|eror|fata|ftl|crit|alert|emerg|pani|pnc|dpanic|severe|fail|[wef]\b|` + severeNumber + `)`
 
 // severeNumber is a numeric level of warning or above: 40 and up, as pino and bunyan write warn,
 // error and fatal, or 0 to 4, the syslog and GELF levels emergency to warning. Their info and debug
@@ -84,29 +85,51 @@ const severeNumber = `(?:[0-4]|[4-9][0-9]|[1-9][0-9]{2,})\b`
 // line: the level of a JSON body that no parser has split into fields.
 const SevereJSONLevel = `"(?:level|lvl|severity|loglevel|log\.level)"\s*:\s*"?` + severeNumber
 
+// WordStart comes before a word a level pattern looks for: a word boundary, an underscore, or the end
+// of a colour code, whose last letter would hide the boundary. The code's escape character is not
+// asked for: shippers also write it as \u001b, \x1b or #033, or drop it.
+const WordStart = `(?:\b|_|\[[0-9;:]*(?-i:[mK]))`
+
+// WordEnd comes after one.
+const WordEnd = `(?:\b|_)`
+
+// levelWords are the level words loggers write into a plain-text line.
+const levelWords = `warn|warning|wrn|err|error|eror|erro|fatal|fata|ftl|crit|critical|panic|pani|pnc|dpanic|severe|alert|emerg|emergency|fail`
+
+// SeverePrefix is, after a WordStart, a level that a line's header gives without a word: a klog prefix
+// such as W1221 10:02:11, Telegraf's W! and E!, or a logfmt level of 40, 50 or 60.
+const SeverePrefix = `[wef]\d{4} \d\d:\d\d:\d\d|[we]! |(?:level|lvl|severity|loglevel|levelno)="?[456]0\b`
+
+// SevereLetter is a level in brackets as a single capital, such as [E]; buf[e] is an index.
+const SevereLetter = `\[(?-i:[WEF])\]`
+
+// SevereNames are, between a WordStart and a WordEnd, what makes a line a warning or worse wherever
+// it stands: an exception named by its class, such as NullPointerException, TypeError or
+// DeprecationWarning; a Python traceback; a process that crashed or was killed. A class name starts
+// with a capital, so NOERROR and isError are none.
+const SevereNames = `(?-i:[A-Z][A-Za-z0-9]*(?:Exception|Error|Warning))` +
+	`|traceback \(most recent call last|segfault|segmentation fault|core dumped|killed by signal|signal: killed|oom-?kill(?:ed|er)?|out of memory`
+
+// SevereAnywhere is the same for text that needs no WordStart: a level word right after a colour code,
+// the kernel's level prefix such as <3>, which only starts a line, and SevereJSONLevel.
+const SevereAnywhere = `\[[0-9;:]*(?-i:[mK])[ \[(]{0,2}(?:` + levelWords + `)` + WordEnd + `|\A<[0-4]>|` + SevereJSONLevel
+
 // SevereLinePattern matches text whose first 64 characters name a level of warning or above the way
 // loggers write it into a plain-text line: a level word or short form such as WARN, WRN, ERR, EROR,
-// FTL, CRIT, SEVERE or fail, a klog prefix such as W1221 10:02:11, or Telegraf's W! and E!. Headers
-// put the level first, after at most a timestamp, a thread or a logger name. It also matches
-// SevereJSONLevel anywhere in the text. The guard checks a rule's text with it, so a level only the
-// text carries stops the rule too.
-const SevereLinePattern = `(?i)\A[^\n]{0,64}?(?:(?:\b|_)(?:warn|warning|wrn|err|error|eror|erro|fatal|fata|ftl|crit|critical|panic|pani|pnc|dpanic|severe|alert|emerg|emergency|fail)(?:\b|_)` +
-	`|\b[wef]\d{4} \d\d:\d\d:\d\d|\b[we]! )|` + SevereJSONLevel
+// FTL, CRIT, SEVERE or fail, a SeverePrefix or a SevereLetter. Headers put the level first, after at
+// most a timestamp, a thread or a logger name. Colour codes use those characters up, so a coloured
+// level word counts wherever it is, as SevereNames and all of SevereAnywhere do. The guard checks a
+// rule's text with it, so a level only the text carries stops the rule too.
+const SevereLinePattern = `(?i)\A[^\n]{0,64}?(?:` + WordStart + `(?:(?:` + levelWords + `)` + WordEnd + `|` + SeverePrefix + `)|` + SevereLetter + `)` +
+	`|` + WordStart + `(?:` + SevereNames + `)` + WordEnd + `|` + SevereAnywhere
 
 // GuardedCondition is Condition plus the runtime severity guard: whatever analysis concluded, a
-// record at warning or above, by a level field or by its text, is never measured as removable and
-// never removed.
+// record at warning or above, by a level field, an error field or its text, is never measured as
+// removable and never removed.
 func (r Rule) GuardedCondition(keys []string) string {
-	keys = withDefaults(defaultSeverityKeys(), keys, sameString)
 	g := []string{r.Condition(), "not IsMatch(" + r.target() + ", " + ottlString(SevereLinePattern) + ")",
 		"log.severity_number < SEVERITY_NUMBER_WARN", "not IsMatch(log.severity_text, " + ottlString(SeverePattern) + ")"}
-	for _, k := range keys {
-		g = append(g, "not IsMatch(log.attributes["+ottlString(k)+"], "+ottlString(SeverePattern)+")")
-		if r.Field != "" {
-			g = append(g, "not IsMatch(log.body["+ottlString(k)+"], "+ottlString(SeverePattern)+")")
-		}
-	}
-	return strings.Join(g, " and ")
+	return strings.Join(append(g, r.fieldGuards(keys)...), " and ")
 }
 
 // Mode selects shadow (measure only) or enforce (measure and act).

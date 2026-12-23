@@ -133,3 +133,33 @@ func grafanaRefusingOrgs(t *testing.T, lokiURL, org string) *httptest.Server {
 	t.Cleanup(srv.Close)
 	return srv
 }
+
+// Other users' query history is never readable, so everybody acknowledges that gap. A query history
+// that could not be read at all is another gap, and still fails the check.
+func TestQueryHistoryOutageIsNotTheAcknowledgedLimit(t *testing.T) {
+	loki := queryLogLoki(t)
+	inner := grafanaAnswering(t, loki.URL, nil)
+	graf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/query-history" {
+			http.Error(w, "unavailable", http.StatusInternalServerError)
+			return
+		}
+		inner.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer graf.Close()
+	c, rf := verifySetup(t, loki.URL, graf.URL, false)
+	host := grafanaHost(graf.URL)
+	c.Policy.Acknowledge = append(c.Policy.Acknowledge, "grafana-queryhistory:"+host)
+	res, err := Verify(context.Background(), c, rf, time.Now(), VerifyOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := "grafana-queryhistory-unreadable:" + host + "/org1"
+	if len(res.Violations) != 0 || len(res.Unchecked) != 1 || !strings.Contains(res.Unchecked[0], `"`+key+`"`) {
+		t.Fatalf("violations %v, unchecked %q, want %s", res.Violations, res.Unchecked, key)
+	}
+	c.Policy.Acknowledge = append(c.Policy.Acknowledge, key)
+	if res, err = Verify(context.Background(), c, rf, time.Now(), VerifyOptions{}); err != nil || len(res.Unchecked) != 0 {
+		t.Fatalf("acknowledged by its own key: %q, %v", res.Unchecked, err)
+	}
+}

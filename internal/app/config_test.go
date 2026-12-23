@@ -41,6 +41,8 @@ func TestConfigValidation(t *testing.T) {
 		{"grafana without datasources", "loki: {url: http://l}\nevidence: {grafana: [{url: http://g}]}\ncollector: {config_files: [c.yaml], pipeline: logs}\n", "datasources"},
 		{"rollup gated", "loki: {url: http://l}\ncollector: {config_files: [c.yaml], pipeline: logs}\npolicy: {actions: [rollup]}\n", "experimental"},
 		{"rollup enabled", "loki: {url: http://l}\ncollector: {config_files: [c.yaml], pipeline: logs}\npolicy: {actions: [rollup], experimental_rollup: true}\n", ""},
+		{"service listed twice", "loki: {url: http://l}\nscope: {services: [a, b, a]}\ncollector: {config_files: [c.yaml], pipeline: logs}\n", `scope.services lists "a" more than once`},
+		{"services listed once", "loki: {url: http://l}\nscope: {services: [a, b]}\ncollector: {config_files: [c.yaml], pipeline: logs}\n", ""},
 		{"negative slices", "loki: {url: http://l}\ncollector: {config_files: [c.yaml], pipeline: logs}\ndiscovery: {slices: -1}\n", "discovery.slices"},
 		{"negative samples", "loki: {url: http://l}\ncollector: {config_files: [c.yaml], pipeline: logs}\ndiscovery: {min_samples: -5}\n", "discovery.min_samples"},
 		{"negative window", "loki: {url: http://l}\ncollector: {config_files: [c.yaml], pipeline: logs}\ndiscovery: {window: -1h}\n", "discovery.window"},
@@ -61,6 +63,8 @@ func TestConfigValidation(t *testing.T) {
 		{"url without scheme", "loki: {url: l:3100}\ncollector: {config_files: [c.yaml], pipeline: logs}\n", "http or https"},
 		{"url with query", "loki: {url: 'http://l?x=1'}\ncollector: {config_files: [c.yaml], pipeline: logs}\n", "query"},
 		{"url with path prefix", "loki: {url: http://gateway/loki}\ncollector: {config_files: [c.yaml], pipeline: logs}\n", ""},
+		{"negative silence", "loki: {url: http://l}\nevidence: {max_silence: -1h}\ncollector: {config_files: [c.yaml], pipeline: logs}\n", "evidence.max_silence must be positive"},
+		{"silence of a second", "loki: {url: http://l}\nevidence: {max_silence: 1s}\ncollector: {config_files: [c.yaml], pipeline: logs}\n", "evidence.max_silence must be at least 1m"},
 		// Values written into LogQL, VRL, Fluent Bit and Lua as they are.
 		{"loki label", "loki: {url: http://l}\nscope: {loki_label: 'a\"}'}\ncollector: {config_files: [c.yaml], pipeline: logs}\n", "label name"},
 		{"dotted structured field", "loki: {url: http://l}\nscope: {structured: {orders: a.b}}\ncollector: {config_files: [c.yaml], pipeline: logs}\n", "plain field name"},
@@ -160,5 +164,14 @@ func TestPricingDefaultsToVolumeOnly(t *testing.T) {
 	cfg, err := LoadConfig(write(t, "loki: {url: http://l}\ncollector: {config_files: [c.yaml], pipeline: logs}\n"))
 	if err != nil || cfg.Pricing.PerGB != 0 || cfg.Pricing.PerMillionLines != 0 || cfg.Pricing.Currency != "USD" {
 		t.Fatalf("%v %+v", err, cfg.Pricing)
+	}
+}
+
+func TestMaxSilenceDefault(t *testing.T) {
+	for setting, want := range map[string]time.Duration{"": 6 * time.Hour, "evidence: {max_silence: 12h}\n": 12 * time.Hour, "evidence: {max_silence: 2d}\n": 48 * time.Hour} {
+		cfg, err := LoadConfig(write(t, "loki: {url: http://l}\ncollector: {config_files: [c.yaml], pipeline: logs}\n"+setting))
+		if err != nil || cfg.Evidence.MaxSilence.Duration != want {
+			t.Fatalf("%q: %v %v", setting, err, cfg)
+		}
 	}
 }

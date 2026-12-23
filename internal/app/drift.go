@@ -142,7 +142,8 @@ func (c *Config) Drift(ctx context.Context, rf *RulesFile, now time.Time) ([]Rul
 
 // DeployedDiff compares a deployed pipeline configuration with what emit produces for the rules in
 // either mode, with or without the rules that hold a fixed date, and returns the paths that differ
-// from the closest. Empty means it is exactly an emitted configuration.
+// from the closest. Empty means it is exactly an emitted configuration. mode is "" when both modes are
+// equally close, since the configuration then does not show which one is deployed.
 func DeployedDiff(c *Config, rf *RulesFile, deployed []byte) (mode string, diffs []string, err error) {
 	var dep any
 	if err := yaml.Unmarshal(deployed, &dep); err != nil {
@@ -158,15 +159,18 @@ func DeployedDiff(c *Config, rf *RulesFile, deployed []byte) (mode string, diffs
 		if err != nil {
 			return "", nil, err
 		}
-		if best < 0 || len(d) < best {
+		switch {
+		case best < 0 || len(d) < best:
 			best, mode, diffs = len(d), m, d
+		case len(d) == best && m != mode:
+			mode = ""
 		}
 	}
 	return mode, diffs, nil
 }
 
 // closestEmitted is the mode whose emitted configuration for rf is closest to dep, and the paths that
-// differ from it.
+// differ from it. When both modes are equally close, mode is "" and the paths are those of enforce mode.
 func closestEmitted(c *Config, rf *RulesFile, dep any) (mode string, diffs []string, err error) {
 	best := -1
 	for _, m := range []emit.Mode{emit.Enforce, emit.Shadow} {
@@ -188,8 +192,11 @@ func closestEmitted(c *Config, rf *RulesFile, dep any) (mode string, diffs []str
 		}
 		var d []string
 		diffPaths("", w, dep, &d)
-		if best < 0 || len(d) < best {
+		switch {
+		case best < 0 || len(d) < best:
 			best, mode, diffs = len(d), string(m), d
+		case len(d) == best:
+			mode = ""
 		}
 	}
 	return mode, diffs, nil

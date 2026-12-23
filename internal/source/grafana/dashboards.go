@@ -97,7 +97,7 @@ func (r *orgReader) listDashboards(ctx context.Context, version string, into map
 	for _, raw := range items {
 		var d k8sDashboard
 		if err := fetch.Decode(raw, &d); err != nil {
-			r.gap("dashboards/"+version, "a listed dashboard: %v", err)
+			r.gap("dashboards-undecodable/"+version, "a listed dashboard: %v", err)
 			continue
 		}
 		into[d.Metadata.Name] = d

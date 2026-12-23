@@ -111,8 +111,8 @@ func TestAuditSilenceOverALongWindow(t *testing.T) {
 // a pass. An answer with no buckets at all is checked beside the six-hour threshold.
 func TestAuditSilenceNeedsEveryBucket(t *testing.T) {
 	end := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-	start := end.Add(-2 * auditBucket)
-	second := start.Add(auditBucket)
+	start := end.Add(-defaultSilence)
+	second := start.Add(defaultSilence / 2)
 	busy := `{"key":` + ms(second) + `,"doc_count":1,"first":{"value":` + ms(second) + `},"last":{"value":` + ms(second) + `}}`
 	for name, buckets := range map[string]string{
 		"one missing":   `[` + busy + `]`,
@@ -134,3 +134,66 @@ func TestAuditSilenceNeedsEveryBucket(t *testing.T) {
 }
 
 func ms(t time.Time) string { return strconv.FormatInt(t.UnixMilli(), 10) }
+
+// MaxSilence decides which stretch is a gap, and what the entries are grouped by: never so coarsely
+// that a silence hides inside a bucket, nor in more buckets than one request may ask for.
+func TestMaxSilenceSetsTheThreshold(t *testing.T) {
+	end := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name                string
+		limit, window, hole time.Duration
+		requests            int
+		gap                 string // "" when the hole is allowed
+	}{
+		{"the default", 0, 30 * 24 * time.Hour, 7 * time.Hour, 1, "(7h0m0s), with evidence.max_silence at 6h0m0s"},
+		{"the default, allowed", 0, 30 * 24 * time.Hour, 5 * time.Hour, 1, ""},
+		{"longer", 10 * time.Hour, 30 * 24 * time.Hour, 9 * time.Hour, 1, ""},
+		{"longer, reached", 10 * time.Hour, 30 * 24 * time.Hour, 10 * time.Hour, 1, "(10h0m0s), with evidence.max_silence at 10h0m0s"},
+		{"shorter", 2 * time.Hour, 30 * 24 * time.Hour, 3 * time.Hour, 1, "(3h0m0s), with evidence.max_silence at 2h0m0s"},
+		{"no whole number of minutes", 95 * time.Second, 24 * time.Hour, 2 * time.Minute, 1, "(2m0s), with evidence.max_silence at 1m35s"},
+		{"the shortest, several requests", 61 * time.Second, 7 * 24 * time.Hour, 3 * time.Minute, 2, "(3m0s), with evidence.max_silence at 1m1s"},
+		{"days", 5 * 24 * time.Hour, 30 * 24 * time.Hour, 6 * 24 * time.Hour, 1, "(144h0m0s), with evidence.max_silence at 120h0m0s"},
+		{"days, allowed", 5 * 24 * time.Hour, 30 * 24 * time.Hour, 4 * 24 * time.Hour, 1, ""},
+		{"longer than the window", 400 * 24 * time.Hour, 30 * 24 * time.Hour, 20 * 24 * time.Hour, 1, ""},
+	} {
+		start := end.Add(-c.window)
+		from := start.Add(c.window / 4).Truncate(time.Minute)
+		old := float64(start.Add(-time.Hour).UnixMilli())
+		f := &fake{auditCfg: fullAudit, firstTS: &old, silent: [2]time.Time{from.Add(time.Millisecond), from.Add(c.hole)}}
+		srv := httptest.NewServer(f)
+		res := (&Reader{Client: &Client{Base: srv.URL}, AuditIndex: "security-auditlog-*", DashboardsIndex: ".kibana*", MaxSilence: c.limit}).Read(context.Background(), start, end)
+		srv.Close()
+		keys := gapKeys(res)
+		if got := keys["opensearch-audit-silent"]; (got != "") != (c.gap != "") || !strings.Contains(got, c.gap) {
+			t.Errorf("%s: gap %q, want %q", c.name, got, c.gap)
+		}
+		if got := keys["opensearch-audit-unreadable"]; got != "" {
+			t.Errorf("%s: %s", c.name, got)
+		}
+		histograms := 0
+		for _, q := range f.bodies {
+			if strings.Contains(q, `"date_histogram"`) {
+				histograms++
+			}
+		}
+		if histograms != c.requests {
+			t.Errorf("%s: %d histogram requests, want %d", c.name, histograms, c.requests)
+		}
+	}
+}
+
+// The gap says what keeps the log from looking silent. The analyzer's own requests do, so the
+// histogram must not leave them out.
+func TestAuditSilenceCountsTheAnalyzersOwnRequests(t *testing.T) {
+	end := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	start := end.Add(-24 * time.Hour)
+	res, f := readSilence(t, start.Add(-time.Hour), end.Add(-10*time.Hour), end.Add(time.Hour), start, end)
+	if got := gapKeys(res)["opensearch-audit-silent"]; !strings.Contains(got, "a scheduled verify's own") || !strings.Contains(got, "if it records them") {
+		t.Errorf("gap %q", got)
+	}
+	for _, q := range f.bodies {
+		if strings.Contains(q, `"date_histogram"`) && strings.Contains(strings.ToLower(q), strings.ToLower(Header)) {
+			t.Errorf("the histogram filters on the analyzer's header: %s", q)
+		}
+	}
+}

@@ -41,6 +41,208 @@ func TestDatedFindsFixedDates(t *testing.T) {
 	}
 }
 
+// Forms a version or a number shares count as a date when they are recent and stand where a date does.
+func TestDatedFindsDatesThatLookLikeVersions(t *testing.T) {
+	cases := []struct{ language, want string }{
+		{`\A2026\.12\.22 08:14:[0-9]{2} INFO worker done\z`, "2026.12.22"},
+		{`\A2026\.12\.22 worker done\z`, "2026.12.22"},
+		{`\Adate=2026\.12\.22 worker done\z`, "2026.12.22"},
+		{`\Awrote index logs-2026\.12\.22 ok\z`, "2026.12.22"},
+		{`\Awrote index "logs-app1-2026\.12\.21"\z`, "2026.12.21"},
+		{`\Awrote index logs-2026\.12\.2[0-9]\z`, "2026.12.2#"},
+		{`\Awrote index logs-[a-z]{3,9}-2026\.12\.22\.\z`, "2026.12.22"},
+		{`\Arolled over to logs-2026\.12\.22-000001\z`, "2026.12.22"},
+		{`\Arotated app-20261222\.log\z`, "20261222"},
+		{`\Arotated app-20261222\.log\.gz now\z`, "20261222"},
+		{`\Arotated app\.log\.20261222 now\z`, "20261222"},
+		{`\Arotated app_20261222-0814[0-9]{2}\.\z`, "20261222"},
+		{`\Awrote (?:logs-20261221|logs-20261222) ok\z`, "2026122#"},
+		{`\A20261222 08:14:[0-9]{2}\.[0-9]{3} worker done\z`, "20261222"},
+		{`\Abackup 2026_12_22 done\z`, "2026_12_22"},
+		{`\Apartition events_2026_12_22 ready\z`, "2026_12_22"},
+		{`\Ats=2026-356T08:[0-9]{2}:[0-9]{2}Z done\z`, "2026-356"},
+		{`\Ats=2026-35[0-9]T08:14Z done\z`, "2026-35#"},
+	}
+	for _, c := range cases {
+		if got := Dated(c.language, at); got != c.want {
+			t.Errorf("Dated(%s) = %q, want %q", c.language, got, c.want)
+		}
+	}
+}
+
+// Near misses: versions, builds, IDs and dates of another time, any of which recurs.
+func TestDatedLeavesVersionsAndNumbersAlone(t *testing.T) {
+	for _, language := range []string{
+		`\Aapp 2026\.12\.1 started\z`,
+		`\Aapp-2026\.12\.1 started\z`,
+		`\Aapp 2026\.12\.22 started\z`,
+		`\Aapp v2026\.12\.22 started\z`,
+		`\Aapp version=2026\.12\.22 started\z`,
+		`\Arelease-2026\.12\.22 deployed\z`,
+		`\Arelease 2026\.12\.22 08:14:[0-9]{2}\z`,
+		`\Apulled registry/app:2026\.12\.22\z`,
+		`\Aapp-2026\.12\.22-rc1 started\z`,
+		`\Aapp-2026\.12\.22\.1 started\z`,
+		`\Aapp-2026\.12\.22\+build started\z`,
+		`\Ainstalled app-2026\.12\.22\.tar\.gz\z`,
+		`\Ainstalled app-2026\.12\.22-py3\.whl\z`,
+		`\Aapp-2026\.06\.01 started\z`,
+		`\Aapp-2026\.13\.22 started\z`,
+		`\Aapp-2026\.12\.[0-9]{1,3} started\z`,
+		`\Aapp-[0-9]{4}\.12\.22 started\z`,
+		`\Aaddress 10\.2026\.12\.22\z`,
+		`\Aorder 20261222 placed\z`,
+		`\Aorder id=20261222 placed\z`,
+		`\Aorder-20269999 placed\z`,
+		`\Aorder-20251222 placed\z`,
+		`\Aorder-[0-9]{8} placed\z`,
+		`\Aorder-202612[0-9]{2} placed\z`,
+		`\Aorder-120261222 placed\z`,
+		`\Aorder-202612220 placed\z`,
+		`\Aorder-20261222a placed\z`,
+		`\Abuild-20261222 started\z`,
+		`\Areq 9f2e-20261222abcd done\z`,
+		`\Amigration 2026_12_22_081422_create_users ran\z`,
+		`\Asize 1_2026_12_22 bytes\z`,
+		`\Asize 2026_12_225 bytes\z`,
+		`\Ainvoice 2026-356 paid\z`,
+		`\ACVE-2026-356 fixed\z`,
+		`\Ats=2026-399T08:14Z done\z`,
+		`\Ats=2026-[0-9]{3}T08:14Z done\z`,
+	} {
+		if got := Dated(language, at); got != "" {
+			t.Errorf("Dated(%s) = %q, want no fixed date", language, got)
+		}
+	}
+}
+
+// dateForms are lines with a date in every form that counts, as time layouts.
+var dateForms = map[string]string{
+	"iso":           "2006-01-02 15:04:05 INFO job done",
+	"iso slashes":   "2006/01/02 15:04:05 INFO job done",
+	"basic":         "20060102T1504 job done",
+	"compact":       "20060102 15:04:05 job done",
+	"klog":          "I0102 15:04:05.000000 job.go] job done",
+	"syslog":        "Jan 02 15:04:05 host job done",
+	"clf date":      "02/Jan/2006 job done",
+	"dashed name":   "02-Jan-2006 job done",
+	"rfc1123":       "Mon, 02 Jan 2006 15:04:05 GMT job done",
+	"month first":   "Jan 2, 2006 job done",
+	"day dots":      "02.01.2006 15:04 job done",
+	"us":            "1/2/2006 15:04 job done",
+	"dots":          "2006.01.02 15:04:05 job done",
+	"index":         "wrote index logs-2006.01.02 ok",
+	"index compact": "wrote index logs-20060102 ok",
+	"file":          "rotated app-20060102.log ok",
+	"rotated":       "rotated app.log.20060102 ok",
+	"underscores":   "partition events_2006_01_02 ready",
+}
+
+// A window of a day holds two dates, and on the first of a month they differ in every digit that
+// matters. The rule matches only those two, so it is dated on every day of the year.
+func TestDatedOverMidnight(t *testing.T) {
+	var days []time.Time
+	for m := range 26 {
+		days = append(days, time.Date(2026, time.Month(1+m), 1, 10, 0, 0, 0, time.UTC))
+	}
+	for _, d := range [][3]int{{2028, 2, 29}, {2028, 3, 1}, {2026, 12, 22}, {2026, 12, 10}, {2026, 12, 20}, {2026, 10, 10}, {2026, 7, 2}, {2026, 12, 31}} {
+		days = append(days, time.Date(d[0], time.Month(d[1]), d[2], 10, 0, 0, 0, time.UTC))
+	}
+	for name, layout := range dateForms {
+		for _, now := range days {
+			var lines []string
+			for k := range 480 {
+				lines = append(lines, now.Add(-time.Duration(k)*3*time.Minute).Format(layout))
+			}
+			language := mustInfer(t, lines[0], lines)
+			if name == "basic" {
+				// A date joined to its time varies too much to be listed, and digits stand for it.
+				language = `\A(?:` + now.AddDate(0, 0, -1).Format("20060102") + `|` + now.Format("20060102") + `)T[0-9]{4} job done\z`
+			}
+			if Dated(language, now) == "" {
+				t.Errorf("%s on %s: %s holds no fixed date", name, now.Format("2006-01-02"), language)
+			}
+		}
+	}
+}
+
+// The names of what is listed, and what is listed with something that has no date.
+func TestDatedListsOfAlternatives(t *testing.T) {
+	first := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	year := `(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)`
+	for _, c := range []struct{ language, want string }{
+		{`\A(?:2026-11-30|2026-12-01) [0-9]{2}:[0-9]{2} job done\z`, "2026-11-30 or 2026-12-01"},
+		{`\A(?:GET|POST|PUT) (?:2026-11-30|2026-12-01) (?:ok|done)\z`, "2026-11-30 or 2026-12-01"},
+		{`\A(?:Dec|Nov) (?:01|30) [0-9]{2}:[0-9]{2}:[0-9]{2} host job\z`, "Dec ## ##:## or Nov ## ##:##"},
+		{`\A(?:Jul|Jun) (?:01|30) [0-9]{2}:[0-9]{2}:[0-9]{2} host job\z`, "Jul ## ##:## or Jun ## ##:##"},
+		{`\A(?:2026-11-28|2026-11-29|2026-11-30|2026-12-01) job\z`, "2026-11-2# or 2026-11-30 or 2026-12-01"},
+		{`\A(?:logs-2026\.11\.30|logs-2026\.12\.01) ok\z`, "2026.11.30 or 2026.12.01"},
+		{`\A(?:Mon,|Tue,) (?:01|30) (?:Dec|Nov) 2026 job\z`, "## Dec 2026 or ## Nov 2026"},
+
+		// One alternative without a date matches lines of any day.
+		{`\A(?:2026-11-30|2026-12-01|today) job done\z`, ""},
+		{`\A(?:2026-11-30|2026-12-01|1999-1) job done\z`, ""},
+		{`\A(?:2026-11-30|2026-12-01)? job done\z`, ""},
+		{`\A(?:logs-2026\.12\.01|logs-current) ok\z`, ""},
+		// Versions and numbers stay what they are when listed.
+		{`\A(?:v2026\.11\.30|v2026\.12\.01) started\z`, ""},
+		{`\Aapp (?:2026\.11\.30|2026\.12\.01) started\z`, ""},
+		{`\Aapp-(?:2026\.12\.1|2026\.11\.9) started\z`, ""},
+		{`\Aorder (?:20261130|20261201) placed\z`, ""},
+		{`\A(?:order-20261130|order-20269999) placed\z`, ""},
+		{`\Ainvoice (?:2026-334|2026-335) paid\z`, ""},
+		{`\A(?:1\.27\.5|3\.7\.8) started\z`, ""},
+		{`\A(?:10\.12\.22\.1|10\.11\.30\.2):5432 up\z`, ""},
+		{`\A(?:Jan|Feb) report sent\z`, ""},
+		{`\A(?:Mon|Tue) (?:08|09):[0-9]{2} job\z`, ""},
+		{`\A(?:GET|POST|PUT) /(?:a|b|c) (?:200|201|204)\z`, ""},
+		// Every month of an open year comes round again.
+		{`\A` + year + ` [0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} host job\z`, ""},
+		{`\A[0-9]{4}-(?:01|02|03|04|05|06|07|08|09|10|11|12)-[0-9]{2} job\z`, ""},
+		{`\A[0-9]{2} ` + year + ` 2026 job\z`, "## Jan 2026 or ## Feb 2026 or 10 more"},
+	} {
+		if got := Dated(c.language, first); got != c.want {
+			t.Errorf("Dated(%s) = %q, want %q", c.language, got, c.want)
+		}
+	}
+}
+
+// A window of a week over the first of a month lists up to eight dates.
+func TestDatedOverAWeek(t *testing.T) {
+	for name, layout := range dateForms {
+		if name == "basic" {
+			continue // joined to its time, it is not listed
+		}
+		for m := range 13 {
+			for _, day := range []int{1, 4, 7} {
+				now := time.Date(2026, time.Month(1+m), day, 10, 0, 0, 0, time.UTC)
+				var lines []string
+				for k := range 7 * 96 {
+					lines = append(lines, now.Add(-time.Duration(k)*15*time.Minute).Format(layout))
+				}
+				if language := mustInfer(t, lines[0], lines); Dated(language, now) == "" {
+					t.Errorf("%s on %s: %s holds no fixed date", name, now.Format("2006-01-02"), language)
+				}
+			}
+		}
+	}
+}
+
+// Many lists of many values are given up on, not multiplied out.
+func TestDatedIsBounded(t *testing.T) {
+	var values []string
+	for i := range 16 {
+		values = append(values, fmt.Sprintf("2026-%02d-%02d", 1+i%12, 1+i))
+	}
+	list := `(?:` + strings.Join(values, "|") + `)`
+	start := time.Now()
+	Dated(`\A`+strings.Repeat(`(?:x|y|z)-?`+strings.ReplaceAll(list, "2026-", "n")+" ", 60)+`\z`, at)
+	Dated(`\A`+strings.Repeat("(?:"+strings.Repeat("(?:a|b)", 30)+"|c) ", 60)+`\z`, at)
+	if took := time.Since(start); took > 20*time.Second {
+		t.Fatalf("took %s", took)
+	}
+}
+
 func TestDatedLeavesNumbersAlone(t *testing.T) {
 	for _, language := range []string{
 		`\Astarting zeroreads v0\.1\.3 go1\.27\.5 drain v0\.161\.0\z`,

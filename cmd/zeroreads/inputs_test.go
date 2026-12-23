@@ -19,7 +19,8 @@ func TestWritersRefuseTheirInputs(t *testing.T) {
 	t.Chdir(d)
 	const pipeline = "receivers: {otlp: {}}\nexporters: {otlp_http/loki: {}, debug/metrics: {}}\nservice: {pipelines: {logs: {receivers: [otlp], exporters: [otlp_http/loki]}}}\n"
 	writeFile(t, "collector.yaml", pipeline)
-	config := "loki: {url: http://127.0.0.1:1}\nruntime: collector\nevidence: {query_log: {enabled: false}, ruler: false}\n" +
+	config := "loki: {url: http://127.0.0.1:1}\nruntime: collector\nevidence: {query_log: {enabled: false}, ruler: false,\n" +
+		"  opensearch: [{name: a, url: 'http://127.0.0.1:1', indices: [a], ca_file: ca.pem}, {name: b, url: 'http://127.0.0.1:1', indices: [b], ca_file: other-ca.pem}]}\n" +
 		"collector: {config_files: [collector.yaml], pipeline: logs, measure_exporters: [debug/metrics], sinks: {otlp_http/loki: {loki: true}}}\n"
 	writeFile(t, "zeroreads.yaml", config)
 	lang := `\Aorder placed id=\d+\z`
@@ -32,8 +33,10 @@ func TestWritersRefuseTheirInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, "deployed.yaml", pipeline)
+	writeFile(t, "ca.pem", "certificate a")
+	writeFile(t, "other-ca.pem", "certificate b")
 	inputs := map[string]string{}
-	for _, f := range []string{"collector.yaml", "zeroreads.yaml", "rules.json", "deployed.yaml"} {
+	for _, f := range []string{"collector.yaml", "zeroreads.yaml", "rules.json", "deployed.yaml", "ca.pem", "other-ca.pem"} {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
@@ -43,7 +46,7 @@ func TestWritersRefuseTheirInputs(t *testing.T) {
 	emitTo := func(out string) error {
 		return emitCmd([]string{"-c", "zeroreads.yaml", "-rules", "rules.json", "-mode", "shadow", "-o", out})
 	}
-	outputs := []string{"collector.yaml", "./collector.yaml", filepath.Join(d, "collector.yaml"), "link.yaml", "sub/../collector.yaml", "zeroreads.yaml", "rules.json"}
+	outputs := []string{"collector.yaml", "./collector.yaml", filepath.Join(d, "collector.yaml"), "link.yaml", "sub/../collector.yaml", "zeroreads.yaml", "rules.json", "ca.pem", "other-ca.pem"}
 	if err := os.Mkdir("sub", 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -64,6 +67,10 @@ func TestWritersRefuseTheirInputs(t *testing.T) {
 	refused("verify -o rules.json", err)
 	_, err = runVerify(ctx, []string{"-c", "zeroreads.yaml", "-rules", "rules.json", "-json", "./zeroreads.yaml"})
 	refused("verify -json zeroreads.yaml", err)
+	_, err = runVerify(ctx, []string{"-c", "zeroreads.yaml", "-rules", "rules.json", "-json", "ca.pem"})
+	refused("verify -json ca.pem", err)
+	_, err = runVerify(ctx, []string{"-c", "zeroreads.yaml", "-rules", "rules.json", "-o", "other-ca.pem"})
+	refused("verify -o other-ca.pem", err)
 	_, err = runVerify(ctx, []string{"-c", "zeroreads.yaml", "-rules", "rules.json", "-deployed", "deployed.yaml", "-o", "deployed.yaml"})
 	refused("verify -o deployed.yaml", err)
 	_, err = runReconcile(ctx, []string{"-c", "zeroreads.yaml", "-rules", "rules.json", "-before", "2026-12-21T00:00:00Z,2026-12-21T01:00:00Z",

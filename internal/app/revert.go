@@ -20,7 +20,11 @@ func revertSummary(keep *RulesFile) string {
 
 // DeployedNote says how the deployed pipeline config was compared; the differences follow it.
 func (res *VerifyResult) DeployedNote() string {
-	return "deployed pipeline config is not what emit produces for these rules with this version, compared in " + res.DeployedMode + " mode"
+	note := "deployed pipeline config is not what emit produces for these rules with this version, "
+	if res.DeployedMode == "" {
+		return note + "and it is equally far from shadow and enforce mode, so which one is deployed is unknown"
+	}
+	return note + "compared in " + res.DeployedMode + " mode"
 }
 
 // DeployedRemedy says what settles a difference between the deployed and the emitted config. An

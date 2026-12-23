@@ -155,30 +155,8 @@ func humanBytes(b float64) string {
 func Markdown(rep *Report) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# zeroreads report\n\nGenerated %s. Discovery window %s, evidence window %s, drain %s.\n\n",
-		rep.GeneratedAt.Format(time.RFC3339), rep.Window, rep.EvidenceWindow, rep.DrainVersion)
-	acted, dated := 0, 0
-	for _, r := range rep.Recommendations {
-		if r.Action != "none" {
-			acted++
-		}
-		if r.Action != "none" && r.Dated != "" {
-			dated++
-		}
-	}
-	fmt.Fprintf(&b, "%d rules decided, %d act. Removes %s/day", len(rep.Recommendations), acted, humanBytes(rep.RemovedPerDay))
-	if p := rep.Pricing; p.Set() {
-		fmt.Fprintf(&b, ", about %.2f %s a month at your prices (%g %s per GB, %g %s per million lines)",
-			rep.MonthlyCost, p.Currency, p.PerGB, p.Currency, p.PerMillionLines, p.Currency)
-	}
-	b.WriteString(".\n\n")
-	if dated > 0 {
-		rules := "rules"
-		if dated == 1 {
-			rules = "rule"
-		}
-		fmt.Fprintf(&b, "Left out of these figures: %s/day removed by %d acting %s with a fixed date. Such a rule matches only lines of that date and stops matching once it has passed.\n\n",
-			humanBytes(rep.DatedPerDay), dated, rules)
-	}
+		rep.GeneratedAt.Format(time.RFC3339), windowText(rep.Window), windowText(rep.EvidenceWindow), rep.DrainVersion)
+	b.WriteString(headline(rep))
 	b.WriteString("## Evidence\n\n")
 	fmt.Fprintf(&b, "- Query log: %s; %d distinct queries from %d lines, oldest %s\n", Code(rep.Evidence.QueryLogLive), rep.Evidence.QueryLogQueries, rep.Evidence.QueryLogLines, rep.Evidence.QueryLogOldest.Format(time.RFC3339))
 	fmt.Fprintf(&b, "- Loki ruler: %d rules\n- Grafana: %d stored queries against this Loki\n", rep.Evidence.RulerRules, rep.Evidence.GrafanaQueries)
@@ -230,11 +208,11 @@ func markdownRule(b *strings.Builder, r analyze.Recommendation) {
 	if r.Action == "sample" {
 		fmt.Fprintf(b, " (keep %d%%)", r.Keep)
 	}
-	fmt.Fprintf(b, "\n- Language: %s\n- Volume: %.0f lines, %s over %s\n", Code(r.Candidate.Language), r.Candidate.Lines, humanBytes(r.Candidate.Bytes), r.Candidate.Window)
+	fmt.Fprintf(b, "\n- Language: %s\n- Volume: %.0f lines, %s over %s\n", Code(r.Candidate.Language), r.Candidate.Lines, humanBytes(r.Candidate.Bytes), shortDuration(r.Candidate.Window))
 	if r.RemovedBytesPerDay > 0 {
 		bound := ""
 		if r.UpperBound {
-			bound = " (upper bound until shadow mode measures it)"
+			bound = " at most, since one line per interval is kept"
 		}
 		fmt.Fprintf(b, "- Removes %s/day%s\n", humanBytes(r.RemovedBytesPerDay), bound)
 	}
@@ -298,7 +276,7 @@ type VerifyResult struct {
 	Drift []RuleDrift `json:"drift,omitempty"`
 	// DeployedMode and DeployedDiffs compare the deployed pipeline config with the emitted one. A
 	// difference fails the check and is no violation: it proves no rule unsafe, and emitting again
-	// settles it.
+	// settles it. DeployedMode is empty when the config is equally far from both modes.
 	DeployedMode  string   `json:"deployed_mode,omitempty"`
 	DeployedDiffs []string `json:"deployed_diffs,omitempty"`
 	// Unchecked is why some evidence could not be looked at: a source, or a part of one, that did not
@@ -348,6 +326,9 @@ type VerifyOptions struct {
 // Verify re-reads every evidence source, the topology and the drain version, and reports enforced
 // rules that are no longer safe.
 func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt VerifyOptions) (*VerifyResult, error) {
+	if err := c.checkScope(rf, c.Runtime); err != nil {
+		return nil, err
+	}
 	decisions, cancel := c.decisions(ctx, time.Now())
 	defer cancel()
 	ev := &evaluation{ctx: decisions}
@@ -372,17 +353,11 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 	res.Unchecked = c.unacknowledged(outages, text)
 	forEveryRule := c.unacknowledged(missing, text)
 	forEveryRule = append(forEveryRule, c.drainChanges(rf)...)
+	forEveryRule = append(forEveryRule, c.scopeChanges(rf, c.Runtime)...)
 	if opt.Deployed != nil {
 		if res.DeployedMode, res.DeployedDiffs, err = DeployedDiff(c, rf, opt.Deployed); err != nil {
 			return nil, err
 		}
-	}
-	if opt.Drift {
-		// Drift never fails a rule, and Loki being unreachable must not hide the readers found elsewhere.
-		if res.Drift, err = c.Drift(ctx, rf, now); err != nil {
-			res.DriftUnmeasured = text.err(err)
-		}
-		text.drift(res.Drift)
 	}
 	parsed := parseQueries(queries)
 	languages := make(map[string]string, len(rf.Rules))
@@ -413,6 +388,17 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 			continue
 		}
 		res.Keep.Rules = append(res.Keep.Rules, r)
+	}
+	if opt.Drift {
+		// Drift never fails a rule, so it only gets the time the decisions leave: a slow or unreachable
+		// Loki must not hide the readers found, nor keep the run past its deadline.
+		if res.Drift, err = c.Drift(decisions, rf, now); err != nil {
+			res.DriftUnmeasured = text.err(err)
+			if decisions.Err() != nil {
+				res.DriftUnmeasured = fmt.Sprintf("evaluation.deadline of %s ran out before the drift of all %d rules was measured; set a longer deadline, or run verify with -drift=false", c.deadline(), len(rf.Rules))
+			}
+		}
+		text.drift(res.Drift)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err // stopped: what was not decided proves nothing either way

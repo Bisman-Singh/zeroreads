@@ -87,7 +87,8 @@ func (f *fake) aggregation(body []byte) map[string]any {
 	h := q.Aggs.Entries.DateHistogram
 	step, _ := time.ParseDuration(h.Interval)
 	var buckets []any
-	for at := time.UnixMilli(h.Bounds.Min).Truncate(step); !at.After(time.UnixMilli(h.Bounds.Max)); at = at.Add(step) {
+	ms := max(step.Milliseconds(), 1)
+	for at := time.UnixMilli(h.Bounds.Min / ms * ms); !at.After(time.UnixMilli(h.Bounds.Max)); at = at.Add(step) {
 		n, first, last := f.entries(later(at, from), earlier(at.Add(step), to))
 		buckets = append(buckets, map[string]any{"key": at.UnixMilli(), "doc_count": n, "first": map[string]any{"value": first}, "last": map[string]any{"value": last}})
 	}
@@ -270,11 +271,15 @@ func TestAuditGaps(t *testing.T) {
 		{`{"config":{"enabled":true,"audit":{"enable_rest":true,"disabled_rest_categories":["AUTHENTICATED","GRANTED_PRIVILEGES"]}}}`, nil, []string{"opensearch-audit-disabled"}},
 		{`{"config":{"enabled":true,"audit":{"enable_rest":true,"ignore_users":["kibanaserver"],"ignore_requests":["SearchRequest"],"ignore_headers":["x-a"]}}}`, nil,
 			[]string{"opensearch-audit-ignored-users", "opensearch-audit-ignored-requests", "opensearch-audit-ignored-headers"}},
+		{fullAudit + "BROKENPIPELINES", nil, []string{"opensearch-search-pipelines-unreadable"}},
 		{fullAudit + "PIPELINES", nil, []string{"opensearch-search-pipelines"}},
 	} {
 		f := &fake{auditCfg: strings.TrimSuffix(c.cfg, "PIPELINES"), firstTS: c.ts}
 		if strings.HasSuffix(c.cfg, "PIPELINES") {
 			f.pipelines = `{"rewrite":{"request_processors":[]}}`
+		}
+		if strings.HasSuffix(c.cfg, "BROKENPIPELINES") {
+			f.auditCfg, f.pipelines = strings.TrimSuffix(c.cfg, "BROKENPIPELINES"), `[]`
 		}
 		srv := httptest.NewServer(f)
 		r := &Reader{Client: &Client{Base: srv.URL}, AuditIndex: "security-auditlog-*", DashboardsIndex: ".kibana*"}
@@ -285,6 +290,19 @@ func TestAuditGaps(t *testing.T) {
 			if _, ok := keys[k]; !ok {
 				t.Fatalf("cfg %s: missing gap %s in %v", c.cfg, k, keys)
 			}
+		}
+	}
+}
+
+// Search pipelines that may not be listed are a limit of the user; a list that failed is not.
+func TestSearchPipelinesRefusedOrUnreadable(t *testing.T) {
+	for status, want := range map[int]string{http.StatusForbidden: "opensearch-search-pipelines", http.StatusInternalServerError: "opensearch-search-pipelines-unreadable"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "{}", status) }))
+		var res Result
+		(&Reader{Client: &Client{Base: srv.URL}}).checkSearchPipelines(context.Background(), &res)
+		srv.Close()
+		if len(res.Gaps) != 1 || res.Gaps[0].Key != want || !res.Gaps[0].Outage {
+			t.Errorf("HTTP %d: %+v, want %s", status, res.Gaps, want)
 		}
 	}
 }

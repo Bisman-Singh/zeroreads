@@ -2,6 +2,11 @@ package app
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -52,5 +57,54 @@ func TestVerifyDriftOutageKeepsProvenReaders(t *testing.T) {
 	}
 	if res.DriftUnmeasured == "" || strings.Contains(strings.Join(res.Unchecked, "; "), "drift") {
 		t.Fatalf("drift unmeasured %q, unchecked %q", res.DriftUnmeasured, res.Unchecked)
+	}
+}
+
+// slowInstant is inner with each instant query, which drift sends and the evidence does not, answered
+// empty after a delay.
+func slowInstant(t *testing.T, inner *httptest.Server, by time.Duration) *httptest.Server {
+	t.Helper()
+	base, err := url.Parse(inner.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(base)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/loki/api/v1/query" {
+			proxy.ServeHTTP(w, r)
+			return
+		}
+		select {
+		case <-time.After(by):
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"vector","result":[]}}`)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// Drift gets only the time the decisions leave. A Loki too slow for it cannot hide a reader, and
+// cannot keep verify past its deadline: drift is then not measured.
+func TestSlowDriftHidesNoReaderAndEndsAtTheDeadline(t *testing.T) {
+	lk := slowInstant(t, queryLogLoki(t, `{service_name="checkout"} |= "heartbeat"`), 20*time.Second)
+	c, rf := verifySetup(t, lk.URL, grafanaAnswering(t, lk.URL, nil).URL, false)
+	c.Policy.Acknowledge = append(c.Policy.Acknowledge, "grafana-queryhistory:"+grafanaHost(c.Evidence.Grafana[0].URL))
+	c.Evaluation.Deadline.Duration = 5 * time.Second
+	start := time.Now()
+	res, err := Verify(context.Background(), c, rf, time.Now(), VerifyOptions{Drift: true})
+	took := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := violations(res); len(v) != 1 || !strings.Contains(v["hb"], "reads these lines") || len(res.Unchecked) != 0 {
+		t.Errorf("violations %v, unchecked %q", v, res.Unchecked)
+	}
+	if !strings.Contains(res.DriftUnmeasured, "evaluation.deadline of 5s ran out") {
+		t.Errorf("drift unmeasured %q", res.DriftUnmeasured)
+	}
+	if took > 18*time.Second {
+		t.Errorf("verify took %v with a 5s deadline", took)
 	}
 }

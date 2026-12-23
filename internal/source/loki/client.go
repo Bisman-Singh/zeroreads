@@ -144,6 +144,21 @@ func Refused(err error) bool {
 	return errors.As(err, &he) && he.Status == http.StatusBadRequest && strings.Contains(he.Body, "parse error")
 }
 
+// TimedOut reports whether err is a query that took longer than the client waits for an answer or Loki
+// allows a query to run. A connection that was never made is not one: Loki was not asked.
+func TimedOut(err error) bool {
+	var he *HTTPError
+	if errors.As(err, &he) {
+		return he.Status == http.StatusGatewayTimeout
+	}
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		return false
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
 // ErrSeriesLimit is Loki refusing a metric query for more series than its
 // limits_config.max_query_series, 500 by default. An inner aggregation counts too.
 var ErrSeriesLimit = errors.New("loki: more series than limits_config.max_query_series")
