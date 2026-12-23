@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: An unread rule that something reads, or a leaked credential
+    url: https://github.com/Bisman-Singh/zeroreads/security/advisories/new
+    about: Please report these privately, not in a public issue.
+  - name: Every rule is blocked
+    url: https://github.com/Bisman-Singh/zeroreads/blob/main/docs/quickstart.md#why-is-everything-blocked
+    about: The quickstart explains evidence gaps and how to clear them.
