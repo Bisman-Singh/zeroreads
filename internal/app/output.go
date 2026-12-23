@@ -392,16 +392,6 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 			return nil, err
 		}
 	}
-	// The query log can hold thousands of queries, so the stored ones are decided for every rule first:
-	// a deadline must not hide the reader a dashboard shows.
-	var stored, logged []analyze.UsageQuery
-	for _, q := range queries {
-		if q.Source == queryLogSource {
-			logged = append(logged, q)
-		} else {
-			stored = append(stored, q)
-		}
-	}
 	languages := make(map[string]string, len(rf.Rules))
 	for _, r := range rf.Rules {
 		languages[r.ID] = r.Language
@@ -410,16 +400,9 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 	if err != nil {
 		return nil, err
 	}
-	readers := make([][]string, len(rf.Rules))
-	for _, parsed := range [][]parsedQuery{parseQueries(stored), parseQueries(logged)} {
-		for i, r := range rf.Rules {
-			found, err := rf.readersOf(r, parsed, scoped, languages, text, ev)
-			if err != nil {
-				return nil, err
-			}
-			readers[i] = append(readers[i], found...)
-		}
-		scoped = nil // counted once
+	readers, err := rf.readersOfRules(queries, scoped, languages, text, ev)
+	if err != nil {
+		return nil, err
 	}
 	for i, r := range rf.Rules {
 		reasons := readers[i]
@@ -570,6 +553,32 @@ func parseQueries(queries []analyze.UsageQuery) []parsedQuery {
 		out[i].query, out[i].err = logql.Parse(q.Expr)
 	}
 	return out
+}
+
+// readersOfRules is why each rule is no longer safe, in the order of the rules. The query log can hold
+// thousands of queries, so the stored ones are decided for every rule first: a deadline must not hide the
+// reader a dashboard shows.
+func (rf *RulesFile) readersOfRules(queries []analyze.UsageQuery, scoped []analyze.ScopedReader, languages map[string]string, text *disclosure, ev *evaluation) ([][]string, error) {
+	var stored, logged []analyze.UsageQuery
+	for _, q := range queries {
+		if q.Source == queryLogSource {
+			logged = append(logged, q)
+		} else {
+			stored = append(stored, q)
+		}
+	}
+	readers := make([][]string, len(rf.Rules))
+	for _, parsed := range [][]parsedQuery{parseQueries(stored), parseQueries(logged)} {
+		for i, r := range rf.Rules {
+			found, err := rf.readersOf(r, parsed, scoped, languages, text, ev)
+			if err != nil {
+				return nil, err
+			}
+			readers[i] = append(readers[i], found...)
+		}
+		scoped = nil // counted once
+	}
+	return readers, nil
 }
 
 // readersOf is why rule r is no longer safe to enforce: every query that reads its lines (a query
