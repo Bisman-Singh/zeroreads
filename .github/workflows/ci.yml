@@ -5,45 +5,61 @@ on:
   pull_request:
 permissions:
   contents: read
+# A newer push to a pull request cancels its older run. Every push to main runs to the end: the release
+# gate needs a passing run of that push.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  GOPROXY: https://proxy.golang.org|direct # any proxy error falls back to the origin; go.sum still checks every module
 # Every action is pinned to a commit, every tool to the version the suites were verified with, and the
 # runner to the Ubuntu release they run on.
 jobs:
   check:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod # pins the exact Go release the module declares
       - run: ./scripts/check.sh
   lint:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - uses: ./.github/actions/go-install
+        with:
+          package: github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0 # built with the module's Go: an older build refuses a newer target
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.14.0
-          install-mode: goinstall # built with the module's Go: an older build refuses a newer target
+          install-mode: none # the build above
           args: --build-tags e2e,docker
   vulnerabilities:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+      - uses: ./.github/actions/go-install
+        with:
+          package: golang.org/x/vuln/cmd/govulncheck@v1.8.0
+      - run: govulncheck ./...
   secrets:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,11 +73,12 @@ jobs:
       - run: /tmp/gitleaks git --config .gitleaks.toml --redact --no-banner .
   runtimes:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - run: ./scripts/check-runtimes.sh
@@ -79,7 +96,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: helm v4.0.4, checked against its published SHA-256
@@ -88,7 +105,9 @@ jobs:
           echo "29454bc351f4433e66c00f5d37841627cbbcc02e4c70a6d796529d355237671c  /tmp/helm.tgz" | sha256sum -c -
           tar -xzf /tmp/helm.tgz -C /tmp
           sudo install /tmp/linux-amd64/helm /usr/local/bin/helm
-      - run: go install sigs.k8s.io/kind@v0.31.0
+      - uses: ./.github/actions/go-install
+        with:
+          package: sigs.k8s.io/kind@v0.31.0
       - run: ./e2e/run.sh
         env:
           E2E_GRAFANA_DASHBOARDS: "2000" # the local benchmark uses 5000; this bounds the hosted runner's time

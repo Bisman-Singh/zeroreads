@@ -1,0 +1,22 @@
+name: go install
+description: Installs a Go command at an exact version, retrying when the module proxy or the checksum database fails.
+inputs:
+  package:
+    description: Import path and exact version, such as golang.org/x/vuln/cmd/govulncheck@v1.8.0.
+    required: true
+runs:
+  using: composite
+  steps:
+    # setup-go has already put GOPATH/bin on the PATH.
+    - shell: bash
+      env:
+        PACKAGE: ${{ inputs.package }}
+        GOPROXY: https://proxy.golang.org|direct # any proxy error falls back to the origin; the checksum database still checks it
+      run: |
+        for attempt in 1 2 3; do
+          if go install "${PACKAGE}"; then exit 0; fi
+          echo "::warning::go install ${PACKAGE} failed, attempt ${attempt} of 3"
+          if [ "${attempt}" -lt 3 ]; then sleep $((attempt * 15)); fi
+        done
+        echo "::error::go install ${PACKAGE} failed 3 times"
+        exit 1

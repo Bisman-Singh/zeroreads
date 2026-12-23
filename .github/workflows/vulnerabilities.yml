@@ -1,0 +1,27 @@
+name: vulnerabilities
+# CI scans a commit only when it is pushed. Advisories are published every week, so main is scanned
+# every week too, against the current database.
+on:
+  schedule:
+    - cron: "17 3 * * 1" # Mondays 03:17 UTC
+  workflow_dispatch: {}
+permissions:
+  contents: read
+env:
+  GOPROXY: https://proxy.golang.org|direct # any proxy error falls back to the origin; go.sum still checks every module
+jobs:
+  govulncheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: ./.github/actions/go-install
+        with:
+          package: golang.org/x/vuln/cmd/govulncheck@v1.8.0
+      - run: govulncheck ./...
