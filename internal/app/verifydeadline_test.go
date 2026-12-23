@@ -147,3 +147,24 @@ func TestSlowGrafanaEndsAtTheDeadline(t *testing.T) {
 		t.Fatalf("unchecked %q", res.Unchecked)
 	}
 }
+
+// A read the deadline ended may have missed a reader, so no verdict says that gaps alone fail the rules,
+// even when the config accepts an unreadable query log.
+func TestAnUnfinishedReadIsNotGapsOnly(t *testing.T) {
+	for _, stuck := range []bool{false, true} {
+		lk := queryLogLoki(t)
+		if stuck {
+			lk = stuckRead(t, lk, 0)
+		}
+		c, rf := verifySetup(t, lk.URL, grafanaAnswering(t, lk.URL, nil).URL, false)
+		c.Policy.Acknowledge = append(c.Policy.Acknowledge, "querylog-unreadable")
+		c.Evaluation.Deadline.Duration = 5 * time.Second
+		res := timedVerify(t, c, rf)
+		if len(res.Violations) != len(rf.Rules) || len(res.Unchecked) != 0 {
+			t.Fatalf("stuck %v: violations %v, unchecked %q", stuck, res.Violations, res.Unchecked)
+		}
+		if res.GapsOnly == stuck {
+			t.Errorf("stuck %v: GapsOnly is %v", stuck, res.GapsOnly)
+		}
+	}
+}

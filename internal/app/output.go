@@ -365,6 +365,7 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 	ev := &evaluation{ctx: decisions}
 	rep := &Report{}
 	queries, scoped, gaps := c.evidence(reading, now, rf.services(), rep)
+	readToEnd := reading.Err() == nil
 	topoGaps, err := c.topologyGaps(rep)
 	if err != nil {
 		return nil, err
@@ -456,7 +457,7 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 	if len(ev.undecided) > 0 {
 		res.Unchecked = append(res.Unchecked, ev.report(c.deadline(), text))
 	}
-	res.GapsOnly = gapsOnly && gapCount > 0 && len(forEveryRule) == gapCount && len(rf.Rules) > 0 && len(res.Unchecked) == 0
+	res.GapsOnly = gapsOnly && gapCount > 0 && len(forEveryRule) == gapCount && len(rf.Rules) > 0 && len(res.Unchecked) == 0 && readToEnd
 	res.TextHidden = text.hidden
 	return res, nil
 }
