@@ -38,8 +38,8 @@ what to do when every rule is blocked.
 
 ## What has been measured
 
-Every number in this section except the demo's comes from one run of this repository's test suites on a
-development build of 0.1.3, on a laptop, against the real engines under
+Every number in this section except the demo's comes from one run of this repository's test suites on the
+code of 0.1.3, on a laptop, against the real engines under
 [Supported versions](#supported-versions). The split of the 9,114 was recounted with the same generators.
 Timings change with the machine and its load.
 
@@ -53,10 +53,10 @@ Timings change with the machine and its load.
   3,320 of the assumed ones, 76%, Loki returned none of the rule's stored lines. Such a reader can block
   a rule that is safe. The report names each assumption.
 - **Exact answers hold.** 388 of the 2,717 exact answers were checked on Loki, and all 388 were right.
-- **Real dashboards are mostly assumed readers.** 374 public Loki dashboards were downloaded and 372
-  imported. They hold 2,496 Loki queries, and 2,259 of them, 90.5%, parse. With the default scope label
-  `service_name`, 36 of those 2,259, 1.6%, are exact. With the scope label set to whatever label each
-  query selects by, 29.8% are. No single install can do that for every query. 50.5% pick their streams
+- **Real dashboards are mostly assumed readers.** 374 public Loki dashboards were downloaded and 371
+  imported. They hold 2,517 Loki queries, and 2,280 of them, 90.6%, parse. With the default scope label
+  `service_name`, 36 of those 2,280, 1.6%, are exact. With the scope label set to whatever label each
+  query selects by, 29.7% are. No single install can do that for every query. 51.0% pick their streams
   with a template variable, which counts as reading every service it could name.
 - **A demo app.** The OpenTelemetry demo ran on a local kind cluster with one dashboard, one alert and
   three ad-hoc queries written for it. 29 of 46 rules acted. In a 15-minute shadow window their lines were
@@ -65,10 +65,10 @@ Timings change with the machine and its load.
   them was stored. The evidence window was 10 minutes, and both Grafana gaps were acknowledged. This shows
   the loop works. It is not a savings estimate. The run predates 0.1.0. Its report is in
   [docs/demo-report.md](docs/demo-report.md).
-- **Scale.** 999,999 log lines, 12 rules and 300,000 executions of 20,000 distinct queries took 2m14s at a
-  62 MB peak. All but one query named a service without logs, so this measures reading the query log, not
-  hard decisions. A Grafana with 5,000 dashboards took 4m32s at 257 MB. 1,000,000 OpenSearch audit entries
-  of two distinct searches took 52s to read.
+- **Scale.** 999,999 log lines, 12 rules and 300,000 executions of 20,000 distinct queries took 3m27s at a
+  68 MB peak. All but one query named a service without logs, so this measures reading the query log, not
+  hard decisions. A Grafana with 5,000 dashboards took 3m45s at 373 MB. 1,000,000 OpenSearch audit entries
+  of two distinct searches took 50s to read.
 - **Removal matches the prediction.** The tests compared every record that the real Collector, Vector and
   Fluent Bit delivered with what zeroreads predicted, in shadow and enforce, archive included.
 
