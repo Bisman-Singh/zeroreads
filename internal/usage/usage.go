@@ -117,6 +117,9 @@ func evaluate(parent context.Context, sel logql.Selection, r Rule, budget time.D
 	terms := []automaton.Term{{Pattern: r.Language}}
 	var ignored, approximate []string
 	for _, st := range sel.Stages {
+		if ctx.Err() != nil {
+			break // WitnessContext gives the reason, whatever the terms so far
+		}
 		t, why := stageTerms(ctx, st)
 		terms = append(terms, t...)
 		ignored = append(ignored, why...)
@@ -168,37 +171,9 @@ func stopped(parent context.Context, v Verdict) Verdict {
 	return v
 }
 
-// Memo remembers the verdicts of one run by selection and rule, so a selection that many queries
-// share is decided once for each rule. A verdict cut short by the caller's context is not kept.
-type Memo struct{ verdicts map[string]Verdict }
-
-// Evaluate is EvaluateContext, answered from the memo when this selection and rule were decided.
-func (m *Memo) Evaluate(ctx context.Context, sel logql.Selection, r Rule) Verdict {
-	key := memoKey(sel, r)
-	if v, ok := m.verdicts[key]; ok {
-		return v
-	}
-	v := EvaluateContext(ctx, sel, r)
-	if !v.Stopped {
-		if m.verdicts == nil {
-			m.verdicts = map[string]Verdict{}
-		}
-		m.verdicts[key] = v
-	}
-	return v
-}
-
-// memoKey is everything a verdict depends on: the selection and the rule's scope and language.
-func memoKey(sel logql.Selection, r Rule) string {
-	scope := slices.Sorted(maps.Keys(r.Scope))
-	for i, k := range scope {
-		scope[i] = k + "=" + r.Scope[k]
-	}
-	return fmt.Sprintf("%#v\x00%q\x00%q\x00%v", sel, scope, r.Language.String(), r.Structured)
-}
-
 // tooComplex is why the selection is not decided, or "" when it can be: its regexes, in stream
-// matchers and line filters, would compile to more than automaton.QueryProgram instructions.
+// matchers and line filters, would compile to more than automaton.QueryProgram instructions, or their
+// character classes together are over automaton.MaxClassRanges or MaxClassLetters.
 func tooComplex(sel logql.Selection) string {
 	var exprs []string
 	for _, m := range sel.Matchers {
@@ -213,7 +188,7 @@ func tooComplex(sel logql.Selection) string {
 			}
 		}
 	}
-	total := 0
+	total, ranges, letters := 0, 0, 0
 	for _, e := range exprs {
 		n, err := automaton.Size(e)
 		if err != nil {
@@ -221,6 +196,14 @@ func tooComplex(sel logql.Selection) string {
 		}
 		if total += n; total > automaton.QueryProgram {
 			return fmt.Sprintf("regexes compile to more than %d instructions, too complex to decide", automaton.QueryProgram)
+		}
+		r, l, err := automaton.Classes(e)
+		if err != nil {
+			continue
+		}
+		ranges, letters = ranges+r, letters+l
+		if ranges > automaton.MaxClassRanges || letters > automaton.MaxClassLetters {
+			return "regexes hold too many wide character classes, too complex to decide"
 		}
 	}
 	return ""
@@ -243,6 +226,9 @@ func supersets(ctx context.Context, st logql.Stage) []string {
 	}
 	var out []string
 	for _, f := range st.Alternatives {
+		if ctx.Err() != nil {
+			return nil // the caller stops too
+		}
 		if f.Kind != "regex" {
 			continue
 		}
@@ -397,16 +383,20 @@ func matchLabel(m logql.Matcher, val string) (ok, known bool) {
 }
 
 // variableRe matches Grafana template syntax: $name, ${name...}, [[name]].
-var variableRe = regexp.MustCompile(`\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\[\[[^\]]*\]\]`)
+var variableRe = regexp.MustCompile(`\$\{[^}]*\}|\$\w+|\[\[[^\]]*\]\]`)
 
 // hasVariable reports whether s holds a Grafana template variable, whose value is unknown here.
 func hasVariable(s string) bool { return variableRe.MatchString(s) }
 
-// stageTerms turns one line filter stage into automaton terms, and says what it had to ignore.
+// stageTerms turns one line filter stage into automaton terms, and says what it had to ignore. Once
+// ctx is done it gives neither, and nothing may be decided from what it gave.
 func stageTerms(ctx context.Context, st logql.Stage) ([]automaton.Term, []string) {
 	if !st.Negative {
 		var alts []string
 		for _, f := range st.Alternatives {
+			if ctx.Err() != nil {
+				return nil, nil // the caller stops too
+			}
 			exprs, ok, why := positiveExprs(f)
 			if !ok {
 				return nil, []string{why}
@@ -422,6 +412,9 @@ func stageTerms(ctx context.Context, st logql.Stage) ([]automaton.Term, []string
 	var terms []automaton.Term
 	var why []string
 	for _, f := range st.Alternatives {
+		if ctx.Err() != nil {
+			return nil, nil // the caller stops too
+		}
 		p, ok, reason := exactPattern(ctx, f)
 		if !ok {
 			why = append(why, reason)

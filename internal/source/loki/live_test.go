@@ -215,3 +215,87 @@ func TestQueryLogWithShippedLabelsOnRealLoki(t *testing.T) {
 		}
 	}
 }
+
+// Loki keeps the last of a repeated key, so a client's tag can move its query's line from one read to
+// the other. Each such line is in exactly one of them and is read as the query it is.
+func TestTaggedQueriesOnRealLoki(t *testing.T) {
+	base := liveBase(t)
+	now := time.Now()
+	var at []time.Time
+	var lines []string
+	for i, tags := range tagSets {
+		at = append(at, now.Add(-10*time.Minute+time.Duration(i)*time.Second))
+		lines = append(lines, taggedLine("frontend", fmt.Sprintf(`{service_name="checkout"} |= "q%d"`, i), tags))
+	}
+	ql := &QueryLog{Logs: &Client{Base: base}, Selector: livePush(t, base, at, lines)}
+	res := readUntil(t, ql, now.Add(-time.Hour), len(lines))
+	if res.Lines != len(lines) || len(res.Queries) != len(lines) || res.Metadata+res.Unparsed+res.Tails+res.Patterns+res.Foreign != 0 {
+		t.Fatalf("read %+v, want each of the %d queries", res, len(lines))
+	}
+	for _, q := range res.Queries {
+		if q.Count != 1 || q.Component != "frontend" {
+			t.Errorf("%+v", q)
+		}
+	}
+	kept := map[string]int{}
+	for _, filter := range []string{own, notOwn} {
+		got, err := ql.Logs.QueryRange(context.Background(), ql.Selector+queryLogLines+filter, now.Add(-time.Hour), now, MaxLines)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range got {
+			kept[e.Line]++
+			m, err := logfmt.Parse(e.Line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if wantOwn := m["source"] == ownSource && strings.HasPrefix(m["caller"], "metrics.go") && m["msg"] != "starting to tail logs"; wantOwn != (filter == own) {
+				t.Errorf("Loki did not decide by the last of a repeated key: %s", e.Line)
+			}
+		}
+	}
+	for _, l := range lines {
+		if kept[l] != 1 {
+			t.Errorf("in %d of the two reads: %s", kept[l], l)
+		}
+	}
+}
+
+// Loki logs a query's start with the client's tags too. Such a line never shows the query log was
+// written, and a query's own line always does, with the caller and msg as labels of the stream or not.
+func TestTagsNeverChangeWhetherTheLogIsAliveOnRealLoki(t *testing.T) {
+	base := liveBase(t)
+	now := time.Now().Truncate(time.Second)
+	var at []time.Time
+	var lines []string
+	alive := 0
+	for i, tags := range append([]string{"caller=metrics.go", "caller=metrics.go caller=metrics.go"}, tagSets...) {
+		ts := now.Add(-time.Duration(10+i) * time.Minute)
+		at = append(at, ts, ts.Add(time.Second))
+		lines = append(lines, taggedLine("frontend", `{a="b"}`, tags),
+			`level=info caller=roundtrip.go:412 org_id=fake msg="executing query" type=range query="{a=\"b\"} |= \"caller=metrics.go\"" step=14000 `+tags)
+		alive++
+	}
+	for i, tags := range []string{"caller_extracted=metrics.go", `msg_extracted="starting to tail logs"`, "caller_extracted=metrics.go caller=metrics.go",
+		"caller-extracted=metrics.go", `msg-extracted="starting to tail logs"`, "path-extracted=/loki/api/v1/patterns"} {
+		at = append(at, now.Add(-time.Duration(40+i)*time.Minute))
+		lines = append(lines, `level=info caller=roundtrip.go:412 org_id=fake msg="executing query" type=range query="{a=\"b\"} |= \"caller=metrics.go\"" step=14000 `+tags)
+	}
+	for _, kind := range []string{"neither", "stream", "metadata"} {
+		ql := &QueryLog{Logs: &Client{Base: base}, Selector: shippedAs(t, base, kind, false, at, lines)}
+		readUntil(t, ql, now.Add(-time.Hour), len(lines))
+		read, err := ql.Logs.QueryRange(context.Background(), ql.liveExpr(), now.Add(-time.Hour), now, MaxLines)
+		if err != nil || len(read) != alive {
+			t.Errorf("%s: a log query keeps %d lines, want %d: %v", kind, len(read), alive, err)
+		}
+		for _, e := range read {
+			if !strings.Contains(e.Line, " caller=metrics.go:285 ") {
+				t.Errorf("%s: alive by its tags: %s", kind, e.Line)
+			}
+		}
+		counted, err := ql.Logs.Instant(context.Background(), "sum(count_over_time("+ql.liveExpr()+" [1h]))", now)
+		if err != nil || len(counted) != 1 || counted[0].Value != float64(alive) {
+			t.Errorf("%s: a sum counts %v, want %d: %v", kind, counted, alive, err)
+		}
+	}
+}

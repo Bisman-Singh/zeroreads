@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/Bisman-Singh/zeroreads/internal/fetch"
@@ -33,6 +31,7 @@ func (r *orgReader) loadLibraries(ctx context.Context) {
 		for _, e := range resp.Result.Elements {
 			r.libraries[e.UID] = true
 			r.classicPanels("librarypanel:"+e.UID, []any{withoutLibraryRef(e.Model)})
+			r.links(ctx, "librarypanel:"+e.UID, e.Model)
 		}
 		if len(resp.Result.Elements) == 0 || page*100 >= resp.Result.TotalCount {
 			return
@@ -68,6 +67,7 @@ func (r *orgReader) alertRules(ctx context.Context) {
 			DatasourceUID string         `json:"datasourceUid"`
 			Model         map[string]any `json:"model"`
 		} `json:"data"`
+		Annotations any `json:"annotations"`
 	}
 	if err := r.do(ctx, "/api/v1/provisioning/alert-rules", &rules); err != nil {
 		r.unread("alertrules", err, "list: %v", err)
@@ -78,6 +78,7 @@ func (r *orgReader) alertRules(ctx context.Context) {
 		if rule.Record != nil {
 			kind = "recordingrule"
 		}
+		r.links(ctx, kind+":"+rule.UID, rule.Annotations) // a runbook or a summary often links to the logs
 		for i, d := range rule.Data {
 			if d.DatasourceUID == "__expr__" || d.DatasourceUID == "-100" {
 				continue // server-side expressions do not read logs
@@ -127,93 +128,23 @@ func (r *orgReader) shortURLs(ctx context.Context) {
 			r.gap(origin, "bad path: %v", err)
 			continue
 		}
-		if drilldown {
-			r.drilldownLink(origin, u.Query())
+		q, err := linkParams(u.RawQuery)
+		if err != nil {
+			r.gap(origin, "%v", err)
 			continue
 		}
-		q := u.Query()
-		found := false
-		if panes := q.Get("panes"); panes != "" {
-			var m map[string]explorePane
-			if err := fetch.Decode([]byte(panes), &m); err != nil {
-				r.gap(origin, "panes: %v", err)
-				continue
-			}
-			for name, pane := range m {
-				found = r.explorePane(origin+"/"+name, pane) || found
-			}
+		if drilldown {
+			r.drilldownLink(origin, u.Path, q)
+			continue
 		}
-		for _, side := range []string{"left", "right"} {
-			if v := q.Get(side); v != "" {
-				var pane explorePane
-				if err := fetch.Decode([]byte(v), &pane); err != nil {
-					r.gap(origin, "%s: %v", side, err)
-					continue
-				}
-				found = r.explorePane(origin+"/"+side, pane) || found
-			}
+		found, why := r.exploreLink(origin, q)
+		for _, err := range why {
+			r.gap(origin, "%v", err)
 		}
-		if !found {
+		if !found && len(why) == 0 {
 			r.gap(origin, "explore link without readable queries")
 		}
 	}
-}
-
-// drilldownApp is the path prefix of Logs Drilldown links.
-const drilldownApp = "a/grafana-lokiexplore-app/"
-
-// streamLabel is a label name that may be written into a stream selector as it is.
-var streamLabel = regexp.MustCompile(`\A[a-zA-Z_][a-zA-Z0-9_]*\z`)
-
-// drilldownLink reads a Logs Drilldown link. The app builds its queries from the link's variables:
-// var-ds names the datasource and each var-filters a stream filter, key|operator|value. Only filters
-// on equality are read; leaving out any other filter, and the line, field, level and pattern filters,
-// can only widen what the link is taken to read. A link with no such filter is a gap.
-func (r *orgReader) drilldownLink(origin string, q url.Values) {
-	ds := []string{AnyLoki} // no datasource: the one the user last picked
-	if uids, _ := r.resolve(q.Get("var-ds")); len(uids) > 0 {
-		ds = uids
-	}
-	var matchers []string
-	for _, f := range q["var-filters"] {
-		key, rest, _ := strings.Cut(f, "|")
-		op, value, ok := strings.Cut(rest, "|")
-		// __gf marks the app's own escaping of separators in a value, which is not decoded here.
-		if ok && op == "=" && streamLabel.MatchString(key) && !strings.Contains(value, "__gf") {
-			matchers = append(matchers, key+"="+strconv.Quote(value))
-		}
-	}
-	if len(matchers) == 0 {
-		r.gap(origin, "Logs Drilldown link without an equality stream filter, so the streams it shows are unknown")
-		return
-	}
-	r.add(origin, ds, "{"+strings.Join(matchers, ", ")+"}", false)
-}
-
-// explorePane is one pane of an Explore link: its datasource and its queries.
-type explorePane struct {
-	Datasource any              `json:"datasource"`
-	Queries    []map[string]any `json:"queries"`
-}
-
-// explorePane adds a pane's queries and reports whether it had any.
-func (r *orgReader) explorePane(origin string, pane explorePane) bool {
-	for i, q := range pane.Queries {
-		r.exploreQuery(fmt.Sprintf("%s/%d", origin, i), pane.Datasource, q)
-	}
-	return len(pane.Queries) > 0
-}
-
-// exploreQuery adds one query of an Explore pane or history entry whose own datasource is paneRef.
-func (r *orgReader) exploreQuery(origin string, paneRef any, q map[string]any) {
-	ref := q["datasource"]
-	ds, inherit := r.resolve(ref)
-	if inherit {
-		ref = paneRef
-		ds, _ = r.resolve(ref)
-	}
-	expr, _ := q["expr"].(string)
-	r.addQuery(origin, ref, ds, expr, false)
 }
 
 // queryHistory reads the Explore history visible to the credentials' user. Other users' history is
@@ -266,7 +197,8 @@ func (r *orgReader) correlations(ctx context.Context) {
 		}
 		for _, c := range resp.Correlations {
 			if c.Type != "" && c.Type != "query" {
-				continue // external links do not run queries
+				r.links(ctx, "correlation:"+c.UID, c.Config.Target) // a URL, which can open Explore
+				continue
 			}
 			ds, _ := r.resolve(c.TargetUID)
 			expr, _ := c.Config.Target["expr"].(string)

@@ -128,3 +128,39 @@ func TestVerifyResultShownLeavesOutRuleText(t *testing.T) {
 		t.Fatalf("shown with text: %s", s)
 	}
 }
+
+// A proxy that answers a sum with one series for each backend leaves drift unmeasured. The error names
+// the query, which holds the rule's language, only when text is shown.
+func TestDriftWithManySeriesHidesText(t *testing.T) {
+	inner := queryLogLoki(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/loki/api/v1/query" {
+			_, _ = w.Write([]byte(`{"data":{"resultType":"vector","result":[{"metric":{"b":"1"},"value":[1,"1"]},{"metric":{"b":"2"},"value":[1,"1"]}]}}`))
+			return
+		}
+		inner.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	for _, show := range []bool{false, true} {
+		c, rf := verifySetup(t, srv.URL, down(t).URL, false)
+		c.Output.ShowText = show
+		rf.Rules = rf.Rules[:1]
+		rf.Rules[0].Template, rf.Rules[0].Language = "card 4111 refreshed", `\Acard 4111 refreshed\z`
+		res, err := Verify(context.Background(), c, rf, time.Now(), VerifyOptions{Drift: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(res.DriftUnmeasured, "expected one series") || !strings.Contains(res.DriftUnmeasured, "got 2") {
+			t.Errorf("show %v: %q", show, res.DriftUnmeasured)
+		}
+		b, err := json.Marshal(res.Shown(show))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, s := range map[string]string{"drift": res.DriftUnmeasured, "json": string(b), "step summary": StepSummary(res, 1)} {
+			if strings.Contains(s, "4111") != show {
+				t.Errorf("show %v: %s: %.300s", show, name, s)
+			}
+		}
+	}
+}

@@ -74,7 +74,7 @@ func Do(ctx context.Context, c *http.Client, req *http.Request) (Response, error
 	for attempt := 1; ; attempt++ {
 		res, retryAfter, err := once(&guarded, req.Clone(ctx))
 		res.secrets = credentials(req)
-		err = withoutRedirectTarget(err, res.secrets)
+		err = Failure(req, withoutRedirectTarget(err, res.secrets))
 		if attempt == attempts || !transient(req.Method, res.Status, err) {
 			return res, err
 		}
@@ -115,11 +115,13 @@ func redirect(req *http.Request, via []*http.Request) error {
 	secrets := secretForms(credentials(first))
 	switch {
 	case first.Method != http.MethodGet:
-		return fmt.Errorf("%w: %s %s was redirected; a write is never redirected", ErrRedirect, first.Method, where(first.URL, secrets))
+		return &refused{why: fmt.Sprintf("%s %s was redirected; a write is never redirected", first.Method, where(first.URL, secrets)),
+			quiet: "a write is never redirected"}
 	case req.URL.Scheme != first.URL.Scheme || req.URL.Host != first.URL.Host:
-		return fmt.Errorf("%w: %s was redirected to another server, %s", ErrRedirect, where(first.URL, secrets), where(req.URL, secrets))
+		return &refused{why: fmt.Sprintf("%s was redirected to another server, %s", where(first.URL, secrets), where(req.URL, secrets)),
+			quiet: "it leads to another server, " + req.URL.Scheme + "://" + req.URL.Host}
 	case len(via) >= 10:
-		return fmt.Errorf("%w: %s was redirected 10 times", ErrRedirect, where(first.URL, secrets))
+		return &refused{why: where(first.URL, secrets) + " was redirected 10 times", quiet: "redirected 10 times"}
 	}
 	return nil
 }
@@ -217,12 +219,7 @@ func Excerpt(body []byte, secrets ...string) string {
 	// Only the start is shown, so only the start is redacted: an escaped secret is at most 6 times
 	// its length, and a huge body costs no more than a short one.
 	raw := strings.TrimSpace(string(body[:min(len(body), n+8*longest(forms)+64)]))
-	s := redact(raw, forms)
-	if plain := unescaped(raw); plain != raw {
-		if r := redact(plain, forms); r != plain {
-			s = r
-		}
-	}
+	s := redactAll(raw, forms)
 	if len(s) <= n {
 		return s
 	}
@@ -243,6 +240,17 @@ func redact(s string, forms []string) string {
 		s = strings.ReplaceAll(s, f, redacted)
 	}
 	return authValue.ReplaceAllString(s, "${1} "+redacted)
+}
+
+// redactAll is redact that also finds a secret s spells with escapes: when s decoded shows one, the
+// answer is s decoded.
+func redactAll(s string, forms []string) string {
+	if plain := unescaped(s); plain != s {
+		if r := redact(plain, forms); r != plain {
+			return r
+		}
+	}
+	return redact(s, forms)
 }
 
 // escapes are the JSON escapes and percent escapes a server may spell a secret with.

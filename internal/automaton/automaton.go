@@ -67,6 +67,46 @@ func Size(expr string) (int, error) {
 	return min(size(re)+2, MaxProgram+1), nil
 }
 
+// MaxClassRanges and MaxClassLetters bound the character classes of one query selection: the ranges
+// they hold, and the characters among them that Go looks up case variants of each time it writes the
+// regex out, about 125,000 for a class such as [^,]. A class is one instruction, so QueryProgram does
+// not see either. Together they allow about 100 of the widest classes.
+const (
+	MaxClassRanges  = 20000
+	MaxClassLetters = 12500000
+)
+
+// Classes is how many ranges the character classes of expr hold and how many characters with possible
+// case variants they cover, a repeated class counted each time. A count above its bound is reported
+// as the bound plus one.
+func Classes(expr string) (ranges, letters int, err error) {
+	re, err := syntax.Parse(expr, syntax.Perl)
+	if err != nil {
+		return 0, 0, err
+	}
+	ranges, letters = classes(re)
+	return ranges, letters, nil
+}
+
+// firstCased and lastCased enclose every character with a case variant, as regexp/syntax counts them.
+const firstCased, lastCased = 0x41, 0x1e943
+
+func classes(re *syntax.Regexp) (ranges, letters int) {
+	for i := 0; re.Op == syntax.OpCharClass && i+1 < len(re.Rune); i += 2 {
+		ranges++
+		letters += max(0, int(min(re.Rune[i+1], lastCased))-int(max(re.Rune[i], firstCased))+1)
+	}
+	for _, s := range re.Sub {
+		r, l := classes(s)
+		ranges, letters = min(ranges+r, MaxClassRanges+1), min(letters+l, MaxClassLetters+1)
+	}
+	if re.Op == syntax.OpRepeat {
+		n := max(re.Min, re.Max, 1) // Max is -1 when it has no end
+		ranges, letters = ranges*n, letters*n
+	}
+	return min(ranges, MaxClassRanges+1), min(letters, MaxClassLetters+1)
+}
+
 // size bounds the program of re as Go's parser estimates it, saturating above MaxProgram so nested
 // repetitions cannot overflow. The compiled program adds two instructions: a fail and the match.
 func size(re *syntax.Regexp) int {

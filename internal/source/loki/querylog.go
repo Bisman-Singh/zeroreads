@@ -155,16 +155,20 @@ func (q *QueryLog) EvidenceExpr() string { return q.Selector + queryLogLines }
 func (q *QueryLog) liveExpr() string { return q.Selector + queryLogLines + liveLines }
 
 // ownLabels parses what tells the analyzer's own queries apart, under names no stream carries, so
-// a stream or metadata label of the same name cannot stand in for the line's own key. Like
-// logfmt.Parse, Loki keeps the last of a repeated key.
+// a stream or metadata label of the same name cannot stand in for the line's own key. A renamed key
+// takes the last value of a repeated one, so a client's tag can move its query's line between the two
+// reads below. It is always in exactly one, and is classified there by the values Loki wrote.
 const ownLabels = ` | logfmt --strict zeroreads_caller="caller", zeroreads_source="source", zeroreads_msg="msg", zeroreads_path="path"`
 
 // liveLines keeps the lines whose own fields make them a query, a tail or a pattern request. A line
 // that only quotes one, in the text of a query say, does not show the query log was written. It
 // filters on the keys' own names: Loki 3.7.8 extracts nothing for a renamed key in a sum of counts.
 // When a stream label or structured metadata has the name, Loki writes the line's key to
-// <name>_extracted, so that one decides wherever it is set.
-const liveLines = ` | logfmt --strict | __error__="" | (caller_extracted=~"(?s)metrics\\.go.*" or caller_extracted="" and caller=~"(?s)metrics\\.go.*"` +
+// <name>_extracted, so that one decides wherever it is set. Either holds the first value of a repeated
+// key, which is Loki's and not a client's tag. A tag named <name>_extracted, or <name>-extracted since
+// Loki reads a hyphen as an underscore, could still decide, so a line with one does not count; inside a
+// query's text the value starts with an escaped quote.
+const liveLines = ` !~ " (caller|msg|path)[-_]extracted=[^~\\\\]" | logfmt --strict | __error__="" | (caller_extracted=~"(?s)metrics\\.go.*" or caller_extracted="" and caller=~"(?s)metrics\\.go.*"` +
 	` or msg_extracted="starting to tail logs" or msg_extracted="" and msg="starting to tail logs"` +
 	` or path_extracted="/loki/api/v1/patterns" or path_extracted="" and path="/loki/api/v1/patterns")`
 
@@ -233,32 +237,88 @@ type logReader struct {
 	ownFrontend bool                  // an own query was logged by the frontend
 }
 
+// lineKeys are the keys of a query-log line in the order written. Loki 3.7.8 writes its own keys first
+// and then the tags the client sent in X-Query-Tags, whatever they are called, so the first of a
+// repeated key is Loki's.
+type lineKeys []logfmt.Pair
+
+func parseKeys(line string) (lineKeys, error) {
+	pairs, err := logfmt.Pairs(line)
+	return pairs, err
+}
+
+// first is the value Loki gave key, and whether the line has it.
+func (l lineKeys) first(key string) (string, bool) {
+	i := l.index(key)
+	if i < 0 {
+		return "", false
+	}
+	return l[i].Value, true
+}
+
+// get is the value Loki gave key, or "".
+func (l lineKeys) get(key string) string {
+	v, _ := l.first(key)
+	return v
+}
+
+func (l lineKeys) index(key string) int {
+	return slices.IndexFunc(l, func(p logfmt.Pair) bool { return p.Key == key })
+}
+
+// before is the keys written before key, none when the line does not have it.
+func (l lineKeys) before(key string) lineKeys { return l[:max(l.index(key), 0)] }
+
+// isQuery reports whether metrics.go logged the line for a query.
+func (l lineKeys) isQuery() bool {
+	return strings.HasPrefix(l.get("caller"), "metrics.go") && l.get("query") != ""
+}
+
+// component is what logged the query. Loki names it before the query, so one named only after it is a
+// client's tag.
+func (l lineKeys) component() string { return l.before("query").get("component") }
+
+// sources are the values of the source key, which only tags set.
+func (l lineKeys) sources() []string {
+	var out []string
+	for _, p := range l {
+		if p.Key == "source" {
+			out = append(out, p.Value)
+		}
+	}
+	return out
+}
+
 func (r *logReader) line(e Entry) error {
 	r.res.Lines++
-	m, err := logfmt.Parse(e.Line)
+	m, err := parseKeys(e.Line)
 	if err != nil {
 		r.res.Unparsed++
 		return nil
 	}
+	// The caller comes first: a query's line can carry tags named like a tail's or a pattern request's.
 	switch {
-	case m["msg"] == "starting to tail logs" && m["selectors"] != "":
-		r.seen(e.TS)
-		if !isProbe(m["selectors"]) {
-			r.res.Tails++
-			r.other.add(m["selectors"], "tail", "tail", e.TS) // a person watching lines arrive
+	case strings.HasPrefix(m.get("caller"), "metrics.go"):
+		if !m.isQuery() {
+			return nil
 		}
-	case m["path"] == "/loki/api/v1/patterns" && m["param_query"] != "":
 		r.seen(e.TS)
-		if !isProbe(m["param_query"]) {
-			r.res.Patterns++
-			r.other.add(m["param_query"], "patterns", "patterns", e.TS) // pattern counts change with the lines
-		}
-	case strings.HasPrefix(m["caller"], "metrics.go") && m["query"] != "":
-		r.seen(e.TS)
-		if isOwnQuery(m["source"]) {
+		if isOwnQuery(m.sources()) {
 			r.own(m)
 		} else {
 			r.query(m, e.TS)
+		}
+	case m.get("msg") == "starting to tail logs" && m.get("selectors") != "":
+		r.seen(e.TS)
+		if q := m.get("selectors"); !isProbe(q) {
+			r.res.Tails++
+			r.other.add(q, "tail", "tail", e.TS) // a person watching lines arrive
+		}
+	case m.get("path") == "/loki/api/v1/patterns" && m.get("param_query") != "":
+		r.seen(e.TS)
+		if q := m.get("param_query"); !isProbe(q) {
+			r.res.Patterns++
+			r.other.add(q, "patterns", "patterns", e.TS) // pattern counts change with the lines
 		}
 	}
 	return nil
@@ -267,27 +327,33 @@ func (r *logReader) line(e Entry) error {
 // ownLine reads one of the lines Loki parses as the analyzer's own queries. One that logfmt.Parse
 // refuses cannot be told apart, so it is counted as unparsed.
 func (r *logReader) ownLine(e Entry) error {
-	m, err := logfmt.Parse(e.Line)
+	m, err := parseKeys(e.Line)
 	if err != nil {
 		r.res.Lines++
 		r.res.Unparsed++
 		return nil
 	}
-	if !strings.HasPrefix(m["caller"], "metrics.go") || m["query"] == "" {
+	if !m.isQuery() {
 		return nil
 	}
 	r.seen(e.TS)
+	// Loki took it by its last source. Another source before that one is another client's.
+	if src := m.sources(); len(src) > 1 && src[len(src)-1] == ownSource && !isOwnQuery(src) {
+		r.res.Lines++
+		r.query(m, e.TS)
+		return nil
+	}
 	r.own(m)
 	return nil
 }
 
 // own checks one of the analyzer's own query lines: a query it never sends came from another client.
-func (r *logReader) own(m map[string]string) {
-	if m["component"] == "frontend" {
+func (r *logReader) own(m lineKeys) {
+	if m.component() == "frontend" {
 		r.ownFrontend = true
 	}
-	if !indexOnly(m) && !isProbe(m["query"]) && !sends(m["query"]) {
-		r.foreign[m["component"]]++
+	if q := m.get("query"); !indexOnly(m) && !isProbe(q) && !sends(q) {
+		r.foreign[m.component()]++
 	}
 }
 
@@ -327,8 +393,8 @@ func (r *logReader) seen(ts time.Time) {
 }
 
 // query records one range or instant query line.
-func (r *logReader) query(m map[string]string, ts time.Time) {
-	if isProbe(m["query"]) {
+func (r *logReader) query(m lineKeys, ts time.Time) {
+	if isProbe(m.get("query")) {
 		return // liveness markers are not usage
 	}
 	if indexOnly(m) {
@@ -338,28 +404,32 @@ func (r *logReader) query(m map[string]string, ts time.Time) {
 		r.res.Metadata++
 		return
 	}
-	comp := m["component"]
+	comp := m.component()
 	if r.byComponent[comp] == nil {
 		r.byComponent[comp] = executions{}
 	}
-	eq := r.byComponent[comp].add(m["query"], m["query_type"], comp, ts)
-	if src := m["source"]; src != "" && !slices.Contains(eq.Sources, src) {
-		eq.Sources = append(eq.Sources, src)
+	eq := r.byComponent[comp].add(m.get("query"), m.get("query_type"), comp, ts)
+	for _, src := range m.sources() {
+		if src != "" && !slices.Contains(eq.Sources, src) {
+			eq.Sources = append(eq.Sources, src)
+		}
 	}
 }
 
 // indexOnly reports whether a query-log line is a request that reads only the index. Loki 3.7.8 logs
 // query_type=volume for /index/volume and /index/volume_range, but also for detected_labels, with
 // api=detected_labels, and for detected_fields: only the volume line carries step and limit, and
-// anything else stays a reader.
-func indexOnly(m map[string]string) bool {
-	switch m["query_type"] {
+// anything else stays a reader. Loki writes both before the status, so a tag of either name does not
+// count, while an api from anywhere keeps the line a reader.
+func indexOnly(m lineKeys) bool {
+	switch m.get("query_type") {
 	case "labels", "series", "stats":
 		return true
 	case "volume":
-		_, step := m["step"]
-		_, limit := m["limit"]
-		_, api := m["api"]
+		own := m.before("status")
+		_, step := own.first("step")
+		_, limit := own.first("limit")
+		_, api := m.first("api")
 		return step && limit && !api
 	}
 	return false
@@ -504,7 +574,10 @@ func isProbe(query string) bool {
 
 // isOwnQuery recognises the analyzer's tag. Loki 3.7.8 logs a tag's key lower-cased and its value as
 // sent, so a value that differs from ownSource only in case is another client's: its query is usage.
-func isOwnQuery(source string) bool { return source == ownSource }
+// The analyzer sends the tag alone, so any other source beside it is another client's too.
+func isOwnQuery(sources []string) bool {
+	return len(sources) > 0 && !slices.ContainsFunc(sources, func(s string) bool { return s != ownSource })
+}
 
 // ProveLive sends a unique marker query to target and waits until it shows up in the query log.
 // It proves the query log is being written and is readable, end to end. The marker is sent without
@@ -520,8 +593,8 @@ func (q *QueryLog) ProveLive(ctx context.Context, target *Client, timeout time.D
 	if _, err := probe.QueryRange(ctx, `{zeroreads_probe="`+marker+`"}`, sent.Add(-time.Minute), sent.Add(time.Minute), 1); err != nil {
 		return unanswered{fmt.Errorf("sending marker query: %w", err)}
 	}
-	return q.waitFor(ctx, marker, timeout, func(m map[string]string) bool {
-		return strings.HasPrefix(m["caller"], "metrics.go") && strings.Contains(m["query"], marker)
+	return q.waitFor(ctx, marker, timeout, func(m lineKeys) bool {
+		return m.isQuery() && strings.Contains(m.get("query"), marker)
 	}, "Loki logs each query at info level, so check that its log level is info or debug and that "+q.Selector+" selects the logs of its query frontend and queriers")
 }
 
@@ -554,8 +627,8 @@ func (q *QueryLog) ProveTail(ctx context.Context, target *Client, timeout time.D
 		}
 		return unanswered{err}
 	}
-	return q.waitFor(ctx, marker, timeout, func(m map[string]string) bool {
-		return m["msg"] == "starting to tail logs" && strings.Contains(m["selectors"], marker)
+	return q.waitFor(ctx, marker, timeout, func(m lineKeys) bool {
+		return m.get("msg") == "starting to tail logs" && strings.Contains(m.get("selectors"), marker)
 	}, "live tails are not logged (they need info-level logs from the queriers)")
 }
 
@@ -579,8 +652,8 @@ func (q *QueryLog) ProvePatterns(ctx context.Context, target *Client, timeout ti
 		}
 		return unanswered{fmt.Errorf("sending marker pattern request: %w", err)}
 	}
-	return q.waitFor(ctx, marker, timeout, func(m map[string]string) bool {
-		return m["path"] == "/loki/api/v1/patterns" && strings.Contains(m["param_query"], marker)
+	return q.waitFor(ctx, marker, timeout, func(m lineKeys) bool {
+		return m.get("path") == "/loki/api/v1/patterns" && strings.Contains(m.get("param_query"), marker)
 	}, "pattern requests are not logged (set frontend.query_stats_enabled: true)")
 }
 
@@ -592,7 +665,7 @@ func newMarker() (string, error) {
 	return probePrefix + hex.EncodeToString(nonce), nil
 }
 
-func (q *QueryLog) waitFor(ctx context.Context, marker string, timeout time.Duration, match func(map[string]string) bool, why string) error {
+func (q *QueryLog) waitFor(ctx context.Context, marker string, timeout time.Duration, match func(lineKeys) bool, why string) error {
 	sent := time.Now().Add(-time.Minute)
 	deadline := time.Now().Add(timeout)
 	for {
@@ -601,7 +674,7 @@ func (q *QueryLog) waitFor(ctx context.Context, marker string, timeout time.Dura
 			return unanswered{fmt.Errorf("reading the query log: %w", err)}
 		}
 		for _, e := range entries {
-			if m, err := logfmt.Parse(e.Line); err == nil && match(m) {
+			if m, err := parseKeys(e.Line); err == nil && match(m) {
 				return nil
 			}
 		}

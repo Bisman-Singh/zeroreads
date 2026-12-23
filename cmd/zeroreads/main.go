@@ -72,10 +72,18 @@ func releaseVersion(set string, info *debug.BuildInfo, ok bool) string {
 }
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := interruptible(context.Background())
 	code := run(ctx, os.Args[1:], os.Stderr)
 	stop()
 	os.Exit(code)
+}
+
+// interruptible is parent until the first interrupt ends it. A second interrupt ends the process, so a
+// command that is slow to stop can still be stopped.
+func interruptible(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, stop := signal.NotifyContext(parent, os.Interrupt)
+	context.AfterFunc(ctx, stop)
+	return ctx, stop
 }
 
 // run runs one subcommand and returns the exit code.
@@ -208,6 +216,9 @@ func runEmit(args []string, stderr io.Writer) error {
 	}
 	if err := app.CheckEmit(cfg, rf, *format); err != nil {
 		return err
+	}
+	if old := app.OldRules(cfg, rf, time.Now()); old != "" {
+		_, _ = fmt.Fprintf(stderr, "emit: %s\n", old) // a failed write to stderr cannot be reported anywhere
 	}
 	if len(rf.Rules) == 0 {
 		_, _ = fmt.Fprintf(stderr, "emit: %s\n", noRuleLeft(*format)) // a failed write to stderr cannot be reported anywhere

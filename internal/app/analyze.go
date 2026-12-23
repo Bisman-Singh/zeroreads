@@ -490,7 +490,7 @@ func (c *Config) scalar(ctx context.Context, lc *loki.Client, q string, at time.
 	case 1:
 		return s[0].Value, nil
 	}
-	return 0, fmt.Errorf("expected one series from %s, got %d", q, len(s))
+	return 0, fetch.Unexpected("expected one series from %s, got %d", q, len(s))
 }
 
 // removes reports whether an action leaves no record in Loki for some lines. Dedupe and rollup
@@ -868,6 +868,7 @@ func (c *Config) readGrafana(ctx context.Context, g GrafanaConfig, rep *Report) 
 	if err != nil {
 		return nil, unreadable(err)
 	}
+	gc.ServiceLabel = c.Scope.LokiLabel
 	res, err := gc.Read(ctx)
 	if err != nil {
 		return nil, unreadable(err)
@@ -886,6 +887,9 @@ func (c *Config) readGrafana(ctx context.Context, g GrafanaConfig, rep *Report) 
 		rep.Notes = append(rep.Notes, fmt.Sprintf("grafana %s org %d %s: %s", g.URL, n.Org, n.Origin, n.Reason))
 	}
 	for _, gp := range res.Gaps {
+		if len(gp.Datasources) > 0 && !slices.ContainsFunc(gp.Datasources, func(d string) bool { return want.reads(gp.Org, d) }) {
+			continue // about queries on a different Loki
+		}
 		gaps = append(gaps, analyze.Gap{Source: "grafana", Origin: fmt.Sprintf("org %d %s", gp.Org, gp.Origin), Key: grafanaGapKey(g.URL, gp), Reason: gp.Reason, Quiet: gp.Quiet, Outage: gp.Outage})
 	}
 	return qs, gaps

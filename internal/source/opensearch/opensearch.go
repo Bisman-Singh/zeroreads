@@ -849,72 +849,46 @@ func expandList(in []string) []string {
 	return out
 }
 
-// queryTypes are the saved objects that run searches against an index pattern.
-var queryTypes = []string{"search", "visualization", "visualization-visbuilder", "augment-vis"}
-
+// readSavedObjects reads the stored queries of OpenSearch Dashboards. Every object is read and sorted
+// here by its own type field, whose mapping is not relied on.
 func (r *Reader) readSavedObjects(ctx context.Context, res *Result) error {
 	patterns := map[string]string{} // index-pattern id -> title
-	var searches []hit
-	var savedQueries []string
-	isQuery := map[string]bool{}
-	for _, t := range queryTypes {
-		isQuery[t] = true
-	}
-	// Every object is read and filtered here: the type field's mapping is not relied on.
+	var searches []savedObject
+	listed := map[string][]string{} // gap key -> the objects it is about
 	if err := r.scan(ctx, r.DashboardsIndex, map[string]any{"match_all": map[string]any{}}, func(h hit) error {
-		var doc struct {
-			Type         string `json:"type"`
-			IndexPattern struct {
-				Title string `json:"title"`
-			} `json:"index-pattern"`
-		}
-		if err := fetch.Decode(h.Source, &doc); err != nil {
+		o := savedObject{hit: h}
+		if err := fetch.Decode(h.Source, &o); err != nil {
 			res.Gaps = append(res.Gaps, Gap{Key: "opensearch-dashboards-unparsed", Origin: h.ID + " in " + h.Index, Reason: err.Error(), Quiet: fetch.Quiet(err)})
 			return nil
 		}
-		switch {
-		case doc.Type == "index-pattern":
-			patterns[h.Index+"\x00"+strings.TrimPrefix(h.ID, "index-pattern:")] = doc.IndexPattern.Title
-		case doc.Type == "query":
-			savedQueries = append(savedQueries, h.ID+" in "+h.Index)
-		case isQuery[doc.Type]:
-			searches = append(searches, h)
+		if o.Type == "index-pattern" {
+			patterns[h.Index+"\x00"+strings.TrimPrefix(h.ID, "index-pattern:")] = o.IndexPattern.Title
+			return nil
+		}
+		if key := o.gapKey(); key != "" {
+			listed[key] = append(listed[key], h.ID+" in "+h.Index)
+			return nil
+		}
+		if o.mayRead() {
+			searches = append(searches, o)
 		}
 		return nil
 	}); err != nil {
 		return err
 	}
-	if len(savedQueries) > 0 {
-		res.Gaps = append(res.Gaps, Gap{Key: "opensearch-saved-queries", Origin: r.DashboardsIndex,
-			Reason: "saved queries can be applied to any index pattern: " + strings.Join(savedQueries, ", ")})
+	for _, g := range savedGaps {
+		if objects := listed[g.key]; len(objects) > 0 {
+			res.Gaps = append(res.Gaps, Gap{Key: g.key, Origin: r.DashboardsIndex, Reason: g.reason + ": " + strings.Join(objects, ", ")})
+		}
 	}
-	for _, h := range searches {
-		var doc struct {
-			References []struct {
-				Type string `json:"type"`
-				ID   string `json:"id"`
-			} `json:"references"`
-		}
-		_ = json.Unmarshal(h.Source, &doc) // undecodable: no references, so it reads every index
-		var indices []string
-		unresolved := false
-		for _, ref := range doc.References {
-			if ref.Type != "index-pattern" {
-				continue
-			}
-			t, ok := patterns[h.Index+"\x00"+ref.ID]
-			if !ok {
-				unresolved = true
-				continue
-			}
-			indices = append(indices, strings.Split(t, ",")...)
-		}
-		if unresolved || len(indices) == 0 {
-			indices = nil // unknown target (a missing pattern, or a spec naming indices itself): every index
+	for _, o := range searches {
+		indices, reads := o.indices(patterns)
+		if !reads {
+			continue
 		}
 		// Saved searches and visualizations carry KQL or Lucene query strings and structured filters,
 		// none of which are interpreted, so they read everything in their indices.
-		res.Uses = append(res.Uses, Use{Source: "savedobject", Origin: h.ID + " in " + h.Index, Indices: expandList(indices), Opaque: true})
+		res.Uses = append(res.Uses, Use{Source: "savedobject", Origin: o.hit.ID + " in " + o.hit.Index, Indices: expandList(indices), Opaque: true})
 	}
 	return nil
 }

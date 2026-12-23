@@ -72,8 +72,10 @@ func (r *orgReader) dashboards(ctx context.Context) {
 			}
 			if v == "v1" {
 				r.classicDashboard(name, d.Spec)
+				r.links(ctx, "dashboard:"+name, d.Spec)
 			} else {
 				r.v2Dashboard(name, d.Spec)
+				r.links(ctx, "dashboard:"+name, d.Spec)
 			}
 			parsed[name] = true
 		}
@@ -201,12 +203,12 @@ func (r *orgReader) classicDashboard(uid string, spec map[string]any) {
 }
 
 func (r *orgReader) classicPanels(origin string, panels []any) {
-	for _, p := range panels {
+	for i, p := range panels {
 		pm, _ := p.(map[string]any)
 		if pm == nil {
 			continue
 		}
-		id := fmt.Sprint(pm["id"])
+		id := shortName(fmt.Sprint(pm["id"]), i)    // it is repeated for every query of the panel
 		if nested, ok := pm["panels"].([]any); ok { // collapsed rows keep their panels here
 			r.classicPanels(origin, nested)
 		}
@@ -217,7 +219,8 @@ func (r *orgReader) classicPanels(origin string, panels []any) {
 			}
 			continue // the library panel's own queries are read from the library
 		}
-		panelDS, panelInherits := r.resolve(pm["datasource"])
+		panelRef := boundedRef(pm["datasource"])
+		panelDS, panelInherits := r.resolve(panelRef)
 		if panelInherits && len(panelDS) == 0 {
 			panelDS = r.defaultLoki()
 		}
@@ -231,7 +234,7 @@ func (r *orgReader) classicPanels(origin string, panels []any) {
 			ref := tm["datasource"]
 			ds, inherit := r.resolve(ref)
 			if inherit {
-				ds, ref = panelDS, pm["datasource"]
+				ds, ref = panelDS, panelRef
 			}
 			hidden, _ := tm["hide"].(bool)
 			r.addQuery(fmt.Sprintf("%s/panel:%s/%v", origin, id, tm["refId"]), ref, ds, expr, hidden)
@@ -266,8 +269,9 @@ func (r *orgReader) v2Dashboard(uid string, spec map[string]any) {
 		}
 	}
 	elements, _ := spec["elements"].(map[string]any)
-	for key, e := range elements {
-		em, _ := e.(map[string]any)
+	for i, key := range slices.Sorted(maps.Keys(elements)) {
+		em, _ := elements[key].(map[string]any)
+		key = shortName(key, i)
 		kind, _ := em["kind"].(string)
 		es, _ := em["spec"].(map[string]any)
 		switch kind {

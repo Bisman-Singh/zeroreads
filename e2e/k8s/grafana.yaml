@@ -126,6 +126,7 @@ metadata:
   name: grafana
   namespace: zeroreads-system
 spec:
+  progressDeadlineSeconds: 900 # as long as run.sh waits for it
   replicas: 1
   selector:
     matchLabels: {app: grafana}

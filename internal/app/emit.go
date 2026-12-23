@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 // CheckEmit refuses rules that the configuration no longer allows, before emit writes them for the
@@ -57,6 +58,24 @@ func CheckEmit(c *Config, rf *RulesFile, format string) error {
 		return fmt.Errorf("the %s pipeline has gaps the policy does not acknowledge, so no rule is safe to enforce there: %s", c.Runtime, strings.Join(open, "; "))
 	}
 	return nil
+}
+
+// OldRules warns that the rules were decided so long ago that no line of the evidence they rest on is
+// inside today's evidence window, or is "" when they were not. A reader stored since then is unknown to
+// them. It is a warning, not a refusal: verify checks the same rules against today's readers.
+func OldRules(c *Config, rf *RulesFile, now time.Time) string {
+	if len(rf.Rules) == 0 {
+		return ""
+	}
+	const check = "; run verify on them, or analyze again, before enforcing them"
+	if rf.GeneratedAt.IsZero() {
+		return "warning: the rules file does not say when its rules were decided, so a reader added since is unknown to them" + check
+	}
+	if age := now.Sub(rf.GeneratedAt); age > c.Evidence.Window.Duration {
+		return fmt.Sprintf("warning: these rules were decided on %s, longer ago than the evidence window of %s, so a reader added since is unknown to them%s",
+			rf.GeneratedAt.UTC().Format(time.DateOnly), c.Evidence.Window, check)
+	}
+	return ""
 }
 
 // exemptBy is the policy.exempt entry that exempts rule r, or "" when none does. Entries are read as

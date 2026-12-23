@@ -16,7 +16,18 @@ import (
 // the right shape.
 func readDocs(t *testing.T, docs map[string]any) Result {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := docServer(docs)
+	defer srv.Close()
+	res, err := (&Client{Base: srv.URL, Token: "tok"}).Read(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+// docServer is the Grafana readDocs reads.
+func docServer(docs map[string]any) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if d, ok := docs[r.URL.Path]; ok {
 			_ = json.NewEncoder(w).Encode(d)
 			return
@@ -34,12 +45,6 @@ func readDocs(t *testing.T, docs map[string]any) Result {
 			_ = json.NewEncoder(w).Encode([]any{})
 		}
 	}))
-	defer srv.Close()
-	res, err := (&Client{Base: srv.URL, Token: "tok"}).Read(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return res
 }
 
 // queriesAndGaps lists what was read as origin=datasources expr, and the gaps by origin.
