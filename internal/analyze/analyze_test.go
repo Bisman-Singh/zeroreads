@@ -1,9 +1,13 @@
 package analyze
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Bisman-Singh/zeroreads/internal/automaton"
+	"github.com/Bisman-Singh/zeroreads/internal/emit"
 )
 
 func cand(svc, tpl, lang string, constant bool) Candidate {
@@ -289,5 +293,94 @@ func TestSampledSeveritiesUseTheGuardPattern(t *testing.T) {
 		if (recs[0].Action == "none") != blocked {
 			t.Fatalf("severity %q: %+v", sev, recs[0])
 		}
+	}
+}
+
+// A query without a stream selector reads no line, so it blocks nothing; one that does not parse
+// still reads everything.
+func TestQueryWithoutSelectorReadsNothing(t *testing.T) {
+	health := []UsageQuery{{Source: "loki-querylog", Origin: "query-log (frontend)", Expr: `vector(1)+vector(1)`, Count: 40}}
+	recs, err := Decide([]Candidate{heartbeat}, health, nil, nil, DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := recs[0]; r.Action != "aggregate" || len(r.Readers) != 0 {
+		t.Fatalf("%+v", r)
+	}
+	recs, err = Decide([]Candidate{heartbeat}, []UsageQuery{{Source: "grafana", Origin: "p", Expr: `vector($x)`}}, nil, nil, DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := recs[0]; r.Action != "none" || len(r.Readers) != 1 {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// Plain-text lines carry their level in the text. A rule over exactly such a line gets no action
+// when the level is warning or above, in each common format.
+func TestPlainTextLevelsAreErrorLike(t *testing.T) {
+	severe := []string{
+		"W1221 10:02:11.123456       1 controller.go:123] Retrying sync of default/web",
+		"E1221 10:02:11.123456       1 kubelet.go:2896] Container runtime network not ready",
+		"F1221 10:02:11.123456       1 server.go:12] Shutting down",
+		"[10:02:11 WRN] Retrying request to /api/orders",
+		"[10:02:11 FTL] Host terminated unexpectedly",
+		"10:02AM PNC worker stopped",
+		"ERRO[0003] lease lost",
+		"FATA[0003] cannot continue",
+		"PANI[0003] worker stopped",
+		"EROR[12-21|10:02:11] Stale peer dropped",
+		"SEVERE: Connection pool exhausted",
+		"2026-12-21T10:02:11.123Z\tDPANIC\tapp/main.go:12\tunexpected state",
+		"app.EMERGENCY: Primary database offline",
+		"2026-12-21T10:02:11Z W! [inputs.disk] Skipping mount point",
+		"2026-12-21T10:02:11Z E! [outputs.http] Request rejected",
+	}
+	plain := []string{
+		"I1221 10:02:11.123456       1 controller.go:123] Synced default/web",
+		"[10:02:11 INF] Request finished in 12 ms",
+		"10:02AM INF cache warm",
+		"INFO: Server startup in 1203 ms",
+		"2026-12-21T10:02:11Z I! [agent] Config loaded",
+	}
+	decide := func(line string) Recommendation {
+		c := cand("checkout", line, `\A`+regexp.QuoteMeta(line)+`\z`, true)
+		recs, err := Decide([]Candidate{c}, nil, nil, nil, DefaultPolicy())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return recs[0]
+	}
+	for _, line := range severe {
+		if r := decide(line); r.Action != "none" || !strings.Contains(strings.Join(r.Blockers, ";"), "error-like") {
+			t.Errorf("%q: action %s, blockers %v", line, r.Action, r.Blockers)
+		}
+	}
+	for _, line := range plain {
+		if r := decide(line); r.Action != "aggregate" {
+			t.Errorf("%q: action %s, blockers %v", line, r.Action, r.Blockers)
+		}
+	}
+}
+
+// A level field can hold a short form or klog's single letter.
+func TestSampledShortLevelsAreSevere(t *testing.T) {
+	for sev, blocked := range map[string]bool{"W": true, "e": true, "F": true, "WRN": true, "EROR": true, "FATA": true, "ftl": true, "PNC": true,
+		"dpanic": true, "fail": true, "[warn]": true, "I": false, "INF": false, "info": false, "D": false, "fine": false, "notice": false} {
+		c := heartbeat
+		c.Severities = []string{sev}
+		recs, _ := Decide([]Candidate{c}, nil, nil, nil, DefaultPolicy())
+		if (recs[0].Action == "none") != blocked {
+			t.Errorf("severity %q: %+v", sev, recs[0])
+		}
+	}
+}
+
+// The runtime guard's line check only adds to the default analysis: no rule the default policy lets
+// act carries a line the guard would keep, so enforcement removes what shadow mode measured.
+func TestDefaultPatternCoversTheLineGuard(t *testing.T) {
+	ok, w, err := automaton.Subset(automaton.MustCompile(emit.SevereLinePattern), automaton.MustCompile(DefaultErrorPattern), 0)
+	if err != nil || !ok {
+		t.Fatalf("subset %v, err %v: %q matches the line guard and not the default error pattern", ok, err, w)
 	}
 }

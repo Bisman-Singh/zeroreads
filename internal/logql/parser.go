@@ -105,7 +105,8 @@ func Quote(s string) string {
 // query does not parse, so it counts as reading everything.
 const MaxQueryBytes = 256 << 10
 
-// Parse parses a LogQL query.
+// Parse parses a LogQL query. A query without a stream selector, such as the sum of two constant
+// vectors Grafana's health check sends, has no Selections: Loki reads no line for it.
 func Parse(src string) (*Query, error) {
 	if len(src) > MaxQueryBytes {
 		return nil, fmt.Errorf("logql: query of %d bytes is longer than %d", len(src), MaxQueryBytes)
@@ -122,9 +123,6 @@ func Parse(src string) (*Query, error) {
 	}
 	if p.peek().kind != tEOF {
 		return nil, p.errf("unexpected %s", p.peek())
-	}
-	if len(q.Selections) == 0 {
-		return nil, fmt.Errorf("query has no stream selector")
 	}
 	return q, nil
 }

@@ -78,6 +78,9 @@ type Gap struct {
 	Source, Origin, Reason string
 	// Key identifies the kind of gap so a policy can acknowledge it deliberately.
 	Key string
+	// Outage means the source could not be read at all: nothing is known about its readers, which
+	// blocks a new rule, while for an enforced one it is a check that failed, not a reason to revert.
+	Outage bool `json:",omitempty"`
 }
 
 // Policy is the operator's settings.
@@ -99,8 +102,15 @@ type Policy struct {
 // severe is the runtime guard's notion of warning or above, so analysis and enforcement agree.
 var severe = regexp.MustCompile(emit.SeverePattern)
 
-// DefaultErrorPattern flags any language that can contain an error-like word.
-const DefaultErrorPattern = `(?i)(?:\b|_)(?:err|error|errors|warn|warning|fatal|crit|critical|panic|exception|fail|failed|failure|denied|refused|timeout|timed out|unavailable|declined|emerg|alert)(?:\b|_)`
+// DefaultErrorPattern flags any language that can contain an error-like word, a level of warning or
+// above in any common spelling, or a klog or Telegraf level prefix. Plain-text levels come as words
+// such as WARNING, SEVERE and CRITICAL; as short tokens: WRN ERR FTL PNC from zerolog and Serilog,
+// ERRO FATA PANI from logrus, EROR CRIT from log15, DPANIC from zap, fail and crit from .NET; or as a
+// prefix letter: klog and glog W1221 10:02:11, Telegraf W! and E!. Every line
+// emit.SevereLinePattern matches also matches it, so the runtime guard never stops a rule decided
+// with it.
+const DefaultErrorPattern = `(?i)(?:\b|_)(?:err|error|errors|eror|erro|warn|warning|wrn|fatal|fata|ftl|crit|critical|panic|pani|pnc|dpanic|severe|exception|fail|failed|failure|denied|refused|timeout|timed out|unavailable|declined|emerg|emergency|alert)(?:\b|_)` +
+	`|\b[wef]\d{4} \d\d:\d\d:\d\d|\b[we]! `
 
 // DefaultPolicy keeps every line recoverable as a count and never drops outright.
 func DefaultPolicy() Policy {
@@ -370,11 +380,8 @@ func (d *decision) blockers(rec Recommendation, c Candidate, lang *automaton.Pat
 	if len(rec.Readers) > 0 && !rollupOK {
 		out = append(out, fmt.Sprintf("%d quer%s read these lines", len(rec.Readers), plural(len(rec.Readers), "y", "ies")))
 	}
-	switch w, found, err := automaton.Intersects(lang, d.errorLike, 0); {
-	case err != nil:
-		out = append(out, "could not prove the lines are not error-like: "+err.Error())
-	case found:
-		out = append(out, fmt.Sprintf("lines can be error-like, e.g. %q", w))
+	if why := ErrorLike(lang, d.errorLike); why != "" {
+		out = append(out, why)
 	}
 	for _, s := range c.Severities {
 		if severe.MatchString(s) {
@@ -393,6 +400,18 @@ func (d *decision) blockers(rec Recommendation, c Candidate, lang *automaton.Pat
 		out = append(out, fmt.Sprintf("only %.0f bytes/day, under the policy minimum", perDay))
 	}
 	return out
+}
+
+// ErrorLike is why lines in lang can be error-like, or "" when none can: a line matching the
+// policy's error pattern exists in lang, or that cannot be proven either way.
+func ErrorLike(lang, errorPattern *automaton.Pattern) string {
+	switch w, found, err := automaton.Intersects(lang, errorPattern, 0); {
+	case err != nil:
+		return "could not prove the lines are not error-like: " + err.Error()
+	case found:
+		return fmt.Sprintf("lines can be error-like, e.g. %q", w)
+	}
+	return ""
 }
 
 // chooseAction takes the first action in the policy's order of preference that keeps what the

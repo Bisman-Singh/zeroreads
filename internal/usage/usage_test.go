@@ -1,9 +1,12 @@
 package usage
 
 import (
+	"context"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Bisman-Singh/zeroreads/internal/automaton"
 	"github.com/Bisman-Singh/zeroreads/internal/logql"
@@ -297,5 +300,43 @@ func TestVariablesGrafanaFillsIn(t *testing.T) {
 	q, _ := logql.Parse(`sum(count_over_time({$adhoc, service_name="checkout"}[5m]))`)
 	if Covers(q.Selections[0], r) {
 		t.Fatal("a query with variable matchers covers every line of the rule")
+	}
+}
+
+// A question that is slow to decide must never look like "not used": running out of time, or being
+// stopped, reads every line, and the reason says so.
+func TestEvaluateOutOfTimeIsUsed(t *testing.T) {
+	q, err := logql.Parse(`{service_name="checkout"} |~ "` + strings.Repeat(`(?:.*e|t.*)`, 20) + `.{12}z" != "never"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sel := q.Selections[0]
+	v := evaluate(context.Background(), sel, health, time.Millisecond)
+	if !v.Used || !strings.Contains(v.Reason, "not decided within the 1ms budget") || !slices.Contains(v.Widened, v.Reason) {
+		t.Fatalf("out of time: %+v", v)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if v := EvaluateContext(ctx, sel, health); !v.Used || !strings.Contains(v.Reason, "deciding was stopped: context canceled") {
+		t.Fatalf("stopped: %+v", v)
+	}
+	// A query decided in time keeps its answer.
+	quiet, _ := logql.Parse(`{service_name="checkout"} |= "nothing like it"`)
+	if v := evaluate(context.Background(), quiet.Selections[0], health, time.Minute); v.Used {
+		t.Fatalf("decided in time: %+v", v)
+	}
+}
+
+// An answer cut short by time is not remembered as the regex's own.
+func TestOutOfTimeIsNotCached(t *testing.T) {
+	q, err := logql.Parse(`{service_name="checkout"} |~ "GET /health[a-z]+ 2[0-9]{2}"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	EvaluateContext(ctx, q.Selections[0], health)
+	if v := Evaluate(q.Selections[0], health); !v.Used || len(v.Widened) != 0 {
+		t.Fatalf("decided in time, the regex is exact: %+v", v)
 	}
 }

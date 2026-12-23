@@ -11,6 +11,7 @@
 package automaton
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"regexp"
@@ -77,11 +78,12 @@ var ErrLimit = errors.New("automaton: state or work limit exceeded")
 // DefaultLimit bounds the explored product states.
 const DefaultLimit = 200000
 
-// workPerState bounds the work of a question as a multiple of its state limit. Each state is
-// stepped once per character-class cell and pattern, and a pattern of many Unicode classes has
-// hundreds of cells, so counting states alone does not bound time. The largest question in the unit
-// and e2e suites needs about 66,000 steps; the bound for the default limit is 3.2 million.
-const workPerState = 16
+// workPerState bounds the work of a question as a multiple of its state limit. A step costs one
+// unit per pattern and one per state live in it, for every character-class cell: a pattern of many
+// Unicode classes has hundreds of cells, and one of nested repetitions hundreds of live states, so
+// counting product states alone does not bound time. The largest of 2,277 public dashboard queries
+// needs about 1.1 million units; the bound for the default limit is 6.4 million.
+const workPerState = 32
 
 // Glob is the anchored pattern of a wildcard expression, where * matches any run of characters and
 // everything else is literal, as index names and Fluent Bit tags use them.
@@ -108,6 +110,12 @@ func Overlap(a, b string) bool {
 // Witness searches for a string satisfying every term. It returns the string and true if one exists,
 // or "" and false if none exists. It returns ErrLimit if deciding needs more than limit states.
 func Witness(terms []Term, limit int) (string, bool, error) {
+	return WitnessContext(context.Background(), terms, limit)
+}
+
+// WitnessContext is Witness that stops with ctx's error once ctx is done. Callers must treat that
+// as "unknown", like ErrLimit.
+func WitnessContext(ctx context.Context, terms []Term, limit int) (string, bool, error) {
 	if len(terms) == 0 {
 		return "", true, nil
 	}
@@ -115,7 +123,7 @@ func Witness(terms []Term, limit int) (string, bool, error) {
 		limit = DefaultLimit
 	}
 	s := newSearch(terms)
-	w, ok, err := s.run(limit)
+	w, ok, err := s.run(ctx, limit)
 	if err != nil || !ok {
 		return "", ok, err
 	}
@@ -135,7 +143,12 @@ func Intersects(a, b *Pattern, limit int) (string, bool, error) {
 // Subset reports whether every string matching a also matches b. When it does not, the returned
 // string matches a and not b.
 func Subset(a, b *Pattern, limit int) (bool, string, error) {
-	w, found, err := Witness([]Term{{Pattern: a}, {Pattern: b, Negate: true}}, limit)
+	return SubsetContext(context.Background(), a, b, limit)
+}
+
+// SubsetContext is Subset that stops with ctx's error once ctx is done.
+func SubsetContext(ctx context.Context, a, b *Pattern, limit int) (bool, string, error) {
+	w, found, err := WitnessContext(ctx, []Term{{Pattern: a}, {Pattern: b, Negate: true}}, limit)
 	if err != nil {
 		return false, "", err
 	}
@@ -348,24 +361,27 @@ func (n *node) key() string {
 // classCuts are boundaries that separate context classes, so each alphabet cell has one class.
 var classCuts = []rune{'\n', '\n' + 1, '0', '9' + 1, 'A', 'Z' + 1, '_', '_' + 1, 'a', 'z' + 1, utf8.RuneSelf}
 
-func (s *search) run(limit int) (string, bool, error) {
+func (s *search) run(ctx context.Context, limit int) (string, bool, error) {
 	nodes := []*node{s.start()}
 	seen := map[string]bool{nodes[0].key(): true}
 	work, maxWork := 0, limit*workPerState
 	for qi := 0; qi < len(nodes); qi++ {
+		if err := ctx.Err(); err != nil {
+			return "", false, err
+		}
 		n := nodes[qi]
 		if s.acceptsAtEnd(n) {
 			return s.witness(nodes, qi), true, nil
 		}
 		closures := s.closures(n)
-		cs := cells(s.cuts(closures))
-		if work += len(cs) * len(s.machines); work > maxWork {
-			return "", false, ErrLimit
-		}
-		for _, cell := range cs {
+		live := liveStates(closures)
+		for _, cell := range cells(s.cuts(closures)) {
 			rep, ok := representative(cell)
 			if !ok {
 				continue
+			}
+			if work += len(s.machines) + live[classOf(rep)]; work > maxWork {
+				return "", false, ErrLimit
 			}
 			child, alive := s.child(qi, rep, closures[classOf(rep)])
 			if !alive {
@@ -383,6 +399,17 @@ func (s *search) run(limit int) (string, bool, error) {
 		}
 	}
 	return "", false, nil
+}
+
+// liveStates is, for each class of the next rune, how many states all machines step on it.
+func liveStates(closures map[ctx][]closure) [ctxOther + 1]int {
+	var live [ctxOther + 1]int
+	for c, row := range closures {
+		for _, cl := range row {
+			live[c] += len(cl.pcs)
+		}
+	}
+	return live
 }
 
 // start is the search's first state: every machine at its start, before any rune.

@@ -242,7 +242,8 @@ func runRewrite(ctx context.Context, args []string) (int, error) {
 	return 0, nil
 }
 
-// runVerify exits 3 when any enforced rule is no longer safe.
+// runVerify exits 3 when any enforced rule is no longer safe, and 1 when evidence could not be read
+// and no rule is proven unsafe.
 func runVerify(ctx context.Context, args []string) (int, error) {
 	fs := flag.NewFlagSet("verify", flag.ExitOnError)
 	cfgPath := fs.String("c", "zeroreads.yaml", "config file")
@@ -294,7 +295,14 @@ func runVerify(ctx context.Context, args []string) (int, error) {
 		fmt.Printf("verify: rule %s drifts: %.0f of %.0f stored lines of its template are outside the rule (re-analyse to cover them)%s\n",
 			d.RuleID, d.OutOfRule, d.TemplateLines, example)
 	}
+	for _, u := range res.Unchecked {
+		fmt.Printf("verify: could not check: %s\n", app.Printable(u))
+	}
 	if len(res.Violations) == 0 {
+		if len(res.Unchecked) > 0 {
+			fmt.Printf("verify: could not check the %d enforced rules; none is proven unsafe, so there is nothing to revert\n", len(rf.Rules))
+			return 1, nil
+		}
 		fmt.Printf("verify: all %d enforced rules are still safe\n", len(rf.Rules))
 		return 0, nil
 	}
@@ -304,7 +312,11 @@ func runVerify(ctx context.Context, args []string) (int, error) {
 			fmt.Printf("  - %s\n", app.Printable(r))
 		}
 	}
-	fmt.Printf("verify: %d of %d rules must be reverted; %d remain safe\n", len(res.Violations), len(rf.Rules), len(res.Keep.Rules))
+	if len(res.Unchecked) > 0 {
+		fmt.Printf("verify: %d of %d rules must be reverted; the other %d could not be fully checked\n", len(res.Violations), len(rf.Rules), len(res.Keep.Rules))
+	} else {
+		fmt.Printf("verify: %d of %d rules must be reverted; %d remain safe\n", len(res.Violations), len(rf.Rules), len(res.Keep.Rules))
+	}
 	if *out == "-" {
 		// Printed so a scheduled Job keeps it in its log: emit and deploy these rules to revert.
 		b, err := json.MarshalIndent(res.Keep, "", "  ")

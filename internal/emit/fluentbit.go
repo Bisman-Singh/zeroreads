@@ -108,6 +108,7 @@ func FluentBit(files [][]byte, t FluentBitTarget, rules []Rule, mode Mode) ([]by
 	for _, step := range []func() ([]any, error){
 		func() ([]any, error) { return t.tagFilters(rules, mode) },
 		t.severityFilters,
+		func() ([]any, error) { return t.severeLineFilters(rules) },
 		func() ([]any, error) { return t.measureFilters(rules, mode) },
 		func() ([]any, error) { return t.enforceFilters(rules, mode) },
 	} {
@@ -197,6 +198,34 @@ func (t FluentBitTarget) severityFilters() ([]any, error) {
 		out = append(out, map[string]any{
 			"name": "modify", "alias": fmt.Sprintf("zeroreads_severe_%d", i), "match": t.Match,
 			"condition": []any{"Key_value_matches " + accessor(k) + " " + severe},
+			"remove":    "zeroreads_rule",
+		})
+	}
+	return out, nil
+}
+
+// severeLineFilters untag a record whose text, at any rule's text path, names a level of warning or
+// worse, as a plain-text line carries it.
+func (t FluentBitTarget) severeLineFilters(rules []Rule) ([]any, error) {
+	severe, err := dialect.Onigmo(SevereLinePattern)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, r := range rules {
+		p, err := t.pathOf(r)
+		if err != nil {
+			return nil, err
+		}
+		if a := accessor(p); !slices.Contains(paths, a) {
+			paths = append(paths, a)
+		}
+	}
+	var out []any
+	for i, a := range paths {
+		out = append(out, map[string]any{
+			"name": "modify", "alias": fmt.Sprintf("zeroreads_severe_line_%d", i), "match": t.Match,
+			"condition": []any{"Key_value_matches " + a + " " + severe},
 			"remove":    "zeroreads_rule",
 		})
 	}

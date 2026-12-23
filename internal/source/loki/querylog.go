@@ -1,6 +1,7 @@
 package loki
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -27,6 +28,8 @@ type QueryLog struct {
 	Logs *Client
 	// Selector is a LogQL stream selector for Loki's own log streams, e.g. {k8s_container_name="loki"}.
 	Selector string
+	// Silence is the shortest stretch without a query-log line that Read reports; 0 means an hour.
+	Silence time.Duration
 }
 
 // ExecutedQuery is one distinct query text seen in the query log.
@@ -52,10 +55,93 @@ type Result struct {
 	// Unparsed counts query-log lines whose logfmt could not be parsed. They are reported, and any
 	// such line makes the evidence incomplete.
 	Unparsed int
-	// Metadata counts labels, series and stats requests: they read the index, not lines.
+	// Metadata counts labels, series, stats and volume requests: they read the index, not lines.
 	Metadata int
 	// Tails and Patterns count live tails and pattern requests (Logs Drilldown) read as usage.
 	Tails, Patterns int
+	// Silences are the stretches after Oldest, up to the end of the window, longer than
+	// QueryLog.Silence without any query-log line: the log cannot tell whether nobody queried or
+	// nothing was logged.
+	Silences []Silence
+}
+
+// Silence is a stretch of the window without any query-log line.
+type Silence struct{ Start, End time.Time }
+
+// defaultSilence is the shortest silence reported when QueryLog.Silence is not set.
+const defaultSilence = time.Hour
+
+// silences finds the stretches of [start, end) longer than q.Silence without any line the query log
+// is read from, the analyzer's own included: they show the log was written and collected as much as
+// anyone's, so leaving them out of the read must not make a quiet log look silent. Loki counts the
+// lines in steps of half that length, so every such stretch holds at least one whole step without a
+// line; the lines on each side of a run of empty steps are then found exactly, through the same two
+// filters as the read, so no line read is one of the analyzer's own unless it is the one that ends
+// a silence. The stretch before the first line is the window check's.
+func (q *QueryLog) silences(ctx context.Context, start, end time.Time) ([]Silence, error) {
+	shortest := cmp.Or(q.Silence, defaultSilence)
+	steps, err := q.Logs.BusySteps(ctx, q.EvidenceExpr(), start, end, max((shortest/2).Truncate(time.Second), time.Second))
+	if err != nil {
+		return nil, fmt.Errorf("counting query-log lines: %w", err)
+	}
+	near := 2 * steps.Step
+	var out []Silence
+	for k := slices.Index(steps.Busy, true) + 1; k > 0 && k < len(steps.Busy); k++ {
+		if steps.Busy[k] {
+			continue
+		}
+		j := k
+		for j < len(steps.Busy) && !steps.Busy[j] {
+			j++
+		}
+		if j == len(steps.Busy) {
+			break // silent to the end of the window: measured from the last line below
+		}
+		prev, err := q.edge(ctx, start, steps.End(k-1).Add(time.Nanosecond), near, true)
+		if err != nil {
+			return nil, err
+		}
+		next, err := q.edge(ctx, steps.End(j-1), end, near, false)
+		if err != nil {
+			return nil, err
+		}
+		if next.IsZero() {
+			break // the step after holds lines only after the window: the end is measured below
+		}
+		if !prev.IsZero() && next.Sub(prev) > shortest {
+			out = append(out, Silence{prev.UTC(), next.UTC()})
+		}
+		k = j
+	}
+	last, err := q.edge(ctx, start, end, near, true)
+	if err != nil {
+		return nil, err
+	}
+	if !last.IsZero() && end.Sub(last) > shortest {
+		out = append(out, Silence{last.UTC(), end.UTC()})
+	}
+	return out, nil
+}
+
+// edge is the time of the last line before end (backward) or the first from start, of every line the
+// query log is read from, or zero when there is none: the later or the earlier of the analyzer's own
+// lines and everyone else's.
+func (q *QueryLog) edge(ctx context.Context, start, end time.Time, near time.Duration, backward bool) (time.Time, error) {
+	var found time.Time
+	for _, filter := range []string{notOwn, own} {
+		read := q.Logs.FirstLine
+		if backward {
+			read = q.Logs.LastLine
+		}
+		ts, err := read(ctx, q.Selector+queryLogLines+filter, start, end, near)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("reading the query log around a silence: %w", err)
+		}
+		if !ts.IsZero() && (found.IsZero() || ts.After(found) == backward) {
+			found = ts
+		}
+	}
+	return found, nil
 }
 
 // queryLogLines selects the three kinds of query-log line: metrics.go lines are range and instant
@@ -64,15 +150,52 @@ type Result struct {
 // /loki/api/v1/patterns.
 const queryLogLines = ` |~ "caller=metrics\\.go|starting to tail logs|path=/loki/api/v1/patterns "`
 
+// EvidenceExpr selects every line the query log is read from, the marker lines included. Removing
+// any of them would hide the reads it records, so no rule may.
+func (q *QueryLog) EvidenceExpr() string { return q.Selector + queryLogLines }
+
+// ownLabels parses what tells the analyzer's own queries apart, under names no stream carries, so
+// a stream or metadata label of the same name cannot stand in for the line's own key. Like
+// logfmt.Parse, Loki keeps the last of a repeated key.
+const ownLabels = ` | logfmt --strict zeroreads_caller="caller", zeroreads_source="source", zeroreads_msg="msg", zeroreads_path="path"`
+
+// notOwn drops the analyzer's own queries in Loki, so they never fill the pages: after a few runs
+// most of a query log can be its own reads. A line is dropped only when logReader would skip it as
+// one: a line Loki cannot parse strictly, a tail, a pattern request and any other caller or source
+// stay. Loki keeps tag values as sent, so only the exact value Tag sends is the analyzer's.
+const notOwn = ownLabels + ` | __error__!="" or zeroreads_msg="starting to tail logs" or zeroreads_path="/loki/api/v1/patterns"` +
+	` or zeroreads_caller!~"(?s)metrics\\.go.*" or zeroreads_source!="` + ownSource + `"`
+
+// own is every line notOwn drops.
+const own = ownLabels + ` | __error__="" | zeroreads_msg!="starting to tail logs" | zeroreads_path!="/loki/api/v1/patterns"` +
+	` | zeroreads_caller=~"(?s)metrics\\.go.*" | zeroreads_source="` + ownSource + `"`
+
+// errSeen stops a read at the line it was looking for.
+var errSeen = errors.New("seen")
+
 // Read collects executed queries between start and end. Queries the analyzer itself sent (tagged
 // with Tag) are excluded.
 func (q *QueryLog) Read(ctx context.Context, start, end time.Time) (Result, error) {
 	// Executions are folded per component as they stream in: a query log can hold millions of lines.
 	r := &logReader{byComponent: map[string]executions{}, other: executions{}}
-	if err := q.Logs.EachWindow(ctx, q.Selector+queryLogLines, start, end, 5000, r.line); err != nil {
+	if err := q.Logs.EachWindow(ctx, q.Selector+queryLogLines+notOwn, start, end, MaxLines, r.line); err != nil {
 		return Result{}, err
 	}
-	return r.result(), nil
+	// The analyzer's own queries still show the query log was written when they ran: only the
+	// oldest one before every other line can move Oldest back.
+	until := end
+	if !r.res.Oldest.IsZero() {
+		until = r.res.Oldest
+	}
+	err := q.Logs.EachWindow(ctx, q.Selector+queryLogLines+own, start, until, 1, r.ownLine) // the first line is all it needs
+	if err != nil && !errors.Is(err, errSeen) {
+		return Result{}, err
+	}
+	res := r.result()
+	if res.Silences, err = q.silences(ctx, start, end); err != nil {
+		return Result{}, err
+	}
+	return res, nil
 }
 
 // executions are the executions of each distinct query text.
@@ -133,6 +256,16 @@ func (r *logReader) line(e Entry) error {
 	return nil
 }
 
+// ownLine takes the first of the analyzer's own query lines that line would have counted as seen.
+func (r *logReader) ownLine(e Entry) error {
+	m, err := logfmt.Parse(e.Line)
+	if err != nil || !strings.HasPrefix(m["caller"], "metrics.go") || m["query"] == "" {
+		return nil
+	}
+	r.seen(e.TS)
+	return errSeen
+}
+
 // seen extends how far back the query log is known to reach.
 func (r *logReader) seen(ts time.Time) {
 	if r.res.Oldest.IsZero() || ts.Before(r.res.Oldest) {
@@ -145,11 +278,10 @@ func (r *logReader) query(m map[string]string, ts time.Time) {
 	if isOwnQuery(m["source"]) || isProbe(m["query"]) {
 		return // the analyzer's own reads and liveness markers are not usage
 	}
-	switch m["query_type"] {
-	case "labels", "series", "stats":
-		// These read the index, never a line: label names and values, series label sets and size
-		// estimates. Removal changes them only by emptying a stream, which analysis checks
-		// directly. They carry no query tags, so the analyzer's own cannot be told apart anyway.
+	if indexOnly(m) {
+		// These read the index, never a line: label names and values, series label sets, size
+		// estimates and volumes. Removal changes them only by emptying a stream, which analysis
+		// checks directly. They carry no query tags, so the analyzer's own cannot be told apart anyway.
 		r.res.Metadata++
 		return
 	}
@@ -161,6 +293,23 @@ func (r *logReader) query(m map[string]string, ts time.Time) {
 	if src := m["source"]; src != "" && !slices.Contains(eq.Sources, src) {
 		eq.Sources = append(eq.Sources, src)
 	}
+}
+
+// indexOnly reports whether a query-log line is a request that reads only the index. Loki 3.7.8 logs
+// query_type=volume for /index/volume and /index/volume_range, but also for detected_labels, with
+// api=detected_labels, and for detected_fields: only the volume line carries step and limit, and
+// anything else stays a reader.
+func indexOnly(m map[string]string) bool {
+	switch m["query_type"] {
+	case "labels", "series", "stats":
+		return true
+	case "volume":
+		_, step := m["step"]
+		_, limit := m["limit"]
+		_, api := m["api"]
+		return step && limit && !api
+	}
+	return false
 }
 
 // result folds every component's executions into distinct queries. The frontend logs each query
@@ -292,8 +441,9 @@ func isProbe(query string) bool {
 	return true
 }
 
-// isOwnQuery recognises the analyzer's tag. Loki lower-cases query-tag values in its log line.
-func isOwnQuery(source string) bool { return strings.EqualFold(source, "zeroreads") }
+// isOwnQuery recognises the analyzer's tag. Loki 3.7.8 logs a tag's key lower-cased and its value as
+// sent, so a value that differs from ownSource only in case is another client's: its query is usage.
+func isOwnQuery(source string) bool { return source == ownSource }
 
 // ProveLive sends a unique marker query to target and waits until it shows up in the query log.
 // It proves the query log is being written and is readable, end to end. The marker is sent without
@@ -307,7 +457,7 @@ func (q *QueryLog) ProveLive(ctx context.Context, target *Client, timeout time.D
 	probe.untagged = true
 	sent := time.Now().Add(-time.Second)
 	if _, err := probe.QueryRange(ctx, `{zeroreads_probe="`+marker+`"}`, sent.Add(-time.Minute), sent.Add(time.Minute), 1); err != nil {
-		return fmt.Errorf("sending marker query: %w", err)
+		return unanswered{fmt.Errorf("sending marker query: %w", err)}
 	}
 	return q.waitFor(ctx, marker, timeout, func(m map[string]string) bool {
 		return strings.HasPrefix(m["caller"], "metrics.go") && strings.Contains(m["query"], marker)
@@ -316,6 +466,17 @@ func (q *QueryLog) ProveLive(ctx context.Context, target *Client, timeout time.D
 
 // ErrNotServed means the target does not serve the endpoint at all, so nobody can use it.
 var ErrNotServed = fmt.Errorf("loki: endpoint not served")
+
+// ErrUnanswered marks a proof that could not run because a request to Loki failed, unlike one that
+// ran and did not find its marker.
+var ErrUnanswered = errors.New("loki: a request of the proof failed")
+
+// unanswered is a failed request of a proof, with its own message.
+type unanswered struct{ err error }
+
+func (u unanswered) Error() string        { return u.err.Error() }
+func (u unanswered) Unwrap() error        { return u.err }
+func (u unanswered) Is(target error) bool { return target == ErrUnanswered }
 
 // ProveTail opens a live tail with a unique marker and waits until the query log records it.
 // ErrNotServed means the target refuses tails.
@@ -327,7 +488,10 @@ func (q *QueryLog) ProveTail(ctx context.Context, target *Client, timeout time.D
 	probe := *target
 	probe.untagged = true
 	if err := probe.OpenTail(ctx, `{zeroreads_probe="`+marker+`"}`); err != nil {
-		return err
+		if errors.Is(err, ErrNotServed) {
+			return err
+		}
+		return unanswered{err}
 	}
 	return q.waitFor(ctx, marker, timeout, func(m map[string]string) bool {
 		return m["msg"] == "starting to tail logs" && strings.Contains(m["selectors"], marker)
@@ -352,7 +516,7 @@ func (q *QueryLog) ProvePatterns(ctx context.Context, target *Client, timeout ti
 		if errors.As(err, &he) && (he.Status == 404 || he.Status == 501) {
 			return ErrNotServed
 		}
-		return fmt.Errorf("sending marker pattern request: %w", err)
+		return unanswered{fmt.Errorf("sending marker pattern request: %w", err)}
 	}
 	return q.waitFor(ctx, marker, timeout, func(m map[string]string) bool {
 		return m["path"] == "/loki/api/v1/patterns" && strings.Contains(m["param_query"], marker)
@@ -373,7 +537,7 @@ func (q *QueryLog) waitFor(ctx context.Context, marker string, timeout time.Dura
 	for {
 		entries, err := q.Logs.QueryRange(ctx, q.Selector+` |= "`+marker+`"`, sent, time.Now().Add(time.Minute), 100)
 		if err != nil {
-			return fmt.Errorf("reading the query log: %w", err)
+			return unanswered{fmt.Errorf("reading the query log: %w", err)}
 		}
 		for _, e := range entries {
 			if m, err := logfmt.Parse(e.Line); err == nil && match(m) {

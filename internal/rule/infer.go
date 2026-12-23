@@ -226,14 +226,14 @@ func runShape(values []string) (string, bool) {
 			b.WriteString(regexp.QuoteMeta(d[0]))
 			continue
 		}
-		b.WriteString(classFor(texts) + lengthBounds(texts))
+		b.WriteString(counted(classFor(texts), texts))
 	}
 	return b.String(), true
 }
 
 // classShape is the fallback: the narrowest known class that holds every value, with bounds.
 func classShape(values []string) string {
-	return classFor(values) + lengthBounds(values)
+	return counted(classFor(values), values)
 }
 
 var classes = []struct {
@@ -267,7 +267,15 @@ func classFor(values []string) string {
 	return `[^ ]` // unreachable: tokens never contain a space
 }
 
-func lengthBounds(values []string) string {
+// maxSpan is the widest count range one repetition is written with. Loki rewrites x{m,n} into n-m
+// nested optional copies of x before compiling a line filter, and Go's regexp parser refuses nesting
+// deeper than 1000, so one [^ ]{7,573} made Loki refuse every query over the rule ("expression nests
+// too deeply"). A wider range is written as consecutive repetitions of the same one-character class,
+// which match exactly the same text.
+const maxSpan = 200
+
+// counted is class repeated as many times as the values are long.
+func counted(class string, values []string) string {
 	lo, hi := -1, 0
 	for _, v := range values {
 		n := len([]rune(v))
@@ -281,11 +289,16 @@ func lengthBounds(values []string) string {
 	// RE2 caps counted repetition at 1000.
 	switch {
 	case hi > 1000 && lo == 0:
-		return "*"
+		return class + "*"
 	case hi > 1000:
-		return "+"
+		return class + "+"
 	case lo == hi:
-		return fmt.Sprintf("{%d}", lo)
+		return fmt.Sprintf("%s{%d}", class, lo)
 	}
-	return fmt.Sprintf("{%d,%d}", lo, hi)
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s{%d,%d}", class, lo, min(hi, lo+maxSpan))
+	for from := lo + maxSpan; from < hi; from += maxSpan {
+		fmt.Fprintf(&b, "%s{0,%d}", class, min(maxSpan, hi-from))
+	}
+	return b.String()
 }

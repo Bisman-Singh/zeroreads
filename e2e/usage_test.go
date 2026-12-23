@@ -69,17 +69,61 @@ type lokiLine struct {
 }
 
 // lokiQuery runs a log query over the last hour and returns every line with its service.
-// status is the HTTP status; Loki answers 400 for queries it cannot parse.
+// status is the HTTP status; Loki answers 400 for queries it cannot parse. Lines are read in pages that
+// fit Loki's default limits, 5,000 lines and a 4 MB answer: a page Loki cannot hand over is asked again
+// with half the lines, and the lines of the last timestamp of a full page are read again by the next.
 func lokiQuery(t *testing.T, base, q string) ([]lokiLine, int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second) // the scale test leaves a million lines in this Loki
+	defer cancel()
+	cursor, end := time.Now().Add(-time.Hour).UnixNano(), time.Now().Add(time.Minute).UnixNano()
+	var lines []lokiLine
+	for limit := 1000; ; {
+		page, status := lokiPage(t, ctx, base, q, cursor, end, limit)
+		switch {
+		case status >= 500 && limit > 1:
+			limit /= 2
+			continue
+		case status != http.StatusOK:
+			return nil, status
+		case len(page) < limit:
+			return append(lines, page...), status
+		}
+		last := int64(0)
+		for _, l := range page {
+			last = max(last, lokiTS(t, l))
+		}
+		before := len(lines)
+		for _, l := range page {
+			if lokiTS(t, l) < last {
+				lines = append(lines, l)
+			}
+		}
+		if len(lines) == before {
+			t.Fatalf("%s: more than %d lines share the timestamp %d", q, limit, last)
+		}
+		cursor = last
+	}
+}
+
+func lokiTS(t *testing.T, l lokiLine) int64 {
+	t.Helper()
+	ns, err := strconv.ParseInt(l.ts, 10, 64)
+	if err != nil {
+		t.Fatalf("timestamp %q: %v", l.ts, err)
+	}
+	return ns
+}
+
+// lokiPage reads the oldest limit lines of a log query from start up to end.
+func lokiPage(t *testing.T, ctx context.Context, base, q string, start, end int64, limit int) ([]lokiLine, int) {
 	t.Helper()
 	v := url.Values{}
 	v.Set("query", q)
-	v.Set("limit", "200000")
+	v.Set("limit", strconv.Itoa(limit))
 	v.Set("direction", "forward")
-	v.Set("start", strconv.FormatInt(time.Now().Add(-time.Hour).UnixNano(), 10))
-	v.Set("end", strconv.FormatInt(time.Now().Add(time.Minute).UnixNano(), 10))
-	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second) // the scale test leaves a million lines in this Loki
-	defer cancel()
+	v.Set("start", strconv.FormatInt(start, 10))
+	v.Set("end", strconv.FormatInt(end, 10))
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/loki/api/v1/query_range?"+v.Encode(), nil)
 	req.Header.Set("X-Query-Tags", "Source=zeroreads-e2e")
 	resp, err := http.DefaultClient.Do(req)

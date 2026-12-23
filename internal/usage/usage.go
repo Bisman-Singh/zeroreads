@@ -7,6 +7,7 @@
 package usage
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/Bisman-Singh/zeroreads/internal/automaton"
@@ -51,8 +53,23 @@ type Verdict struct {
 // limit bounds each automaton question. Exceeding it yields "used".
 const limit = automaton.DefaultLimit
 
+// budget bounds the time of one evaluation, whatever the automaton's own limits miss. Running out
+// yields "used", so a query that is slow to decide can only keep lines.
+const budget = 10 * time.Second
+
 // Evaluate decides one selection against one rule.
 func Evaluate(sel logql.Selection, r Rule) Verdict {
+	return EvaluateContext(context.Background(), sel, r)
+}
+
+// EvaluateContext is Evaluate that also stops when ctx is done, with the same "used" answer.
+func EvaluateContext(ctx context.Context, sel logql.Selection, r Rule) Verdict {
+	return evaluate(ctx, sel, r, budget)
+}
+
+func evaluate(parent context.Context, sel logql.Selection, r Rule, budget time.Duration) Verdict {
+	ctx, cancel := context.WithTimeout(parent, budget)
+	defer cancel()
 	v := Verdict{Counting: sel.Counting}
 	var widened []string
 	named := false
@@ -88,15 +105,22 @@ func Evaluate(sel logql.Selection, r Rule) Verdict {
 	terms := []automaton.Term{{Pattern: r.Language}}
 	var ignored, approximate []string
 	for _, st := range sel.Stages {
-		t, why := stageTerms(st)
+		t, why := stageTerms(ctx, st)
 		terms = append(terms, t...)
 		ignored = append(ignored, why...)
 		if len(why) == 0 {
-			approximate = append(approximate, supersets(st)...)
+			approximate = append(approximate, supersets(ctx, st)...)
 		}
 	}
-	w, found, err := automaton.Witness(terms, limit)
+	w, found, err := automaton.WitnessContext(ctx, terms, limit)
 	switch {
+	case err != nil && ctx.Err() != nil:
+		v.Used = true
+		v.Reason = "not decided within the " + budget.String() + " budget; treated as used"
+		if parent.Err() != nil {
+			v.Reason = "deciding was stopped: " + parent.Err().Error() + "; treated as used"
+		}
+		widened = append(widened, v.Reason)
 	case errors.Is(err, automaton.ErrLimit):
 		v.Used = true
 		v.Reason = "too complex to decide; treated as used"
@@ -124,7 +148,7 @@ func Evaluate(sel logql.Selection, r Rule) Verdict {
 // supersets names the filters of a modelled stage whose model is a superset of what Loki keeps: a
 // positive case-insensitive regex is modelled as both of Loki's readings, and a positive regex whose
 // re-serialised form means something else is modelled as both forms.
-func supersets(st logql.Stage) []string {
+func supersets(ctx context.Context, st logql.Stage) []string {
 	if st.Negative {
 		return nil // negative stages are modelled only when exact
 	}
@@ -133,7 +157,7 @@ func supersets(st logql.Stage) []string {
 		if f.Kind != "regex" {
 			continue
 		}
-		if reason := regexSuperset(f.Value); reason != "" {
+		if reason := regexSuperset(ctx, f.Value); reason != "" {
 			out = append(out, reason)
 		}
 	}
@@ -142,7 +166,7 @@ func supersets(st logql.Stage) []string {
 
 var supersetCache sync.Map // regex -> reason ("" when exact)
 
-func regexSuperset(expr string) string {
+func regexSuperset(ctx context.Context, expr string) string {
 	if r, ok := supersetCache.Load(expr); ok {
 		return r.(string)
 	}
@@ -156,11 +180,13 @@ func regexSuperset(expr string) string {
 	default:
 		orig, err1 := automaton.Compile(expr)
 		round, err2 := automaton.Compile(ast.Simplify().String())
-		if err1 != nil || err2 != nil || !equivalent(orig, round) {
+		if err1 != nil || err2 != nil || !equivalent(ctx, orig, round) {
 			reason = fmt.Sprintf("regex %q is modelled as both its written and its re-serialised form", expr)
 		}
 	}
-	supersetCache.Store(expr, reason)
+	if ctx.Err() == nil { // an answer cut short is not the regex's
+		supersetCache.Store(expr, reason)
+	}
 	return reason
 }
 
@@ -189,10 +215,10 @@ func Assumptions(sel logql.Selection, scopeLabels []string) []string {
 	}
 	out = append(out, sel.Unmodelled...)
 	for _, st := range sel.Stages {
-		_, why := stageTerms(st)
+		_, why := stageTerms(context.Background(), st)
 		out = append(out, why...)
 		if len(why) == 0 {
-			out = append(out, supersets(st)...)
+			out = append(out, supersets(context.Background(), st)...)
 		}
 	}
 	return out
@@ -285,7 +311,7 @@ var variableRe = regexp.MustCompile(`\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\[\[[^
 func hasVariable(s string) bool { return variableRe.MatchString(s) }
 
 // stageTerms turns one line filter stage into automaton terms, and says what it had to ignore.
-func stageTerms(st logql.Stage) ([]automaton.Term, []string) {
+func stageTerms(ctx context.Context, st logql.Stage) ([]automaton.Term, []string) {
 	if !st.Negative {
 		var alts []string
 		for _, f := range st.Alternatives {
@@ -304,7 +330,7 @@ func stageTerms(st logql.Stage) ([]automaton.Term, []string) {
 	var terms []automaton.Term
 	var why []string
 	for _, f := range st.Alternatives {
-		p, ok, reason := exactPattern(f)
+		p, ok, reason := exactPattern(ctx, f)
 		if !ok {
 			why = append(why, reason)
 			continue
@@ -345,7 +371,7 @@ func positiveExprs(f logql.Filter) ([]string, bool, string) {
 
 // exactPattern returns the exact set of lines a filter matches (what a negative filter drops and a
 // positive one keeps), only when that set is known exactly.
-func exactPattern(f logql.Filter) (*automaton.Pattern, bool, string) {
+func exactPattern(ctx context.Context, f logql.Filter) (*automaton.Pattern, bool, string) {
 	if hasVariable(f.Value) {
 		return nil, false, fmt.Sprintf("filter %q uses a template variable", f.Value)
 	}
@@ -372,7 +398,7 @@ func exactPattern(f logql.Filter) (*automaton.Pattern, bool, string) {
 		if err != nil {
 			return nil, false, fmt.Sprintf("re-serialised regex %q does not compile", f.Value)
 		}
-		if !equivalent(orig, round) {
+		if !equivalent(ctx, orig, round) {
 			return nil, false, fmt.Sprintf("regex %q changes meaning when re-serialised", f.Value)
 		}
 		return orig, true, ""
@@ -380,9 +406,9 @@ func exactPattern(f logql.Filter) (*automaton.Pattern, bool, string) {
 	return nil, false, fmt.Sprintf("negative %s filter %q not modelled", f.Kind, f.Value)
 }
 
-func equivalent(a, b *automaton.Pattern) bool {
-	ab, _, err1 := automaton.Subset(a, b, limit)
-	ba, _, err2 := automaton.Subset(b, a, limit)
+func equivalent(ctx context.Context, a, b *automaton.Pattern) bool {
+	ab, _, err1 := automaton.SubsetContext(ctx, a, b, limit)
+	ba, _, err2 := automaton.SubsetContext(ctx, b, a, limit)
 	return err1 == nil && err2 == nil && ab && ba
 }
 
@@ -477,7 +503,7 @@ func Covers(sel logql.Selection, r Rule) bool {
 	for _, st := range sel.Stages {
 		if st.Negative {
 			for _, f := range st.Alternatives {
-				p, ok, _ := exactPattern(f)
+				p, ok, _ := exactPattern(context.Background(), f)
 				if !ok {
 					return false
 				}
@@ -489,7 +515,7 @@ func Covers(sel logql.Selection, r Rule) bool {
 		}
 		var alts []string
 		for _, f := range st.Alternatives {
-			p, ok, _ := exactPattern(f) // the exact kept set, the same for either polarity
+			p, ok, _ := exactPattern(context.Background(), f) // the exact kept set, the same for either polarity
 			if !ok {
 				return false
 			}

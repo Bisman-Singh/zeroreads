@@ -435,17 +435,29 @@ func (c *Config) candidate(ctx context.Context, m measure, tpl string, samples, 
 	constant := !slices.ContainsFunc(lang.Positions, func(p rule.Position) bool { return p.Kind != "literal" })
 	lines, err := c.scalar(ctx, m.lc, c.volumeQuery("count_over_time", m.svc, m.field, lang.Regex, m.window), m.end)
 	if err != nil {
-		return analyze.Candidate{}, nil, fmt.Errorf("measuring %q: %w", tpl, err)
+		return c.unmeasured(m, tpl, lang, err)
 	}
 	bytes, err := c.scalar(ctx, m.lc, c.volumeQuery("bytes_over_time", m.svc, m.field, lang.Regex, m.window), m.end)
 	if err != nil {
-		return analyze.Candidate{}, nil, fmt.Errorf("measuring %q: %w", tpl, err)
+		return c.unmeasured(m, tpl, lang, err)
 	}
 	return analyze.Candidate{
 		Service: m.svc, Scope: map[string]string{c.Scope.LokiLabel: m.svc}, Template: tpl, Language: lang.Regex,
 		Structured: m.field != "", Field: m.field, Constant: constant, Samples: lang.Samples,
 		Lines: lines, Bytes: bytes, Window: m.window, Severities: levels, StreamLabels: m.streamLabels,
 	}, nil, nil
+}
+
+// unmeasured is a template whose volume could not be measured. A query Loki cannot parse skips only
+// that template, with the reason: every check of a rule queries Loki with its language, so it could
+// never be checked, and the other templates are measured with queries of their own. Anything else
+// stops the analysis.
+func (c *Config) unmeasured(m measure, tpl string, lang rule.Language, err error) (analyze.Candidate, *Skipped, error) {
+	if loki.Refused(err) {
+		return analyze.Candidate{}, &Skipped{Service: m.svc, Template: tpl, Samples: lang.Samples,
+			Reason: "Loki refused the query measuring its lines, so no rule over them can be checked: " + err.Error()}, nil
+	}
+	return analyze.Candidate{}, nil, fmt.Errorf("measuring %q: %w", tpl, err)
 }
 
 func (c *Config) scalar(ctx context.Context, lc *loki.Client, q string, at time.Time) (float64, error) {
@@ -486,11 +498,29 @@ func (c *Config) keepStreams(ctx context.Context, lc *loki.Client, recs []analyz
 	for _, svc := range svcs {
 		sc := streamCount{c: c, lc: lc, recs: recs, svc: svc, rng: rangeOf(now.Sub(start)), at: now,
 			labels: slices.Sorted(maps.Keys(recs[bySvc[svc][0]].Candidate.StreamLabels))}
-		if err := sc.keep(ctx, bySvc[svc]); err != nil {
+		err := sc.keep(ctx, bySvc[svc])
+		if errors.Is(err, loki.ErrSeriesLimit) {
+			blockUncounted(recs, bySvc[svc], svc, loki.SeriesLimit(err))
+			continue
+		}
+		if err != nil {
 			return fmt.Errorf("counting streams of %s: %w", svc, err)
 		}
 	}
 	return nil
+}
+
+// blockUncounted blocks every removing rule of a service whose streams Loki refused to count: one
+// stream per label set is more series than one query may hold.
+func blockUncounted(recs []analyze.Recommendation, idx []int, svc, limit string) {
+	limit = cmp.Or(limit, "the")
+	why := fmt.Sprintf("Loki refused to count the streams of %s: they are more than %s series its limits_config.max_query_series allows, "+
+		"so it is not known whether removing these lines would make some streams disappear; raise the limit above the number of streams", svc, limit)
+	for _, i := range idx {
+		if removes(recs[i].Action) {
+			blockRemoval(&recs[i], why)
+		}
+	}
 }
 
 // streamCount counts one service's streams with and without the lines of some rules.
@@ -579,10 +609,21 @@ func (c *Config) evidence(ctx context.Context, now time.Time, services []string,
 		logQueries = withoutRulerExecutions(logQueries, rep)
 	}
 	grafanaQueries, grafanaGaps := c.grafanaEvidence(ctx, rep)
-	qs := append(append(logQueries, rulerQueries...), grafanaQueries...)
+	qs := append(append(append(logQueries, rulerQueries...), grafanaQueries...), c.ownEvidenceReads()...)
 	gaps = append(append(logGaps, gaps...), grafanaGaps...)
 	scoped, og := c.openSearchEvidence(ctx, from, now, services, rep)
 	return qs, scoped, append(gaps, og...)
+}
+
+// ownEvidenceReads are the reads zeroreads itself makes of logs: the query log. A rule removing
+// those lines would remove the evidence of every read they record, and verify would stay green, so
+// they are read like any user's lines.
+func (c *Config) ownEvidenceReads() []analyze.UsageQuery {
+	if !c.Evidence.QueryLog.Enabled {
+		return nil
+	}
+	ql := loki.QueryLog{Selector: c.Evidence.QueryLog.Selector}
+	return []analyze.UsageQuery{{Source: "zeroreads", Origin: "evidence.query_log", Expr: ql.EvidenceExpr()}}
 }
 
 // withoutRulerExecutions drops the ruler's own executions from the query log once the ruler's rules
@@ -613,6 +654,20 @@ func queryLogGap(key, reason string) analyze.Gap {
 	return analyze.Gap{Source: "loki", Origin: "query-log", Key: key, Reason: reason}
 }
 
+// queryLogOutage is a query-log gap because Loki could not be read.
+func queryLogOutage(key string, err error) analyze.Gap {
+	g := queryLogGap(key, err.Error())
+	g.Outage = true
+	return g
+}
+
+// proofGap is a failed proof of the query log: an outage when it could not run at all.
+func proofGap(key string, err error) analyze.Gap {
+	g := queryLogGap(key, err.Error())
+	g.Outage = errors.Is(err, loki.ErrUnanswered)
+	return g
+}
+
 // markerTimeout is how long a marker query, tail or pattern request may take to reach the query
 // log: Loki's own logs pass through the collection pipeline first.
 const markerTimeout = 2 * time.Minute
@@ -624,17 +679,17 @@ func (c *Config) queryLogEvidence(ctx context.Context, from, now time.Time, rep 
 	}
 	logs, err := c.queryLogClient()
 	if err != nil {
-		return nil, []analyze.Gap{queryLogGap("querylog-unreadable", err.Error())}
+		return nil, []analyze.Gap{queryLogOutage("querylog-unreadable", err)}
 	}
 	target, err := c.lokiClient()
 	if err != nil {
-		return nil, []analyze.Gap{queryLogGap("querylog-unreadable", err.Error())}
+		return nil, []analyze.Gap{queryLogOutage("querylog-unreadable", err)}
 	}
-	ql := &loki.QueryLog{Logs: logs, Selector: c.Evidence.QueryLog.Selector}
+	ql := &loki.QueryLog{Logs: logs, Selector: c.Evidence.QueryLog.Selector, Silence: maxQueryLogSilence}
 	gaps := c.proveQueryLog(ctx, ql, target, rep)
 	res, err := ql.Read(ctx, from, now)
 	if err != nil {
-		return nil, append(gaps, queryLogGap("querylog-unreadable", err.Error()))
+		return nil, append(gaps, queryLogOutage("querylog-unreadable", err))
 	}
 	rep.Evidence.QueryLogQueries = len(res.Queries)
 	rep.Evidence.QueryLogLines = res.Lines
@@ -649,11 +704,40 @@ func (c *Config) queryLogEvidence(ctx context.Context, from, now time.Time, rep 
 		gaps = append(gaps, queryLogGap("querylog-window",
 			fmt.Sprintf("the query log starts at %s, after the evidence window start %s", res.Oldest.UTC().Format(time.RFC3339), from.UTC().Format(time.RFC3339))))
 	}
+	if g, ok := silenceGap(res.Silences); ok {
+		gaps = append(gaps, g)
+	}
 	var qs []analyze.UsageQuery
 	for _, q := range res.Queries {
 		qs = append(qs, analyze.UsageQuery{Source: "loki-querylog", Origin: queryLogOrigin(q.Component), Expr: q.Query, Count: q.Count, Last: q.Last})
 	}
 	return qs, gaps
+}
+
+// maxQueryLogSilence is the longest stretch inside the evidence window that the query log may go
+// without a line. A Loki in use logs queries all day: dashboards, alert rules, the chart's verify
+// every 15 minutes. A longer silence means the log was not written or not collected, and a reader
+// that ran only then is unknown. Six hours lets a quiet night pass and catches a lost working day.
+const maxQueryLogSilence = 6 * time.Hour
+
+// silenceGap is the gap for the query log's silent stretches longer than maxQueryLogSilence.
+func silenceGap(silences []loki.Silence) (analyze.Gap, bool) {
+	var long []loki.Silence
+	for _, s := range silences {
+		if s.End.Sub(s.Start) > maxQueryLogSilence {
+			long = append(long, s)
+		}
+	}
+	if len(long) == 0 {
+		return analyze.Gap{}, false
+	}
+	longest := slices.MaxFunc(long, func(a, b loki.Silence) int { return cmp.Compare(a.End.Sub(a.Start), b.End.Sub(b.Start)) })
+	why := fmt.Sprintf("the query log has no line from %s to %s (%s)", longest.Start.Format(time.RFC3339), longest.End.Format(time.RFC3339),
+		longest.End.Sub(longest.Start).Round(time.Minute))
+	if len(long) > 1 {
+		why += fmt.Sprintf(", and %d more stretches longer than %s", len(long)-1, maxQueryLogSilence)
+	}
+	return queryLogGap("querylog-silent", why+": queries run then are unknown"), true
 }
 
 // proveQueryLog sends a marker query, tail and pattern request and waits for each in the query log.
@@ -668,7 +752,7 @@ func (c *Config) proveQueryLog(ctx context.Context, ql *loki.QueryLog, target *l
 	var gaps []analyze.Gap
 	if err := ql.ProveLive(ctx, target, markerTimeout); err != nil {
 		rep.Evidence.QueryLogLive = err.Error()
-		gaps = append(gaps, queryLogGap("querylog-not-live", err.Error()))
+		gaps = append(gaps, proofGap("querylog-not-live", err))
 	} else {
 		rep.Evidence.QueryLogLive = "proven with a marker query"
 	}
@@ -684,7 +768,7 @@ func (c *Config) proveQueryLog(ctx context.Context, ql *loki.QueryLog, target *l
 		case errors.Is(err, loki.ErrNotServed):
 			rep.Notes = append(rep.Notes, "Loki does not serve "+p.what+", so none can read the lines")
 		case err != nil:
-			gaps = append(gaps, queryLogGap(p.key, err.Error()))
+			gaps = append(gaps, proofGap(p.key, err))
 		}
 	}
 	return gaps
@@ -692,19 +776,19 @@ func (c *Config) proveQueryLog(ctx context.Context, ql *loki.QueryLog, target *l
 
 // rulerEvidence reads the Loki ruler's alerting and recording rules.
 func (c *Config) rulerEvidence(ctx context.Context, rep *Report) ([]analyze.UsageQuery, []analyze.Gap) {
-	gap := func(key, reason string) []analyze.Gap {
-		return []analyze.Gap{{Source: "loki", Origin: "ruler", Key: key, Reason: reason}}
-	}
 	if !c.Evidence.Ruler {
-		return nil, gap("ruler-not-checked", "Loki ruler rules are not read")
+		return nil, []analyze.Gap{{Source: "loki", Origin: "ruler", Key: "ruler-not-checked", Reason: "Loki ruler rules are not read"}}
+	}
+	unreadable := func(err error) []analyze.Gap {
+		return []analyze.Gap{{Source: "loki", Origin: "ruler", Key: "ruler-unreadable", Reason: err.Error(), Outage: true}}
 	}
 	lc, err := c.lokiClient()
 	if err != nil {
-		return nil, gap("ruler-unreadable", err.Error())
+		return nil, unreadable(err)
 	}
 	rules, err := lc.Rules(ctx)
 	if err != nil {
-		return nil, gap("ruler-unreadable", err.Error())
+		return nil, unreadable(err)
 	}
 	rep.Evidence.RulerRules = len(rules)
 	var qs []analyze.UsageQuery
@@ -731,7 +815,7 @@ func (c *Config) grafanaEvidence(ctx context.Context, rep *Report) ([]analyze.Us
 
 func (c *Config) readGrafana(ctx context.Context, g GrafanaConfig, rep *Report) ([]analyze.UsageQuery, []analyze.Gap) {
 	unreadable := func(err error) []analyze.Gap {
-		return []analyze.Gap{{Source: "grafana", Origin: g.URL, Key: "grafana-unreadable:" + grafanaHost(g.URL), Reason: err.Error()}}
+		return []analyze.Gap{{Source: "grafana", Origin: g.URL, Key: "grafana-unreadable:" + grafanaHost(g.URL), Reason: err.Error(), Outage: true}}
 	}
 	gc, err := g.client()
 	if err != nil {

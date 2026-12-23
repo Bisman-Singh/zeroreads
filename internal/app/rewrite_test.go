@@ -354,21 +354,20 @@ func TestGrafanaGapKeys(t *testing.T) {
 // that execution failed verify for the whole evidence window.
 func TestRulerExecutionsCoveredByItsRules(t *testing.T) {
 	now := time.Now()
-	logLine := func(component, query string) []string {
-		return []string{strconv.FormatInt(now.Add(-time.Minute).UnixNano(), 10),
-			`level=info caller=metrics.go:237 component=` + component + ` org_id=fake query_type=metric query=` + strconv.Quote(query)}
+	executed := func(component, query string) logLine {
+		return logLine{now.Add(-time.Minute), `level=info caller=metrics.go:237 component=` + component + ` org_id=fake query_type=metric query=` + strconv.Quote(query)}
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/loki/api/v1/rules":
 			w.Write([]byte("rules.yaml:\n  - name: g\n    rules:\n      - record: current\n        expr: sum(rate({service_name=\"checkout\"} |= \"new\" [1m]))\n"))
 		case "/loki/api/v1/query_range":
-			json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "streams", "result": []any{
-				map[string]any{"stream": map[string]string{"service_name": "loki"}, "values": [][]string{
-					logLine("ruler", `sum(rate({service_name="checkout"} |= "old"[1m]))`),
-					logLine("ruler", `sum(rate({service_name="checkout"} |= "new"[1m]))`),
-					logLine("frontend", `{service_name="checkout"} |= "user"`),
-				}}}}})
+			lines := []logLine{
+				executed("ruler", `sum(rate({service_name="checkout"} |= "old"[1m]))`),
+				executed("ruler", `sum(rate({service_name="checkout"} |= "new"[1m]))`),
+				executed("frontend", `{service_name="checkout"} |= "user"`),
+			}
+			answerRange(w, r, lines, lines)
 		default:
 			http.NotFound(w, r)
 		}
@@ -419,5 +418,49 @@ func TestRulerGroupWithASlash(t *testing.T) {
 	res, err := c.rewriteRuler(context.Background(), objectPath(rw), map[string]string{q: "NEW"}, t.TempDir()+"/00-loki-ruler.yaml", false)
 	if err != nil || res.Replaced != 1 {
 		t.Fatalf("group team/alerts was not rewritten: %v %+v", err, res)
+	}
+}
+
+// Found by the 0.1.2 reviews: a service of 700 pods made Loki refuse the stream count, and the
+// whole analysis stopped. That service's rules are blocked; the others are still counted.
+func TestKeepStreamsBeyondTheSeriesLimit(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Query().Get("query"), `"wide"`) {
+			http.Error(w, "maximum number of series (500) reached for a single query; consider reducing query cardinality", http.StatusBadRequest)
+			return
+		}
+		n := 2.0
+		if strings.Contains(r.URL.Query().Get("query"), "heartbeat") {
+			n = 1
+		}
+		json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "vector",
+			"result": []any{map[string]any{"metric": map[string]string{}, "value": []any{1, jsonFloat(n)}}}}})
+	}))
+	defer srv.Close()
+	c := &Config{Loki: LokiConfig{URL: srv.URL}, Scope: ScopeConfig{LokiLabel: "service_name"}}
+	cand := func(svc, lang string) analyze.Candidate {
+		return analyze.Candidate{Service: svc, Language: lang, StreamLabels: map[string]bool{"service_name": true, "pod": true}}
+	}
+	recs := []analyze.Recommendation{
+		{ID: "w1", Action: "drop", Candidate: cand("wide", `\Aother\z`), RemovedBytesPerDay: 5},
+		{ID: "w2", Action: "dedupe", Candidate: cand("wide", `\Aother\z`)},
+		{ID: "n1", Action: "drop", Candidate: cand("narrow", `\Aheartbeat\z`), RemovedBytesPerDay: 5},
+		{ID: "n2", Action: "sample", Candidate: cand("narrow", `\Aother\z`), RemovedBytesPerDay: 5},
+	}
+	lc, err := c.lokiClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.keepStreams(context.Background(), lc, recs, time.Now().Add(-time.Hour), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if recs[0].Action != "none" || recs[0].RemovedBytesPerDay != 0 || !strings.Contains(strings.Join(recs[0].Blockers, ";"), "more than 500 series its limits_config.max_query_series allows") {
+		t.Fatalf("wide service's rule: %+v", recs[0])
+	}
+	if recs[1].Action != "dedupe" {
+		t.Fatalf("a dedupe keeps every stream: %+v", recs[1])
+	}
+	if recs[2].Action != "none" || recs[3].Action != "sample" {
+		t.Fatalf("the narrow service is still counted: %+v %+v", recs[2], recs[3])
 	}
 }

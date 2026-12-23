@@ -1,6 +1,7 @@
 package automaton
 
 import (
+	"context"
 	"errors"
 	"math/rand/v2"
 	"regexp"
@@ -285,11 +286,27 @@ func TestWorkIsBounded(t *testing.T) {
 	b := MustCompile(`\A(?:` + strings.ReplaceAll(class, "Greek", "Latin") + `|a){0,150}c(?:` + class + `){0,150}\z`)
 	start := time.Now()
 	_, _, err := Intersects(a, b, 0)
-	if d := time.Since(start); d > 20*time.Second {
-		t.Fatalf("took %v", d)
+	cells := time.Since(start)
+	if cells > 20*time.Second {
+		t.Fatalf("took %v", cells)
 	}
 	if !errors.Is(err, ErrLimit) {
 		t.Fatalf("got %v, want ErrLimit", err)
+	}
+	// A step costs as much as the states live in it. These patterns keep hundreds of states live in
+	// few product states; counted per pattern, they ran ten times as long as the question above,
+	// which spends the same budget on cells. Comparing the two keeps the check fair on a slow machine.
+	rule := MustCompile(`\AINFO GET /healthz 200 [0-9]{1,3}ms\z`)
+	nested := MustCompile(strings.Repeat(`(?:.*e|t.*)`, 20) + `.{12}z`)
+	start = time.Now()
+	_, _, err = Intersects(rule, nested, 0)
+	live := time.Since(start)
+	t.Logf("cells %v, live states %v", cells, live)
+	if live > 3*cells {
+		t.Fatalf("live states took %v, cells %v", live, cells)
+	}
+	if !errors.Is(err, ErrLimit) {
+		t.Fatalf("live states: got %v, want ErrLimit", err)
 	}
 }
 
@@ -307,5 +324,16 @@ func TestGlobAndOverlap(t *testing.T) {
 		if got := Overlap(c.a, c.b); got != c.want {
 			t.Fatalf("%s %s: %v", c.a, c.b, got)
 		}
+	}
+}
+
+func TestWitnessStopsWithItsContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := WitnessContext(ctx, []Term{{Pattern: MustCompile(`a+`)}, {Pattern: MustCompile(`b`), Negate: true}}, 0); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want context.Canceled", err)
+	}
+	if ok, _, err := SubsetContext(context.Background(), MustCompile(`\Aab\z`), MustCompile(`a`), 0); err != nil || !ok {
+		t.Fatalf("got %v %v", ok, err)
 	}
 }

@@ -67,15 +67,27 @@ func withDefaults[T any](defaults, configured []T, key func(T) string) []T {
 
 func sameString(s string) string { return s }
 
-// SeverePattern matches a level of warning or above, case-insensitively, in any common spelling
-// (warn, warning, error, err, fatal, critical, crit, alert, emerg, emergency, panic, severe).
-const SeverePattern = `(?i)\A\s*(?:warn|err|fatal|crit|alert|emerg|panic|severe)`
+// SeverePattern matches a level field's value of warning or above, case-insensitively, in any common
+// spelling: warn, warning, error, err, fatal, critical, crit, alert, emerg, emergency, panic, severe,
+// the short forms wrn eror erro fata ftl pani pnc dpanic, .NET's fail, and the single letters W E F
+// a parser keeps when it captures klog's leading letter as the level.
+const SeverePattern = `(?i)\A\s*[\[(]?(?:warn|wrn|err|eror|fata|ftl|crit|alert|emerg|pani|pnc|dpanic|severe|fail|[wef]\b)`
+
+// SevereLinePattern matches text whose first 64 characters name a level of warning or above the way
+// loggers write it into a plain-text line: a level word or short form such as WARN, WRN, ERR, EROR,
+// FTL, CRIT, SEVERE or fail, a klog prefix such as W1221 10:02:11, or Telegraf's W! and E!. Headers
+// put the level first, after at most a timestamp, a thread or a logger name. The guard checks a
+// rule's text with it, so a level only the text carries stops the rule too.
+const SevereLinePattern = `(?i)\A[^\n]{0,64}?(?:(?:\b|_)(?:warn|warning|wrn|err|error|eror|erro|fatal|fata|ftl|crit|critical|panic|pani|pnc|dpanic|severe|alert|emerg|emergency|fail)(?:\b|_)` +
+	`|\b[wef]\d{4} \d\d:\d\d:\d\d|\b[we]! )`
 
 // GuardedCondition is Condition plus the runtime severity guard: whatever analysis concluded, a
-// record at warning or above is never measured as removable and never removed.
+// record at warning or above, by a level field or by its text, is never measured as removable and
+// never removed.
 func (r Rule) GuardedCondition(keys []string) string {
 	keys = withDefaults(defaultSeverityKeys(), keys, sameString)
-	g := []string{r.Condition(), "log.severity_number < SEVERITY_NUMBER_WARN", "not IsMatch(log.severity_text, " + ottlString(SeverePattern) + ")"}
+	g := []string{r.Condition(), "not IsMatch(" + r.target() + ", " + ottlString(SevereLinePattern) + ")",
+		"log.severity_number < SEVERITY_NUMBER_WARN", "not IsMatch(log.severity_text, " + ottlString(SeverePattern) + ")"}
 	for _, k := range keys {
 		g = append(g, "not IsMatch(log.attributes["+ottlString(k)+"], "+ottlString(SeverePattern)+")")
 		if r.Field != "" {
