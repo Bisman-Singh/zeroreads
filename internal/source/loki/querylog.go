@@ -123,9 +123,9 @@ func (q *QueryLog) silences(ctx context.Context, start, end time.Time) ([]Silenc
 	return out, nil
 }
 
-// edge is the time of the last line before end (backward) or the first from start, of every line the
-// query log is read from, or zero when there is none: the later or the earlier of the analyzer's own
-// lines and everyone else's.
+// edge is the time of the last line before end when backward, otherwise of the first from start, of
+// every line the query log is read from, or zero when there is none: the later or the earlier of the
+// analyzer's own lines and everyone else's.
 func (q *QueryLog) edge(ctx context.Context, start, end time.Time, near time.Duration, backward bool) (time.Time, error) {
 	var found time.Time
 	for _, filter := range []string{notOwn, own} {

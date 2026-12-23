@@ -15,11 +15,17 @@ type FluentBitConfig struct {
 	Outputs []map[string]any
 }
 
-// LoadFluentBit merges Fluent Bit YAML files (later files win; lists are replaced).
+// LoadFluentBit merges Fluent Bit YAML files (later files win; lists are replaced). A configuration
+// with includes is refused: Fluent Bit adds the included files' pipelines to its own, which these
+// merge rules do not model.
 func LoadFluentBit(files ...[]byte) (*FluentBitConfig, error) {
 	merged, err := MergeFiles("fluent bit", files)
 	if err != nil {
 		return nil, err
+	}
+	if inc, ok := merged["includes"]; ok {
+		return nil, fmt.Errorf("topology: fluent bit includes %v are not followed, so their outputs and filters would be unseen; "+
+			"give zeroreads one configuration with the included files' contents in it", inc)
 	}
 	p := asMap(merged["pipeline"])
 	c := &FluentBitConfig{}
@@ -53,8 +59,14 @@ func ID(m map[string]any, i int) string {
 }
 
 // tagMatcher returns the plugin's tag language as an anchored RE2 pattern. ok is false when it cannot
-// be modelled, in which case callers must assume it matches every tag.
+// be modelled, in which case callers must assume it matches every tag. A pattern with an environment
+// variable, which Fluent Bit replaces before reading it, can be any pattern.
 func tagMatcher(m map[string]any) (string, bool) {
+	for _, k := range []string{"match", "match_regex"} {
+		if v, _ := m[k].(string); strings.Contains(v, "${") {
+			return "", false
+		}
+	}
 	if re, ok := m["match_regex"].(string); ok && re != "" {
 		if _, err := regexp.Compile(re); err != nil {
 			return "", false
@@ -125,4 +137,49 @@ func (c *FluentBitConfig) FluentBitDownstream(match, after string) (outputs map[
 	}
 	sort.Strings(derived)
 	return outputs, derived, nil
+}
+
+// fluentBitPassThrough are the filters that only drop or check records: a record that leaves one is
+// the record that entered it.
+var fluentBitPassThrough = map[string]bool{"grep": true, "throttle": true, "expect": true}
+
+// FluentBitRewrites returns what can change the records tagged by match after the filter aliased
+// after: every later filter that can receive them, other than one that only drops or checks records
+// and the re-emitting and counting ones FluentBitDownstream reports, and the log processors of every
+// output that can receive them. What they pass on is not the record the rules matched, so the
+// evidence, which describes what is stored, no longer describes it.
+func (c *FluentBitConfig) FluentBitRewrites(match, after string) ([]string, error) {
+	start := 0
+	if after != "" {
+		start = -1
+		for i, f := range c.Filters {
+			if f["alias"] == after {
+				start = i + 1
+			}
+		}
+		if start < 0 {
+			return nil, fmt.Errorf("topology: no filter with alias %s", after)
+		}
+	}
+	tags := automaton.Glob(match)
+	receives := func(m map[string]any) bool {
+		re, ok := tagMatcher(m)
+		return !ok || intersects(tags, re)
+	}
+	var out []string
+	for i, f := range c.Filters[start:] {
+		name, _ := f["name"].(string)
+		name = strings.ToLower(name)
+		if fluentBitPassThrough[name] || name == "rewrite_tag" || name == "log_to_metrics" || !receives(f) {
+			continue
+		}
+		out = append(out, ID(f, start+i))
+	}
+	for i, o := range c.Outputs {
+		if p := asMap(o["processors"]); len(asList(p["logs"])) > 0 && receives(o) {
+			out = append(out, ID(o, i)+" processors")
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }

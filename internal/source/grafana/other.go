@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -24,7 +26,7 @@ func (r *orgReader) loadLibraries(ctx context.Context) {
 			} `json:"result"`
 		}
 		if err := r.do(ctx, fmt.Sprintf("/api/library-elements?kind=1&perPage=100&page=%d", page), &resp); err != nil {
-			r.gap("librarypanels", "list: %v", err)
+			r.unread("librarypanels", err, "list: %v", err)
 			return
 		}
 		for _, e := range resp.Result.Elements {
@@ -67,7 +69,7 @@ func (r *orgReader) alertRules(ctx context.Context) {
 		} `json:"data"`
 	}
 	if err := r.do(ctx, "/api/v1/provisioning/alert-rules", &rules); err != nil {
-		r.gap("alertrules", "list: %v", err)
+		r.unread("alertrules", err, "list: %v", err)
 		return
 	}
 	for _, rule := range rules {
@@ -79,9 +81,15 @@ func (r *orgReader) alertRules(ctx context.Context) {
 			if d.DatasourceUID == "__expr__" || d.DatasourceUID == "-100" {
 				continue // server-side expressions do not read logs
 			}
-			uids, _ := r.resolve(map[string]any{"uid": d.DatasourceUID})
+			// The model's datasource carries the type, which tells a Loki datasource the credentials
+			// cannot list from one of another kind.
+			ref := map[string]any{"uid": d.DatasourceUID}
+			if m, ok := d.Model["datasource"].(map[string]any); ok {
+				ref["type"] = m["type"]
+			}
+			uids, _ := r.resolve(ref)
 			expr, _ := d.Model["expr"].(string)
-			r.add(fmt.Sprintf("%s:%s/%d", kind, rule.UID, i), uids, expr, false)
+			r.addOrGap(fmt.Sprintf("%s:%s/%d", kind, rule.UID, i), d.DatasourceUID, uids, expr)
 		}
 	}
 }
@@ -91,7 +99,7 @@ func (r *orgReader) alertRules(ctx context.Context) {
 func (r *orgReader) shortURLs(ctx context.Context) {
 	items, err := r.listK8sStable(ctx, "shorturl.grafana.app", "v1beta1", "shorturls")
 	if err != nil {
-		r.gap("shorturls", "list: %v", err)
+		r.unread("shorturls", err, "list: %v", err)
 		return
 	}
 	for _, raw := range items {
@@ -108,13 +116,18 @@ func (r *orgReader) shortURLs(ctx context.Context) {
 			continue
 		}
 		origin := "shorturl:" + s.Metadata.Name
-		path := s.Spec.Path
-		if !strings.HasPrefix(strings.TrimPrefix(path, "/"), "explore") {
+		path := strings.TrimPrefix(s.Spec.Path, "/")
+		drilldown := strings.HasPrefix(path, drilldownApp)
+		if !strings.HasPrefix(path, "explore") && !drilldown {
 			continue // links to dashboards are covered by the dashboards themselves
 		}
-		u, err := url.Parse("/" + strings.TrimPrefix(path, "/"))
+		u, err := url.Parse("/" + path)
 		if err != nil {
 			r.gap(origin, "bad path: %v", err)
+			continue
+		}
+		if drilldown {
+			r.drilldownLink(origin, u.Query())
 			continue
 		}
 		q := u.Query()
@@ -143,6 +156,37 @@ func (r *orgReader) shortURLs(ctx context.Context) {
 			r.gap(origin, "explore link without readable queries")
 		}
 	}
+}
+
+// drilldownApp is the path prefix of Logs Drilldown links.
+const drilldownApp = "a/grafana-lokiexplore-app/"
+
+// streamLabel is a label name that may be written into a stream selector as it is.
+var streamLabel = regexp.MustCompile(`\A[a-zA-Z_][a-zA-Z0-9_]*\z`)
+
+// drilldownLink reads a Logs Drilldown link. The app builds its queries from the link's variables:
+// var-ds names the datasource and each var-filters a stream filter, key|operator|value. Only filters
+// on equality are read; leaving out any other filter, and the line, field, level and pattern filters,
+// can only widen what the link is taken to read. A link with no such filter is a gap.
+func (r *orgReader) drilldownLink(origin string, q url.Values) {
+	ds := []string{AnyLoki} // no datasource: the one the user last picked
+	if uids, _ := r.resolve(q.Get("var-ds")); len(uids) > 0 {
+		ds = uids
+	}
+	var matchers []string
+	for _, f := range q["var-filters"] {
+		key, rest, _ := strings.Cut(f, "|")
+		op, value, ok := strings.Cut(rest, "|")
+		// __gf marks the app's own escaping of separators in a value, which is not decoded here.
+		if ok && op == "=" && streamLabel.MatchString(key) && !strings.Contains(value, "__gf") {
+			matchers = append(matchers, key+"="+strconv.Quote(value))
+		}
+	}
+	if len(matchers) == 0 {
+		r.gap(origin, "Logs Drilldown link without an equality stream filter, so the streams it shows are unknown")
+		return
+	}
+	r.add(origin, ds, "{"+strings.Join(matchers, ", ")+"}", false)
 }
 
 // explorePane is one pane of an Explore link: its datasource and its queries.
@@ -184,7 +228,7 @@ func (r *orgReader) queryHistory(ctx context.Context) {
 			} `json:"result"`
 		}
 		if err := r.do(ctx, fmt.Sprintf("/api/query-history?limit=100&page=%d", page), &resp); err != nil {
-			r.gap("queryhistory", "list: %v", err)
+			r.unread("queryhistory", err, "list: %v", err)
 			return
 		}
 		for _, h := range resp.Result.QueryHistory {
@@ -215,7 +259,7 @@ func (r *orgReader) correlations(ctx context.Context) {
 			TotalCount int `json:"totalCount"`
 		}
 		if err := r.do(ctx, fmt.Sprintf("/api/datasources/correlations?limit=100&page=%d", page), &resp); err != nil {
-			r.gap("correlations", "list: %v", err)
+			r.unread("correlations", err, "list: %v", err)
 			return
 		}
 		for _, c := range resp.Correlations {
@@ -224,7 +268,7 @@ func (r *orgReader) correlations(ctx context.Context) {
 			}
 			ds, _ := r.resolve(c.TargetUID)
 			expr, _ := c.Config.Target["expr"].(string)
-			r.add("correlation:"+c.UID, ds, expr, false)
+			r.addOrGap("correlation:"+c.UID, c.TargetUID, ds, expr)
 		}
 		if len(resp.Correlations) == 0 || page*100 >= resp.TotalCount {
 			return

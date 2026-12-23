@@ -120,7 +120,7 @@ func TestCredentials(t *testing.T) {
 		t.Fatalf("another Loki received loki's credentials: %+v", ql)
 	}
 	c.Loki.BearerTokenEnv = "ZEROREADS_TEST_EMPTY"
-	if _, err := c.lokiClient(); err == nil || !strings.Contains(err.Error(), "ZEROREADS_TEST_EMPTY") {
+	if _, err := c.lokiClient(); err == nil || !strings.Contains(err.Error(), "loki.bearer_token_env") || strings.Contains(err.Error(), "ZEROREADS_TEST_EMPTY") {
 		t.Fatalf("empty token: %v", err)
 	}
 	if _, err := (GrafanaConfig{URL: "http://g", TokenEnv: "ZEROREADS_TEST_UNSET"}).client(); err == nil {

@@ -8,7 +8,10 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strings"
 	"time"
+
+	"github.com/Bisman-Singh/zeroreads/internal/logql"
 )
 
 type k8sDashboard struct {
@@ -37,7 +40,7 @@ func (r *orgReader) dashboards(ctx context.Context) {
 	r.loadLibraries(ctx)
 	want, err := r.searchDashboards(ctx)
 	if err != nil {
-		r.gap("dashboards/search", "list: %v", err) // nothing to check the list against
+		r.unread("dashboards/search", err, "list: %v", err) // nothing to check the list against
 	}
 	listed := map[string]map[string]k8sDashboard{"v1": {}, "v2": {}}
 	listErr := map[string]error{}
@@ -58,7 +61,7 @@ func (r *orgReader) dashboards(ctx context.Context) {
 		}
 	}
 	for _, v := range slices.Sorted(maps.Keys(listErr)) {
-		r.gap("dashboards/"+v, "list: %v", listErr[v])
+		r.unread("dashboards/"+v, listErr[v], "list: %v", listErr[v])
 	}
 	parsed := map[string]bool{}
 	failed := map[string]string{}
@@ -82,6 +85,7 @@ func (r *orgReader) dashboards(ctx context.Context) {
 			r.gap("dashboard:"+name, "%s", why)
 		}
 	}
+	r.dsVars = nil // a variable in what is read next belongs to no dashboard, so it may name any Loki
 }
 
 // listDashboards adds every dashboard one schema version lists to into.
@@ -108,7 +112,7 @@ func (r *orgReader) readUnlisted(ctx context.Context, uids []string, into map[st
 		var d k8sDashboard
 		path := fmt.Sprintf("/apis/dashboard.grafana.app/v1/namespaces/%s/dashboards/%s", namespace(r.org), url.PathEscape(uid))
 		if err := r.do(ctx, path, &d); err != nil {
-			r.gap("dashboard:"+uid, "found by search but not listed, and reading it failed: %v", err)
+			r.unread("dashboard:"+uid, err, "found by search but not listed, and reading it failed: %v", err)
 			continue
 		}
 		into[uid] = d
@@ -180,7 +184,10 @@ func (r *orgReader) classicDashboard(uid string, spec map[string]any) {
 			if am == nil {
 				continue
 			}
-			ds, _ := r.resolve(am["datasource"])
+			ds, inherit := r.resolve(am["datasource"])
+			if inherit && len(ds) == 0 {
+				ds = r.defaultLoki() // an annotation without a datasource runs on the default one
+			}
 			expr, _ := am["expr"].(string)
 			if t, ok := am["target"].(map[string]any); ok {
 				if e, ok := t["expr"].(string); ok && e != "" {
@@ -223,14 +230,40 @@ func (r *orgReader) classicPanels(origin string, panels []any) {
 				continue
 			}
 			expr, _ := tm["expr"].(string)
-			ds, inherit := r.resolve(tm["datasource"])
+			ref := tm["datasource"]
+			ds, inherit := r.resolve(ref)
 			if inherit {
-				ds = panelDS
+				ds, ref = panelDS, pm["datasource"]
+			}
+			if len(ds) == 0 && r.untypedUnknown(ref) && readsStreams(expr) {
+				ds = []string{AnyLoki} // a datasource of unknown type running LogQL may be a Loki these credentials cannot see
 			}
 			hidden, _ := tm["hide"].(bool)
 			r.add(fmt.Sprintf("%s/panel:%s/%v", origin, id, tm["refId"]), ds, expr, hidden)
 		}
 	}
+}
+
+// untypedUnknown reports whether ref names a datasource only by a UID or name the credentials cannot
+// list, so its type is unknown. Grafana's built-in datasources, named "-- Grafana --" and the like,
+// are never listed and never Loki.
+func (r *orgReader) untypedUnknown(ref any) bool {
+	var name, typ string
+	switch v := ref.(type) {
+	case string:
+		name = v
+	case map[string]any:
+		name, _ = v["uid"].(string)
+		typ, _ = v["type"].(string)
+	}
+	return name != "" && typ == "" && !isVariable(name) && !r.listed[name] && !strings.HasPrefix(name, "-- ")
+}
+
+// readsStreams reports whether expr is a LogQL query that selects streams. PromQL and the other query
+// languages either do not parse as LogQL or select no stream.
+func readsStreams(expr string) bool {
+	q, err := logql.Parse(expr)
+	return err == nil && len(q.Selections) > 0
 }
 
 // v2Dashboard walks the v2 schema: elements, and annotations.

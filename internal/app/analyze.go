@@ -828,7 +828,7 @@ func (c *Config) readGrafana(ctx context.Context, g GrafanaConfig, rep *Report) 
 	want, gaps := c.analysedDatasources(g, res.LokiDatasources)
 	var qs []analyze.UsageQuery
 	for _, q := range res.Queries {
-		if !slices.ContainsFunc(q.Datasources, func(d string) bool { return want[d] }) {
+		if !slices.ContainsFunc(q.Datasources, func(d string) bool { return want.reads(q.Org, d) }) {
 			continue // runs against a different Loki
 		}
 		rep.Evidence.GrafanaQueries++
@@ -839,7 +839,7 @@ func (c *Config) readGrafana(ctx context.Context, g GrafanaConfig, rep *Report) 
 		rep.Notes = append(rep.Notes, fmt.Sprintf("grafana %s org %d %s: %s", g.URL, n.Org, n.Origin, n.Reason))
 	}
 	for _, gp := range res.Gaps {
-		gaps = append(gaps, analyze.Gap{Source: "grafana", Origin: fmt.Sprintf("org %d %s", gp.Org, gp.Origin), Key: grafanaGapKey(g.URL, gp), Reason: gp.Reason})
+		gaps = append(gaps, analyze.Gap{Source: "grafana", Origin: fmt.Sprintf("org %d %s", gp.Org, gp.Origin), Key: grafanaGapKey(g.URL, gp), Reason: gp.Reason, Outage: gp.Outage})
 	}
 	return qs, gaps
 }
@@ -868,33 +868,45 @@ func grafanaHost(url string) string {
 	return strings.TrimRight(strings.TrimPrefix(strings.TrimPrefix(url, "https://"), "http://"), "/")
 }
 
-// analysedDatasources returns the Loki datasources whose queries read the analysed Loki: listed in
-// datasources, or pointing at exactly loki.url. A Loki datasource that is neither listed nor declared
-// other counts too, and is a gap until the config says which Loki it is: a forgotten entry must
-// never hide readers.
-func (c *Config) analysedDatasources(g GrafanaConfig, byOrg map[int64]map[string]string) (map[string]bool, []analyze.Gap) {
-	want := map[string]bool{grafana.AnyLoki: true}
+// analysedLoki is which Loki datasources read the analysed Loki. Datasource UIDs are unique only
+// within a Grafana org, so a UID found in one org says nothing about the same UID in another.
+type analysedLoki struct {
+	listed map[string]bool           // datasources, and AnyLoki: in every org
+	byOrg  map[int64]map[string]bool // found in an org's datasource list
+}
+
+// reads reports whether a query in org that runs against datasource uid reads the analysed Loki.
+func (a analysedLoki) reads(org int64, uid string) bool { return a.listed[uid] || a.byOrg[org][uid] }
+
+// analysedDatasources returns the Loki datasources whose queries read the analysed Loki: pointing at
+// exactly loki.url, or listed in datasources. A Loki datasource that is neither, nor declared other,
+// counts too, and is a gap until the config says which Loki it is: a forgotten entry must never hide
+// readers. other_datasources names UIDs without an org, so it never outweighs a datasource whose URL
+// is exactly loki.url.
+func (c *Config) analysedDatasources(g GrafanaConfig, byOrg map[int64]map[string]string) (analysedLoki, []analyze.Gap) {
+	a := analysedLoki{listed: map[string]bool{grafana.AnyLoki: true}, byOrg: map[int64]map[string]bool{}}
 	for _, d := range g.Datasources {
-		want[d] = true
+		a.listed[d] = true
 	}
 	var unmapped []string
 	for org, dss := range byOrg {
+		a.byOrg[org] = map[string]bool{}
 		for uid, u := range dss {
 			switch {
-			case want[uid] || slices.Contains(g.OtherDatasources, uid):
 			case strings.TrimRight(u, "/") == strings.TrimRight(c.Loki.URL, "/"):
-				want[uid] = true
+				a.byOrg[org][uid] = true
+			case a.listed[uid] || slices.Contains(g.OtherDatasources, uid):
 			default:
-				want[uid] = true
+				a.byOrg[org][uid] = true
 				unmapped = append(unmapped, fmt.Sprintf("%s (org %d, %s)", uid, org, u))
 			}
 		}
 	}
 	if len(unmapped) == 0 {
-		return want, nil
+		return a, nil
 	}
 	sort.Strings(unmapped)
-	return want, []analyze.Gap{{Source: "grafana", Origin: g.URL, Key: "grafana-datasource-unmapped",
+	return a, []analyze.Gap{{Source: "grafana", Origin: g.URL, Key: "grafana-datasource-unmapped",
 		Reason: "these Loki datasources are in neither datasources nor other_datasources, so their queries count as reading the analysed Loki: " + strings.Join(unmapped, ", ")}}
 }
 
@@ -924,6 +936,7 @@ type destinations struct {
 	derived    []string          // components that turn the lines into another signal
 	exempt     map[string]string // derived components the config accepts, with the reason
 	derivedWhy string            // what a derived component does to the lines
+	rewrites   []string          // components after the enforcement point that can change the lines
 }
 
 // gaps records every destination the evidence covers (the analysed Loki, a connected OpenSearch,
@@ -950,6 +963,11 @@ func (d destinations) gaps(rep *Report) []analyze.Gap {
 			continue
 		}
 		gaps = append(gaps, analyze.Gap{Source: d.runtime, Origin: x, Key: "derived:" + x, Reason: x + " " + d.derivedWhy})
+	}
+	for _, x := range d.rewrites {
+		gaps = append(gaps, analyze.Gap{Source: d.runtime, Origin: x, Key: "rewrite:" + x,
+			Reason: x + " runs after the enforcement point and can change the lines, so the stored lines the evidence describes may not be the lines the rules match; " +
+				"move the enforcement point after it, or acknowledge if it never changes the text"})
 	}
 	return gaps
 }
@@ -990,12 +1008,16 @@ func (c *Config) collectorDestinations() (destinations, error) {
 	if err != nil {
 		return destinations{}, err
 	}
+	rewrites, err := tc.Rewrites(c.Collector.Pipeline, after, c.Scope.OTelAttribute)
+	if err != nil {
+		return destinations{}, err
+	}
 	sinks := map[string]string{}
 	for id, path := range reach.Exporters {
 		sinks[id] = strings.Join(path, " > ")
 	}
 	return destinations{runtime: "collector", sinks: sinks, configured: c.Collector.Sinks, derived: reach.Derived, exempt: c.Collector.Derived,
-		derivedWhy: "turns these logs into another signal; removing lines changes its output"}, nil
+		derivedWhy: "turns these logs into another signal; removing lines changes its output", rewrites: rewrites}, nil
 }
 
 func (c *Config) vectorDestinations() (destinations, error) {
@@ -1011,12 +1033,16 @@ func (c *Config) vectorDestinations() (destinations, error) {
 	if err != nil {
 		return destinations{}, err
 	}
+	rewrites, err := vc.VectorRewrites(c.Vector.After)
+	if err != nil {
+		return destinations{}, err
+	}
 	sinks := map[string]string{}
 	for id, path := range reach {
 		sinks[id] = strings.Join(path, " > ")
 	}
 	return destinations{runtime: "vector", sinks: sinks, configured: c.Vector.Sinks, derived: derived, exempt: c.Vector.Derived,
-		derivedWhy: "turns these logs into metrics; removing lines changes them"}, nil
+		derivedWhy: "turns these logs into metrics; removing lines changes them", rewrites: rewrites}, nil
 }
 
 func (c *Config) fluentBitDestinations() (destinations, error) {
@@ -1032,10 +1058,14 @@ func (c *Config) fluentBitDestinations() (destinations, error) {
 	if err != nil {
 		return destinations{}, err
 	}
+	rewrites, err := fc.FluentBitRewrites(c.FluentBit.Match, c.FluentBit.After)
+	if err != nil {
+		return destinations{}, err
+	}
 	sinks := map[string]string{}
 	for id, plugin := range outs {
 		sinks[id] = id + " (" + plugin + ")"
 	}
 	return destinations{runtime: "fluentbit", sinks: sinks, configured: c.FluentBit.Sinks, derived: derived, exempt: c.FluentBit.Derived,
-		derivedWhy: "re-emits or counts these records after the enforcement point"}, nil
+		derivedWhy: "re-emits or counts these records after the enforcement point", rewrites: rewrites}, nil
 }

@@ -48,6 +48,9 @@ type Gap struct {
 	Org    int64
 	Origin string
 	Reason string
+	// Outage means a request for the object or its list brought back nothing usable, so it was not
+	// looked at. A gap about something read but not understood is not one.
+	Outage bool
 }
 
 // Result is everything read from Grafana.
@@ -84,7 +87,7 @@ func (c *Client) do(ctx context.Context, org int64, path string, out any) error 
 		return err
 	}
 	if res.Status != http.StatusOK {
-		return &HTTPError{Path: path, Status: res.Status, Body: fetch.Excerpt(res.Body)}
+		return &HTTPError{Path: path, Status: res.Status, Body: res.Excerpt()}
 	}
 	body := res.Body
 	if err := json.Unmarshal(body, out); err != nil {
@@ -123,7 +126,7 @@ func (c *Client) Read(ctx context.Context) (Result, error) {
 	for _, org := range orgs {
 		r := &orgReader{c: c, org: org, res: &res}
 		if err := r.datasources(ctx); err != nil {
-			res.Gaps = append(res.Gaps, Gap{Org: org, Origin: "datasources", Reason: err.Error()})
+			res.Gaps = append(res.Gaps, Gap{Org: org, Origin: "datasources", Reason: err.Error(), Outage: fetch.Unanswered(err)})
 			continue // without datasources no query can be attributed; everything in this org is a gap
 		}
 		r.dashboards(ctx)
@@ -213,6 +216,7 @@ type orgReader struct {
 
 	lokiByUID  map[string]bool
 	lokiByName map[string]string // name -> uid
+	listed     map[string]bool   // the UID and name of every datasource the credentials can list
 	defaultDS  struct{ uid, typ string }
 	libraries  map[string]bool // library panel UIDs that exist
 	// dsVars are the datasource variables of the dashboard being read: name -> the plugin type whose
@@ -243,8 +247,25 @@ func (r *orgReader) gap(origin, format string, a ...any) {
 	r.res.Gaps = append(r.res.Gaps, Gap{Org: r.org, Origin: origin, Reason: fmt.Sprintf(format, a...)})
 }
 
+// unread is a gap for an object or list a request failed to bring back; err decides whether it is an
+// outage.
+func (r *orgReader) unread(origin string, err error, format string, a ...any) {
+	r.res.Gaps = append(r.res.Gaps, Gap{Org: r.org, Origin: origin, Reason: fmt.Sprintf(format, a...), Outage: fetch.Unanswered(err)})
+}
+
 func (r *orgReader) note(origin, format string, a ...any) {
 	r.res.Notes = append(r.res.Notes, Gap{Org: r.org, Origin: origin, Reason: fmt.Sprintf(format, a...)})
+}
+
+// addOrGap adds a query that names its datasource by UID alone. When the UID is not one the
+// credentials can list, its type is unknown and it may be a Loki datasource they cannot see: that is
+// a gap, never a query that reads nothing.
+func (r *orgReader) addOrGap(origin, uid string, ds []string, expr string) {
+	if len(ds) == 0 && strings.TrimSpace(expr) != "" && uid != "" && !r.listed[uid] && !isVariable(uid) {
+		r.gap(origin, "runs on datasource %q, which these credentials cannot see, so whether it reads Loki is unknown", uid)
+		return
+	}
+	r.add(origin, ds, expr, false)
 }
 
 func (r *orgReader) add(origin string, ds []string, expr string, hidden bool) {
@@ -267,8 +288,10 @@ func (r *orgReader) datasources(ctx context.Context) error {
 	}
 	r.lokiByUID = map[string]bool{}
 	r.lokiByName = map[string]string{}
+	r.listed = map[string]bool{}
 	r.res.LokiDatasources[r.org] = map[string]string{}
 	for _, d := range list {
+		r.listed[d.UID], r.listed[d.Name] = true, true
 		if d.IsDefault {
 			r.defaultDS.uid, r.defaultDS.typ = d.UID, d.Type
 		}

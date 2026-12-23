@@ -405,13 +405,23 @@ func (d *decision) blockers(rec Recommendation, c Candidate, lang *automaton.Pat
 // ErrorLike is why lines in lang can be error-like, or "" when none can: a line matching the
 // policy's error pattern exists in lang, or that cannot be proven either way.
 func ErrorLike(lang, errorPattern *automaton.Pattern) string {
+	why, example, ok := ErrorLikeExample(lang, errorPattern)
+	if ok {
+		return fmt.Sprintf("%s, e.g. %q", why, example)
+	}
+	return why
+}
+
+// ErrorLikeExample is ErrorLike with its example line apart, and whether there is one, for output
+// that must not show lines.
+func ErrorLikeExample(lang, errorPattern *automaton.Pattern) (why, example string, ok bool) {
 	switch w, found, err := automaton.Intersects(lang, errorPattern, 0); {
 	case err != nil:
-		return "could not prove the lines are not error-like: " + err.Error()
+		return "could not prove the lines are not error-like: " + err.Error(), "", false
 	case found:
-		return fmt.Sprintf("lines can be error-like, e.g. %q", w)
+		return "lines can be error-like", w, true
 	}
-	return ""
+	return "", "", false
 }
 
 // chooseAction takes the first action in the policy's order of preference that keeps what the

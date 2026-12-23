@@ -78,8 +78,9 @@ func fakeLokiHandler(t *testing.T, lines []fakeLine, calls *int) http.HandlerFun
 // countRange is the range of a sum(count_over_time(... [Ns])) query, as BusySteps sends it.
 var countRange = regexp.MustCompile(`\Asum\(count_over_time\(.* \[([0-9]+)s\]\)\)\z`)
 
-// countLines answers a range count query as Loki does: at each step from start to end, the lines in
-// (t-range, t], and no point where there are none. It reports whether the query was one.
+// countLines answers a range count query as Loki does: at each step t from start to end, the lines
+// after t-range up to and including t, and no point where there are none. It reports whether the
+// query was one.
 func countLines(w http.ResponseWriter, q url.Values, lines []fakeLine) bool {
 	m := countRange.FindStringSubmatch(q.Get("query"))
 	if m == nil {

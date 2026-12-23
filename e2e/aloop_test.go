@@ -637,8 +637,9 @@ policy:
 	defer grafanaCall(t, grafanaURL, "DELETE", "/api/dashboards/uid/cache-watch", 1, nil)
 	keepPath := filepath.Join(e.work, "loop-keep.json")
 	out, code = e.run(e.root, e.bin, "verify", "-c", cfgPath, "-rules", filepath.Join(outDir, "rules.json"), "-o", keepPath)
-	if code != 3 || !strings.Contains(out, "cache miss") {
-		t.Fatalf("verify should fail on the new dashboard (exit %d): %s", code, out)
+	// The reason names the dashboard; its query is left out unless output.show_text is set.
+	if code != 3 || !strings.Contains(out, "dashboard:cache-watch") || strings.Contains(out, "cache miss") {
+		t.Fatalf("verify should fail on the new dashboard, naming it without its query (exit %d): %s", code, out)
 	}
 	keep, err := app.LoadRules(keepPath)
 	if err != nil {
@@ -650,7 +651,7 @@ policy:
 	t.Logf("verify caught the new reader and reverted the cache rule")
 
 	// 6b. The scheduled check fails the same way, so an operator is alerted by the failed Job.
-	if code, logs := helmVerify("fail"); code != 3 || !strings.Contains(logs, "cache miss") || !strings.Contains(logs, "rules that remain safe") {
+	if code, logs := helmVerify("fail"); code != 3 || !strings.Contains(logs, "dashboard:cache-watch") || !strings.Contains(logs, "rules that remain safe") {
 		t.Fatalf("scheduled verify should fail with exit 3 (got %d): %s", code, logs)
 	}
 	t.Logf("the Helm-scheduled verify passed, then failed with exit 3 once the new dashboard appeared")

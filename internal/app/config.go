@@ -32,6 +32,14 @@ type Config struct {
 	FluentBit FluentBitConfig `yaml:"fluentbit"`
 	Policy    PolicyConfig    `yaml:"policy"`
 	Pricing   PricingConfig   `yaml:"pricing"`
+	Output    OutputConfig    `yaml:"output"`
+}
+
+// OutputConfig says what verify prints.
+type OutputConfig struct {
+	// ShowText prints the log lines and query text verify's reasons and drift quote. They are left out
+	// by default: verify's output goes to CI logs and step summaries, which may be public.
+	ShowText bool `yaml:"show_text"`
 }
 
 // LokiConfig is the Loki that stores the logs being analysed.
@@ -594,7 +602,8 @@ func (g GrafanaConfig) client() (*grafana.Client, error) {
 
 // secret returns the value of the environment variable a setting names. A named variable that is
 // empty is an error: sending no credentials would surface far from its cause, as a permission
-// problem.
+// problem. The error names the setting only: a credential pasted where its variable's name belongs
+// would otherwise be printed.
 func secret(setting, env string) (string, error) {
 	if env == "" {
 		return "", nil
@@ -602,5 +611,5 @@ func secret(setting, env string) (string, error) {
 	if v := os.Getenv(env); v != "" {
 		return v, nil
 	}
-	return "", fmt.Errorf("%s names the environment variable %s, which is empty or unset", setting, env)
+	return "", fmt.Errorf("%s names an environment variable that is empty or unset; it takes the variable's name, not the credential", setting)
 }

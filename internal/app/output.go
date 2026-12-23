@@ -284,6 +284,8 @@ type VerifyResult struct {
 	// Unchecked is why some evidence could not be read: an outage. It proves no rule unsafe, so it
 	// fails the check without adding a violation; reverting on it would send every removed line back.
 	Unchecked []string `json:"unchecked,omitempty"`
+	// TextHidden says that log lines and query text were left out of the reasons and drift.
+	TextHidden bool `json:"text_hidden,omitempty"`
 }
 
 // VerifyOptions adds optional checks to Verify.
@@ -323,11 +325,13 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 			forEveryRule = append(forEveryRule, "the deployed pipeline config is not what emit produces for these rules ("+res.DeployedMode+" mode): "+d)
 		}
 	}
+	text := &disclosure{show: c.Output.ShowText}
 	if opt.Drift {
 		// Drift never fails a rule, and Loki being unreachable must not hide the readers found elsewhere.
 		if res.Drift, err = c.Drift(ctx, rf, now); err != nil {
 			res.Unchecked = append(res.Unchecked, "drift could not be measured: "+err.Error())
 		}
+		text.drift(res.Drift)
 	}
 	parsed := parseQueries(queries)
 	languages := make(map[string]string, len(rf.Rules))
@@ -339,12 +343,12 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 		return nil, fmt.Errorf("policy.error_pattern: %w", err)
 	}
 	for _, r := range rf.Rules {
-		reasons, err := rf.readersOf(r, parsed, scoped, languages)
+		reasons, err := rf.readersOf(r, parsed, scoped, languages, text)
 		if err != nil {
 			return nil, err
 		}
 		// The error pattern in force now decides, whatever pattern the rule was analysed under.
-		why, err := errorLikeRule(r, errorLike)
+		why, err := errorLikeRule(r, errorLike, text)
 		if err != nil {
 			return nil, err
 		}
@@ -359,16 +363,17 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 		}
 		res.Keep.Rules = append(res.Keep.Rules, r)
 	}
+	res.TextHidden = text.hidden
 	return res, nil
 }
 
 // errorLikeRule is why rule r's lines can be error-like, or "" when none can.
-func errorLikeRule(r EnforcedRule, errorLike *automaton.Pattern) (string, error) {
+func errorLikeRule(r EnforcedRule, errorLike *automaton.Pattern, text *disclosure) (string, error) {
 	lang, err := automaton.Compile(r.Language)
 	if err != nil {
 		return "", fmt.Errorf("rule %s: %w", r.ID, err)
 	}
-	return analyze.ErrorLike(lang, errorLike), nil
+	return text.errorLike(analyze.ErrorLikeExample(lang, errorLike)), nil
 }
 
 // services are the rules' services, in first-seen order.
@@ -428,7 +433,7 @@ func parseQueries(queries []analyze.UsageQuery) []parsedQuery {
 // readersOf is why rule r is no longer safe to enforce: every query that reads its lines (a query
 // that does not parse reads everything), every query that would count or show its rollup records,
 // and every other store's reader of its service.
-func (rf *RulesFile) readersOf(r EnforcedRule, queries []parsedQuery, scoped []analyze.ScopedReader, languages map[string]string) ([]string, error) {
+func (rf *RulesFile) readersOf(r EnforcedRule, queries []parsedQuery, scoped []analyze.ScopedReader, languages map[string]string, text *disclosure) ([]string, error) {
 	lang, err := automaton.Compile(r.Language)
 	if err != nil {
 		return nil, fmt.Errorf("rule %s: %w", r.ID, err)
@@ -448,7 +453,7 @@ func (rf *RulesFile) readersOf(r EnforcedRule, queries []parsedQuery, scoped []a
 		if p.Source == "loki-querylog" && replaced[logql.Canonical(p.Expr)] && !rf.RewritesAppliedAt.IsZero() && p.Last.Before(rf.RewritesAppliedAt) {
 			continue
 		}
-		if why, ok := readsRule(p, r, ur, languages); ok {
+		if why, ok := readsRule(p, r, ur, languages, text); ok {
 			reasons = append(reasons, why)
 		}
 	}
@@ -462,20 +467,16 @@ func (rf *RulesFile) readersOf(r EnforcedRule, queries []parsedQuery, scoped []a
 
 // readsRule reports whether a parsed query reads rule r's lines or, for a rollup, its records; a
 // rollup's own compensated raw-line term is not a reader.
-func readsRule(p parsedQuery, r EnforcedRule, ur usage.Rule, languages map[string]string) (string, bool) {
+func readsRule(p parsedQuery, r EnforcedRule, ur usage.Rule, languages map[string]string, text *disclosure) (string, bool) {
 	for _, sel := range p.query.Selections {
 		if r.Action == "rollup" && rewrite.Compensated(p.query, sel, r.ID, languages) {
 			continue
 		}
 		if r.Action == "rollup" && rewrite.ReadsRollups(sel, r.ID, ur.Scope) {
-			return fmt.Sprintf("%s %s would count or show this rule's rollup records: %s", p.Source, p.Origin, p.Expr), true
+			return text.rollupReason(p.Source, p.Origin, p.Expr), true
 		}
 		if v := usage.Evaluate(sel, ur); v.Used {
-			msg := fmt.Sprintf("%s %s reads these lines: %s (e.g. %q)", p.Source, p.Origin, p.Expr, v.Witness)
-			if len(v.Widened) > 0 {
-				msg += " (assumed: " + strings.Join(v.Widened, "; ") + ")"
-			}
-			return msg, true
+			return text.readerReason(p.Source, p.Origin, p.Expr, v.Witness, v.Widened), true
 		}
 	}
 	return "", false
@@ -539,6 +540,9 @@ func StepSummary(res *VerifyResult, total int) string {
 		for _, u := range res.Unchecked {
 			fmt.Fprintf(&b, "- %s\n", Code(u))
 		}
+	}
+	if res.TextHidden {
+		fmt.Fprintf(&b, "\nNote: %s.\n", HiddenTextNote)
 	}
 	return b.String()
 }
