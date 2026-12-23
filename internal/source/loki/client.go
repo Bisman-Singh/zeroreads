@@ -506,6 +506,25 @@ type Steps struct {
 // End is when step k ends.
 func (s Steps) End(k int) time.Time { return s.Start.Add(time.Duration(k+1) * s.Step) }
 
+// holds fails when a line was counted in step k and at, the line read for it, is not in it. The first and
+// the last step reach past the range, and retention can have deleted the lines of an old one: Loki takes
+// none under 24 hours.
+func (s Steps) holds(k int, at time.Time) error {
+	from, to := s.Start.Add(time.Duration(k)*s.Step), s.End(k)
+	if k == 0 || k == len(s.Busy)-1 || at.After(from) && !at.After(to) || time.Since(to) >= 24*time.Hour {
+		return nil
+	}
+	return &LeftOutError{From: from, To: to}
+}
+
+// LeftOutError is a time in which Loki counts lines and does not answer with any.
+type LeftOutError struct{ From, To time.Time }
+
+func (e *LeftOutError) Error() string {
+	return fmt.Sprintf("loki: Loki counts lines from %s to %s but answers with none: lines that arrived late can be like that until they are stored, so a later run can succeed",
+		e.From.Format(time.RFC3339), e.To.Format(time.RFC3339))
+}
+
 // BusySteps counts the lines of query in every step of whole seconds that holds part of [start, end),
 // in requests of at most a chunk each. A count carries no line, so it costs nothing whatever the lines
 // hold.

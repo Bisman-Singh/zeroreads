@@ -112,6 +112,9 @@ func (q *QueryLog) silences(ctx context.Context, start, end time.Time) (out []Si
 		if err != nil {
 			return nil, false, err
 		}
+		if err := cmp.Or(steps.holds(k-1, prev), steps.holds(j, next)); err != nil {
+			return nil, false, fmt.Errorf("reading the query log around a silence: %w", err)
+		}
 		if next.IsZero() {
 			break // the step after holds lines only after the window: the end is measured below
 		}
@@ -123,6 +126,11 @@ func (q *QueryLog) silences(ctx context.Context, start, end time.Time) (out []Si
 	last, err := q.edge(ctx, start, end, near, true)
 	if err != nil {
 		return nil, false, err
+	}
+	for k, busy := range steps.Busy {
+		if err := steps.holds(k, last); busy && last.IsZero() && err != nil {
+			return nil, false, fmt.Errorf("reading the query log around a silence: %w", err)
+		}
 	}
 	if !last.IsZero() && end.Sub(last) > shortest {
 		out = append(out, Silence{last.UTC(), end.UTC()})

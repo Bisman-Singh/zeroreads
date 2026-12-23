@@ -2,6 +2,9 @@ package loki
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -152,5 +155,31 @@ func TestSilenceIsUnknownWhenNoLineShowsLife(t *testing.T) {
 	}
 	if res := readLogOf(t, nil, start, end); res.SilenceUnknown {
 		t.Error("an empty log is the window check's")
+	}
+}
+
+// A silence is measured from the lines in the steps next to it. When those lines were counted and
+// cannot be read, the silence is unknown, and the read fails.
+func TestASilenceNextToLinesThatCannotBeReadFails(t *testing.T) {
+	h := time.Now().Truncate(time.Hour).Add(-6 * time.Hour)
+	at := func(d time.Duration) fakeLine { return fakeLine{"loki", h.Add(d).UnixNano(), queryLine} }
+	early, later := at(70*time.Minute), at(5*time.Hour)
+	for name, read := range map[string][]fakeLine{"all": {early, later}, "not the one before": {later}, "none": nil} {
+		calls := 0
+		counts, lines := fakeLokiHandler(t, []fakeLine{early, later}, &calls), fakeLokiHandler(t, read, &calls)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("step") != "" {
+				counts(w, r)
+				return
+			}
+			lines(w, r)
+		}))
+		q := &QueryLog{Logs: &Client{Base: srv.URL}, Selector: `{s="loki"}`, Silence: time.Hour}
+		got, _, err := q.silences(context.Background(), h.Add(time.Minute), h.Add(5*time.Hour+10*time.Minute))
+		srv.Close()
+		var left *LeftOutError
+		if whole := len(read) == 2; whole == errors.As(err, &left) || whole && len(got) != 1 {
+			t.Errorf("%s read: silences %v, error %v", name, got, err)
+		}
 	}
 }

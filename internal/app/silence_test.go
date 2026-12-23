@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -72,4 +73,35 @@ func TestASilenceNobodyCanTellIsAGap(t *testing.T) {
 		}
 	}
 	t.Errorf("gaps %+v", gaps)
+}
+
+// Nor does acknowledging a query log that cannot be read cover one that was read in part: Loki counts lines
+// next to a silence that it does not answer with.
+func TestAnAcknowledgedReadWithLinesLeftOutFailsTheCheck(t *testing.T) {
+	now := time.Now()
+	from := now.Add(-23 * time.Hour)
+	first, middle, rest := queriesEvery(from, from.Add(time.Hour), 10*time.Minute), queriesEvery(from.Add(time.Hour), from.Add(4*time.Hour), 10*time.Minute), queriesEvery(from.Add(12*time.Hour), now, 10*time.Minute)
+	read, counted := slices.Concat(first, rest), slices.Concat(first, middle, rest)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/loki/api/v1/query_range" {
+			http.Error(w, "no rule groups found", http.StatusNotFound)
+			return
+		}
+		answerRange(w, r, read, counted)
+	}))
+	t.Cleanup(srv.Close)
+	for _, acknowledged := range []bool{false, true} {
+		c := verifyConfig(t, srv.URL)
+		c.Evidence.Window.Duration = 23 * time.Hour
+		if acknowledged {
+			c.Policy.Acknowledge = append(c.Policy.Acknowledge, "querylog-unreadable")
+		}
+		res, err := Verify(context.Background(), c, rulesFor(t, c, enforced("r-beat", "checkout", `\AINFO heartbeat ok\z`)), now, VerifyOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Unchecked) != 1 || !strings.Contains(res.Unchecked[0], "Loki counts lines from") || strings.Contains(res.Unchecked[0], "policy.acknowledge does not cover") != acknowledged {
+			t.Errorf("acknowledged %v: unchecked %q", acknowledged, res.Unchecked)
+		}
+	}
 }

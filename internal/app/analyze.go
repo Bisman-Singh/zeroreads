@@ -29,6 +29,7 @@ import (
 
 // Report is the full result of one analysis.
 type Report struct {
+	partRead        *loki.LeftOutError       // set when Loki counts lines in the query log that it does not answer with
 	GeneratedAt     time.Time                `json:"generated_at"`
 	DrainVersion    string                   `json:"drain_version"`
 	Window          string                   `json:"window"`
@@ -853,6 +854,7 @@ func (c *Config) evidence(ctx context.Context, now time.Time, services []string,
 	rep.Evidence = stored.Evidence
 	rep.Evidence.QueryLogQueries, rep.Evidence.QueryLogLines = logRep.Evidence.QueryLogQueries, logRep.Evidence.QueryLogLines
 	rep.Evidence.QueryLogOldest, rep.Evidence.QueryLogLive = logRep.Evidence.QueryLogOldest, logRep.Evidence.QueryLogLive
+	rep.partRead = logRep.partRead
 	rep.Notes = append(rep.Notes, logRep.Notes...)
 	if c.Evidence.Ruler && len(gaps) == 0 {
 		logQueries = withoutRulerExecutions(logQueries, rep)
@@ -969,6 +971,7 @@ func (c *Config) queryLogEvidence(ctx context.Context, from, now time.Time, rep 
 	gaps := c.proveQueryLog(ctx, ql, target, rep)
 	res, unread := ql.Read(ctx, from, now)
 	if unread != nil {
+		_ = errors.As(unread, &rep.partRead)
 		gaps = append(gaps, c.queryLogUnfinished(ctx, unread, time.Since(start)))
 	}
 	rep.Evidence.QueryLogQueries = len(res.Queries)
