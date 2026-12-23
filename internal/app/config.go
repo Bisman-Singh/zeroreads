@@ -40,11 +40,12 @@ type Config struct {
 	Output    OutputConfig    `yaml:"output"`
 }
 
-// EvaluationConfig bounds the decisions of one run.
+// EvaluationConfig bounds the time of one run.
 type EvaluationConfig struct {
 	// Deadline is when zeroreads stops deciding which queries read which rules. Verify counts it from
-	// its start, so the default fits inside the chart's 15-minute Job deadline with time to report;
-	// past it, verify exits 1 naming the queries not yet decided. Analyze counts it from its first
+	// its start, so the default fits inside the chart's 15-minute Job deadline with time to report. It
+	// stops reading the evidence at four fifths of it, so what was read is still decided; past either,
+	// verify exits 1 naming what it did not get to, or 3 when it found a reader. Analyze counts it from its first
 	// decision, after discovery and the evidence; past it, every query not yet decided is a reader.
 	Deadline Duration `yaml:"deadline"`
 }
@@ -70,6 +71,9 @@ func (c *Config) maxSilence() time.Duration {
 func (c *Config) deadline() time.Duration {
 	return cmp.Or(c.Evaluation.Deadline.Duration, defaultDeadline)
 }
+
+// readingTime is how much of the deadline verify may spend reading the evidence.
+func (c *Config) readingTime() time.Duration { return c.deadline() / 5 * 4 }
 
 // decisions bounds ctx by the evaluation deadline, counted from start.
 func (c *Config) decisions(ctx context.Context, start time.Time) (context.Context, context.CancelFunc) {

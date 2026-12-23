@@ -357,11 +357,14 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 	if err := c.checkScope(rf, c.Runtime); err != nil {
 		return nil, err
 	}
-	decisions, cancel := c.decisions(ctx, time.Now())
+	start := time.Now()
+	decisions, cancel := c.decisions(ctx, start)
 	defer cancel()
+	reading, stop := context.WithDeadline(ctx, start.Add(c.readingTime()))
+	defer stop()
 	ev := &evaluation{ctx: decisions}
 	rep := &Report{}
-	queries, scoped, gaps := c.evidence(ctx, now, rf.services(), rep)
+	queries, scoped, gaps := c.evidence(reading, now, rf.services(), rep)
 	topoGaps, err := c.topologyGaps(rep)
 	if err != nil {
 		return nil, err
@@ -388,7 +391,16 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 			return nil, err
 		}
 	}
-	parsed := parseQueries(queries)
+	// The query log can hold thousands of queries, so the stored ones are decided for every rule first:
+	// a deadline must not hide the reader a dashboard shows.
+	var stored, logged []analyze.UsageQuery
+	for _, q := range queries {
+		if q.Source == queryLogSource {
+			logged = append(logged, q)
+		} else {
+			stored = append(stored, q)
+		}
+	}
 	languages := make(map[string]string, len(rf.Rules))
 	for _, r := range rf.Rules {
 		languages[r.ID] = r.Language
@@ -397,11 +409,19 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 	if err != nil {
 		return nil, err
 	}
-	for _, r := range rf.Rules {
-		reasons, err := rf.readersOf(r, parsed, scoped, languages, text, ev)
-		if err != nil {
-			return nil, err
+	readers := make([][]string, len(rf.Rules))
+	for _, parsed := range [][]parsedQuery{parseQueries(stored), parseQueries(logged)} {
+		for i, r := range rf.Rules {
+			found, err := rf.readersOf(r, parsed, scoped, languages, text, ev)
+			if err != nil {
+				return nil, err
+			}
+			readers[i] = append(readers[i], found...)
 		}
+		scoped = nil // counted once
+	}
+	for i, r := range rf.Rules {
+		reasons := readers[i]
 		// The error pattern in force now decides, whatever pattern the rule was analysed under.
 		why, err := errorLikeRule(r, errorLike, text)
 		if err != nil {
@@ -571,7 +591,7 @@ func (rf *RulesFile) readersOf(r EnforcedRule, queries []parsedQuery, scoped []a
 			continue
 		}
 		// An original query executed only before its rewrite was applied is history.
-		if p.Source == "loki-querylog" && replaced[logql.Canonical(p.Expr)] && !rf.RewritesAppliedAt.IsZero() && p.Last.Before(rf.RewritesAppliedAt) {
+		if p.Source == queryLogSource && replaced[logql.Canonical(p.Expr)] && !rf.RewritesAppliedAt.IsZero() && p.Last.Before(rf.RewritesAppliedAt) {
 			continue
 		}
 		if why, ok := readsRule(p, r, ur, languages, text, ev); ok {

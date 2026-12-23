@@ -833,19 +833,42 @@ func blockRemoval(rec *analyze.Recommendation, why string) {
 	rec.Blockers = append(rec.Blockers, why)
 }
 
-// evidence reads every usage source. Anything that cannot be read becomes a gap with a stable key.
+// evidence reads every usage source. Anything that cannot be read becomes a gap with a stable key. The
+// query log is read beside the other sources, so a slow one takes no time from them.
 func (c *Config) evidence(ctx context.Context, now time.Time, services []string, rep *Report) ([]analyze.UsageQuery, []analyze.ScopedReader, []analyze.Gap) {
 	from := now.Add(-c.Evidence.Window.Duration)
+	var logQueries []analyze.UsageQuery
+	var logGaps []analyze.Gap
+	logRep := &Report{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		logQueries, logGaps = c.queryLogEvidence(ctx, from, now, logRep)
+	}()
 	rulerQueries, gaps := c.rulerEvidence(ctx, rep)
-	logQueries, logGaps := c.queryLogEvidence(ctx, from, now, rep)
+	stored := &Report{Evidence: rep.Evidence}
+	grafanaQueries, grafanaGaps := c.grafanaEvidence(ctx, stored)
+	scoped, og := c.openSearchEvidence(ctx, from, now, services, stored)
+	<-done
+	rep.Evidence = stored.Evidence
+	rep.Evidence.QueryLogQueries, rep.Evidence.QueryLogLines = logRep.Evidence.QueryLogQueries, logRep.Evidence.QueryLogLines
+	rep.Evidence.QueryLogOldest, rep.Evidence.QueryLogLive = logRep.Evidence.QueryLogOldest, logRep.Evidence.QueryLogLive
+	rep.Notes = append(rep.Notes, logRep.Notes...)
 	if c.Evidence.Ruler && len(gaps) == 0 {
 		logQueries = withoutRulerExecutions(logQueries, rep)
 	}
-	grafanaQueries, grafanaGaps := c.grafanaEvidence(ctx, rep)
+	rep.Notes = append(rep.Notes, stored.Notes...)
 	qs := append(append(append(logQueries, rulerQueries...), grafanaQueries...), c.ownEvidenceReads()...)
-	gaps = append(append(logGaps, gaps...), grafanaGaps...)
-	scoped, og := c.openSearchEvidence(ctx, from, now, services, rep)
-	return qs, scoped, append(gaps, og...)
+	other := append(append(gaps, grafanaGaps...), og...)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		for i, g := range other {
+			if g.Outage {
+				why := fmt.Sprintf("; evaluation.deadline of %s leaves %s to read the evidence", c.deadline(), c.readingTime())
+				other[i].Reason, other[i].Quiet = g.Reason+why, cmp.Or(g.Quiet, g.Reason)+why
+			}
+		}
+	}
+	return qs, scoped, append(logGaps, other...)
 }
 
 // ownEvidenceReads are the reads zeroreads itself makes of logs: the query log. A rule removing
@@ -891,6 +914,9 @@ func (c *Config) decided(ctx, decisions context.Context, rep *Report) error {
 	}
 	return nil
 }
+
+// queryLogSource is the source of the queries read from Loki's query log.
+const queryLogSource = "loki-querylog"
 
 // queryLogOrigin names where an executed query was logged.
 func queryLogOrigin(component string) string { return "query-log (" + component + ")" }
@@ -939,10 +965,11 @@ func (c *Config) queryLogEvidence(ctx context.Context, from, now time.Time, rep 
 		return nil, []analyze.Gap{queryLogUnread("querylog-unreadable", err)}
 	}
 	ql := &loki.QueryLog{Logs: logs, Selector: c.Evidence.QueryLog.Selector, Silence: min(c.maxSilence(), maxSilenceProbe)}
+	start := time.Now()
 	gaps := c.proveQueryLog(ctx, ql, target, rep)
-	res, err := ql.Read(ctx, from, now)
-	if err != nil {
-		return nil, append(gaps, queryLogUnread("querylog-unreadable", err))
+	res, unread := ql.Read(ctx, from, now)
+	if unread != nil {
+		gaps = append(gaps, c.queryLogUnfinished(ctx, unread, time.Since(start)))
 	}
 	rep.Evidence.QueryLogQueries = len(res.Queries)
 	rep.Evidence.QueryLogLines = res.Lines
@@ -953,6 +980,13 @@ func (c *Config) queryLogEvidence(ctx context.Context, from, now time.Time, rep 
 	if res.Foreign > 0 {
 		gaps = append(gaps, queryLogGap("querylog-tag-reused", fmt.Sprintf("%d logged queries carry the tag zeroreads sends its own queries with, "+
 			"but select streams zeroreads never queries: another client sends that tag, and its reads are left out of the evidence", res.Foreign)))
+	}
+	var qs []analyze.UsageQuery
+	for _, q := range res.Queries {
+		qs = append(qs, analyze.UsageQuery{Source: queryLogSource, Origin: queryLogOrigin(q.Component), Expr: q.Query, Count: q.Count, Last: q.Last})
+	}
+	if unread != nil {
+		return qs, gaps // the queries read until then are readers; how far the log reaches is unknown
 	}
 	// Loki's own logs arrive in batches, so the oldest line trails the window start a little even
 	// when the log covers it: allow 1% of the window, between a minute and an hour.
@@ -968,11 +1002,20 @@ func (c *Config) queryLogEvidence(ctx context.Context, from, now time.Time, rep 
 	if g, ok := silenceGap(res.Silences, c.maxSilence()); ok {
 		gaps = append(gaps, g)
 	}
-	var qs []analyze.UsageQuery
-	for _, q := range res.Queries {
-		qs = append(qs, analyze.UsageQuery{Source: "loki-querylog", Origin: queryLogOrigin(q.Component), Expr: q.Query, Count: q.Count, Last: q.Last})
-	}
 	return qs, gaps
+}
+
+// queryLogUnfinished is the gap for a query log that was not read to its end. When the evaluation
+// deadline ended the read, the gap says so and what to change, not which request was the last.
+func (c *Config) queryLogUnfinished(ctx context.Context, err error, took time.Duration) analyze.Gap {
+	g := queryLogUnread("querylog-unreadable", err)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		g.Outage, g.Quiet = true, ""
+		g.Reason = fmt.Sprintf("reading the query log was stopped after %s: evaluation.deadline of %s leaves %s to read the evidence, so queries in the rest of the log are unknown; set a longer deadline, "+
+			"below the time limit of the job that runs this, give the Loki that holds the log more queriers, or shorten evidence.window, which then says less",
+			took.Round(time.Millisecond), c.deadline(), c.readingTime())
+	}
+	return g
 }
 
 // maxSilenceProbe is the shortest silence the read looks for when evidence.max_silence is longer. Loki
