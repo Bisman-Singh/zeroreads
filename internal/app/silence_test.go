@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Bisman-Singh/zeroreads/internal/analyze"
 )
 
 // evidence.max_silence is how long the query log may go without a line. A longer silence is a gap that
@@ -102,6 +104,42 @@ func TestAnAcknowledgedReadWithLinesLeftOutFailsTheCheck(t *testing.T) {
 		}
 		if len(res.Unchecked) != 1 || !strings.Contains(res.Unchecked[0], "Loki counts lines from") || strings.Contains(res.Unchecked[0], "policy.acknowledge does not cover") != acknowledged {
 			t.Errorf("acknowledged %v: unchecked %q", acknowledged, res.Unchecked)
+		}
+	}
+}
+
+// analyze writes no rule from such a log either: whether the log reaches back far enough is unknown then,
+// and so is how long it was silent.
+func TestAnalyzeWritesNoRuleWhenLinesAreLeftOut(t *testing.T) {
+	now := time.Now()
+	from := now.Add(-23 * time.Hour)
+	first, middle, rest := queriesEvery(from, from.Add(time.Hour), 10*time.Minute), queriesEvery(from.Add(time.Hour), from.Add(4*time.Hour), 10*time.Minute), queriesEvery(from.Add(12*time.Hour), now, 10*time.Minute)
+	counted := slices.Concat(first, middle, rest)
+	for _, leftOut := range []bool{false, true} {
+		read := counted
+		if leftOut {
+			read = slices.Concat(first, rest)
+		}
+		lk := analysedLogs(t, repeated(40, "heartbeat ok"), nil, func(w http.ResponseWriter, _ *http.Request) { answerValue(w, 40) })
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/loki/api/v1/query_range" && strings.Contains(r.URL.Query().Get("query"), `{service_name="loki"}`) {
+				answerRange(w, r, read, counted)
+				return
+			}
+			lk.Config.Handler.ServeHTTP(w, r)
+		}))
+		t.Cleanup(srv.Close)
+		c := analyzeSetup(t, srv.URL)
+		c.Evidence.Window.Duration = 23 * time.Hour
+		c.Policy.Acknowledge = append(c.Policy.Acknowledge, "querylog-unreadable", "querylog-silent")
+		rep, err := Analyze(context.Background(), c, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		acts := slices.ContainsFunc(rep.Recommendations, func(r analyze.Recommendation) bool { return r.Action != "none" })
+		open := slices.ContainsFunc(rep.Gaps, func(g analyze.Gap) bool { return g.Key == "querylog-unreadable" && !g.Acknowledged })
+		if acts == leftOut || open != leftOut {
+			t.Errorf("lines left out %v: recommendations %+v, gaps %+v, skipped %+v", leftOut, rep.Recommendations, rep.Gaps, rep.Skipped)
 		}
 	}
 }

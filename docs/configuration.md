@@ -339,7 +339,8 @@ gap fails every rule with exit code 3.
 
 `policy.acknowledge` does not cover evidence that `verify` read only in part. That is when
 `evaluation.deadline` ended the reading, or when Loki counts query-log lines that it does not return. `verify`
-then exits 1 even if you acknowledged the gap, or 3 when it found a reader.
+then exits 1 even if you acknowledged the gap, or 3 when it found a reader. analyze writes no rule when Loki
+counts lines that it does not return, acknowledged or not.
 
 ## The report files
 
