@@ -139,7 +139,7 @@ Deploy `collector-shadow.yaml` in place of your collector config. It removes not
 the point where enforcement would act.
 
 Run `zeroreads verify` on a schedule and leave it for a period that covers your normal weekly traffic. The
-Helm chart in `charts/zeroreads` does this:
+[Helm chart](../charts/zeroreads/README.md) does this:
 
 ```sh
 zeroreads verify -c zeroreads.yaml -rules out/rules.json -deployed collector-shadow.yaml

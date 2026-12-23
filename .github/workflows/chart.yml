@@ -1,0 +1,32 @@
+name: chart
+on:
+  workflow_call: {} # the release publishes the chart of its tag
+  workflow_dispatch: {} # publishes main's chart by hand, if its version is not published yet
+permissions: {}
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write # the chart on ghcr.io
+      id-token: write # its keyless cosign signature
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/helm
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v2.6.6
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0, Helm and cosign read its login
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: push the chart and sign it
+        run: |
+          chart=$(./scripts/publish-chart.sh oci://ghcr.io/bisman-singh/charts)
+          cosign sign --yes "${chart}"
+          echo "Published and signed \`${chart}\`" >> "$GITHUB_STEP_SUMMARY"

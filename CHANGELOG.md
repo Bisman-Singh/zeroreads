@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The Helm chart is published as `oci://ghcr.io/bisman-singh/charts/zeroreads`, signed like the image. Its
+  templates and values are those of 0.1.3.
+
 ## 0.1.3, 2026-12-24
 
 The report only reads. Removing lines is experimental until a real cluster outside this project has run it.

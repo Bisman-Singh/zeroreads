@@ -1,0 +1,32 @@
+name: Bug
+description: Something does not work as the documentation says
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please leave out real log lines, hostnames and credentials.
+        If a rule is called unread although something can read its lines, [report it privately](https://github.com/Bisman-Singh/zeroreads/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: The command you ran, its output and its exit code.
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: The parts of zeroreads.yaml that matter
+      render: yaml
+  - type: input
+    id: version
+    attributes:
+      label: Output of `zeroreads version`
+    validations:
+      required: true
+  - type: input
+    id: around
+    attributes:
+      label: Versions around it
+      description: Loki, Grafana or OpenSearch, and the Collector, Vector or Fluent Bit.

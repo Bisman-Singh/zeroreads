@@ -4,3 +4,22 @@ description: Re-checks log removal rules against fresh usage evidence on a sched
 type: application
 version: 0.1.3
 appVersion: "0.1.3"
+home: https://zeroreads.com
+icon: https://zeroreads.com/favicon.svg
+sources: ["https://github.com/Bisman-Singh/zeroreads"]
+keywords: [loki, logging, observability, opentelemetry, vector, fluent-bit]
+maintainers:
+  - name: Bisman-Singh
+    url: https://github.com/Bisman-Singh
+annotations:
+  artifacthub.io/category: monitoring-logging
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/images: |
+    - name: zeroreads
+      image: ghcr.io/bisman-singh/zeroreads:0.1.3
+      platforms: [linux/amd64, linux/arm64]
+  artifacthub.io/links: |
+    - name: Documentation
+      url: https://github.com/Bisman-Singh/zeroreads/tree/main/docs
+    - name: support
+      url: https://github.com/Bisman-Singh/zeroreads/issues

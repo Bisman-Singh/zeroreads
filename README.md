@@ -243,9 +243,10 @@ pipeline config as you gave it.
 
 ### verify
 
-Run `verify` on a schedule with the Helm chart in `charts/zeroreads`, or in CI with the GitHub Action in
-this repository. The Action takes the config and the rules file. To check a deployed pipeline config too,
-run the command with `-deployed`.
+Run `verify` on a schedule with the [Helm chart](charts/zeroreads/README.md),
+`oci://ghcr.io/bisman-singh/charts/zeroreads`, or in CI with the GitHub Action in this repository. The Action
+takes the config and the rules file. To check a deployed pipeline config too, run the command with
+`-deployed`.
 
 - **A rule is no longer safe.** It gained a reader, its lines can be error-like, or missing evidence can
   hide a reader. `verify` exits 3. It gives the reasons, and names the rules to stop enforcing and the
@@ -293,6 +294,8 @@ go build ./cmd/zeroreads
 E2E_CORPUS=1 ./e2e/run.sh     # also measures the public Loki dashboard corpus (downloaded, not stored)
 ./e2e/demo/run.sh             # after e2e/run.sh: the OpenTelemetry demo as a realistic workload
 ```
+
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to report a problem or send a change.
 
 ## Verify a release
 
