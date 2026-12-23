@@ -66,13 +66,14 @@ const (
 )
 
 // ownQueries is the queries the analyzer sends, for a service or for the query log by one label. With
-// logSelector, reads of a query log by that selector, a pattern, are among them too.
+// logSelector, reads of a query log by that selector, a pattern, are among them too. A comment can follow,
+// see uncached.
 func ownQueries(logSelector string) string {
 	service := oneLabel + `}`
 	selected := cmp.Or(logSelector, service)
 	return `(?:` + selected + stages +
 		`|sum(?: (?:` + byLabels + `)?)?\(` + counted + selected + stages + overRange + `\)` +
-		`|count\(sum ` + byLabels + `\(` + counted + service + stages + overRange + `\)\))`
+		`|count\(sum ` + byLabels + `\(` + counted + service + stages + overRange + `\)\))(?:#[0-9a-f]+)?`
 }
 
 // inLine is text as Loki writes it inside a quoted value, as a pattern.

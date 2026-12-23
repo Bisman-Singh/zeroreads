@@ -62,7 +62,7 @@ func fakeOwnLogs(t *testing.T, lines []logLine) *httptest.Server {
 }
 
 // countQuery is a sum(count_over_time(... [Ns])) query, as the query-log read counts its lines.
-var countQuery = regexp.MustCompile(`\Asum\(count_over_time\(.* \[([0-9]+)s\]\)\)\z`)
+var countQuery = regexp.MustCompile(`\Asum\(count_over_time\(.* \[([0-9]+)s\]\)\)(?:#[0-9a-f]{16})?\z`)
 
 // answerRange answers query_range as Loki does: a count with the counted lines after t-range up to and
 // including t at each step t from start to end, and no point where there are none; a log query with

@@ -76,7 +76,7 @@ func fakeLokiHandler(t *testing.T, lines []fakeLine, calls *int) http.HandlerFun
 }
 
 // countRange is the range of a sum(count_over_time(... [Ns])) query, as BusySteps sends it.
-var countRange = regexp.MustCompile(`\Asum\(count_over_time\(.* \[([0-9]+)s\]\)\)\z`)
+var countRange = regexp.MustCompile(`\Asum\(count_over_time\(.* \[([0-9]+)s\]\)\)(?:#[0-9a-f]{16})?\z`)
 
 // countLines answers a range count query as Loki does: at each step t from start to end, the lines
 // after t-range up to and including t, and no point where there are none. It reports whether the
@@ -108,6 +108,45 @@ func countLines(w http.ResponseWriter, q url.Values, lines []fakeLine) bool {
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "matrix", "result": result}})
 	return true
+}
+
+// Loki remembers what a query counted and which ranges were empty. Lines that arrive later, from a shipper
+// that was down, are read by the next run all the same.
+func TestLateLinesAreReadPastLokisCaches(t *testing.T) {
+	start := time.Unix(1_797_000_000, 0)
+	lines := []fakeLine{{"a", start.Add(time.Minute).UnixNano(), "early"}}
+	known := map[string][]byte{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answer, ok := known[r.URL.String()]
+		if !ok {
+			rec, calls := httptest.NewRecorder(), 0
+			fakeLokiHandler(t, lines, &calls)(rec, r)
+			answer = rec.Body.Bytes()
+			known[r.URL.String()] = answer
+		}
+		_, _ = w.Write(answer)
+	}))
+	defer srv.Close()
+	c := &Client{Base: srv.URL}
+	for run := range 2 {
+		got, err := c.QueryWindow(context.Background(), `{s="a"}`, start, start.Add(24*time.Hour), MaxLines)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != len(lines) {
+			t.Errorf("run %d: read %d lines of %d", run, len(got), len(lines))
+		}
+		steps, err := c.BusySteps(context.Background(), `{s="a"}`, start, start.Add(24*time.Hour), time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if late := steps.Busy[10]; late != (run == 1) {
+			t.Errorf("run %d: the hour of the late lines is counted busy: %v", run, late)
+		}
+		for i := range 900 {
+			lines = append(lines, fakeLine{"a", start.Add(9*time.Hour + time.Duration(i*4)*time.Second).UnixNano(), strconv.Itoa(i)})
+		}
+	}
 }
 
 func multiset(entries []Entry) map[string]int {

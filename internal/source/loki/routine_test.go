@@ -58,7 +58,11 @@ func sentQueries(q *QueryLog) []string {
 	}
 	out = append(out, q.EvidenceExpr(), q.liveExpr(), q.readExpr(), q.ownExpr(), q.ownExpr()+matching(byFrontend))
 	out = append(out, q.Selector+` |~ "caller=metrics\\.go|starting to tail logs|path=/loki/api/v1/patterns "`) // up to 0.1.2
-	return append(out, "sum(count_over_time("+q.liveExpr()+" [10800s]))", q.Selector+` |= "zeroreads_probe_0123456789abcdef"`)
+	out = append(out, "sum(count_over_time("+q.liveExpr()+" [10800s]))", q.Selector+` |= "zeroreads_probe_0123456789abcdef"`)
+	for _, query := range out {
+		out = append(out, uncached(query))
+	}
+	return out
 }
 
 // Whatever the selector of the query log, every line zeroreads' own queries leave behind stays in Loki.

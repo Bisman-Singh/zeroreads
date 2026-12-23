@@ -10,6 +10,7 @@ import (
 	crand "crypto/rand"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -374,7 +375,7 @@ func (c *Client) page(ctx context.Context, query string, start, end time.Time, l
 // pageFrom reads one page forward from the start of the range, or backward from its end.
 func (c *Client) pageFrom(ctx context.Context, query string, start, end time.Time, limit int, direction string) ([]Entry, int, error) {
 	q := url.Values{}
-	q.Set("query", query)
+	q.Set("query", uncached(query))
 	q.Set("direction", direction)
 	q.Set("limit", strconv.Itoa(limit))
 	q.Set("start", strconv.FormatInt(start.UnixNano(), 10))
@@ -396,6 +397,15 @@ func (c *Client) pageFrom(ctx context.Context, query string, start, end time.Tim
 	}
 	sort.SliceStable(page, func(i, j int) bool { return page[i].TS.Before(page[j].TS) })
 	return page, len(body), nil
+}
+
+// uncached makes query one Loki has not seen, by a comment: its results caches go by the text of a query,
+// and an answer from them can lack lines that arrived late. Loki 3.7.8 has no other way: it forgets
+// Cache-Control: no-cache when it splits a range.
+func uncached(query string) string {
+	var nonce [8]byte
+	_, _ = crand.Read(nonce[:]) // it never fails
+	return query + "#" + hex.EncodeToString(nonce[:])
 }
 
 func decodeStreams(body []byte) ([]Entry, error) {
@@ -514,7 +524,7 @@ func (c *Client) BusySteps(ctx context.Context, query string, start, end time.Ti
 	for k0 := 0; k0 < n; k0 += per {
 		k1 := min(k0+per, n)
 		q := url.Values{}
-		q.Set("query", expr)
+		q.Set("query", uncached(expr))
 		q.Set("start", strconv.FormatInt(s.End(k0).UnixNano(), 10))
 		q.Set("end", strconv.FormatInt(s.End(k1-1).UnixNano(), 10))
 		q.Set("step", secs)
