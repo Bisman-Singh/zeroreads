@@ -8,11 +8,13 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"regexp/syntax"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -85,6 +87,51 @@ func TestRoutineIsOnePass(t *testing.T) {
 			if reflect.ValueOf(regexp.MustCompile(p)).Elem().FieldByName("onepass").IsNil() {
 				t.Errorf("%s: more than one pass: %s", sel, p)
 			}
+		}
+	}
+}
+
+// scanned is how many characters Go's regexp looks at to write out the classes of a pattern: up to the
+// first that has another case outside its class.
+func scanned(re *syntax.Regexp) int {
+	n := 0
+	for _, sub := range re.Sub {
+		n += scanned(sub)
+	}
+	if re.Op != syntax.OpCharClass {
+		return n
+	}
+	in := func(r rune) bool {
+		for i := 0; i < len(re.Rune); i += 2 {
+			if re.Rune[i] <= r && r <= re.Rune[i+1] {
+				return true
+			}
+		}
+		return false
+	}
+	for i := 0; i < len(re.Rune); i += 2 {
+		for r := max(re.Rune[i], 'A'); r <= min(re.Rune[i+1], 0x1e943); r++ {
+			n++
+			for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+				if !in(f) {
+					return n
+				}
+			}
+		}
+	}
+	return n
+}
+
+// Loki writes out every pattern of a query again for each part it runs, so none may be slow to write.
+func TestPatternsAreCheapToWriteOut(t *testing.T) {
+	q := &QueryLog{Selector: `{namespace="logging", container=~"loki.*"}`}
+	for _, p := range []string{q.routine(), q.routineOwn(), byFrontend, unquoted(liveLines)} {
+		re, err := syntax.Parse(p, syntax.Perl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := scanned(re); n > 5000 {
+			t.Errorf("%d characters looked at to write out %s", n, p)
 		}
 	}
 }

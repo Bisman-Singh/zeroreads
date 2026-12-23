@@ -25,30 +25,35 @@ import (
 // The pattern is part of the query, and Loki logs every query many times over, so it is kept short.
 // After each character there is only one way to go on, so Go's regexp reads a line in one pass, several
 // times faster than it would otherwise. TestRoutineIsOnePass keeps it so.
+//
+// Loki writes a pattern out for every part of a query, and Go's regexp then looks at every character of
+// a class that holds both cases of each of its letters: a class such as [^ ] takes milliseconds. The
+// classes here are ASCII, or leave out one case of a letter: U+212A, the Kelvin sign, is a k.
+// TestPatternsAreCheapToWriteOut keeps it so.
 const (
 	// atCaller is a line's start up to the value of its first caller. The keys before it have plain
 	// values and are not msg, path, query or source.
-	atCaller = `^(?:(?:[^ "=cmpqs]|s[^ "o])[^ "]* )*caller=`
+	atCaller = `^(?:(?:[^ "=cmpqs]|s[^ "o])[!#-~µ]* )*caller=`
 
 	// toQuery is the rest of a metrics.go line up to the text of its first query, after its opening quote.
-	toQuery = `metrics\.go[^ "]* (?:(?:[^ "=qs]|s[^ "o])[^ "]* )*query="`
+	toQuery = `metrics\.go[!#-~µ]* (?:(?:[^ "=qs]|s[^ "o])[!#-~µ]* )*query="`
 
 	// ownTail is what follows the query: keys with plain values, of which exactly one is a source.
-	ownTail = `" (?:[^ "=s][^ "]* )*s(?:[^ "o][^ "]* (?:[^ "=s][^ "]* )*s)*ource=` + ownSource + `(?: (?:[^ "=s]|s[^ "o])[^ "]*)*$`
+	ownTail = `" (?:[^ "=s][!#-~µ]* )*s(?:[^ "o][!#-~µ]* (?:[^ "=s][!#-~µ]* )*s)*ource=` + ownSource + `(?: (?:[^ "=s]|s[^ "o])[!#-~µ]*)*$`
 
 	// repeats is the rest of a line that repeats a query: its msg says so, and it has no path, or that of
 	// a query, so it is no pattern request.
-	repeats = `(?:engine|roundtrip|handler)\.go[^ "]* (?:[^ "=mp][^ "]* )*` +
+	repeats = `(?:engine|roundtrip|handler)\.go[!#-~µ]* (?:[^ "=mp][!#-~µ]* )*` +
 		`msg="(?:executing query"|query stats" component=[\w-]+ method=\w+ path=/loki/api/v1/q\w*)` +
-		`(?: (?:[^ "=p]|p(?:[^ "=a]|a[^ "=t]))[^ "=]*(?:=(?:"(?:[^"\\\n]|\\["\\nrt])*"|[^ "]*))?)*$`
+		`(?: (?:[^ "=p]|p(?:[^ "=a]|a[^ "=t]))[!#-<>-~µ]*(?:=(?:"(?:[^"\\\n\x{212a}]|\\["\\nrt])*"|[!#-~µ]*))?)*$`
 )
 
 // The queries the analyzer sends, as they stand in a line: \" is a quote and \\ a backslash.
 const (
-	plain = `[^"\\\n\x{fffd}]`
+	plain = `[^"\\\n\x{212a}\x{fffd}]`
 	// quotedText is a string in double quotes or backquotes.
 	quotedText = `(?:\\"` + plain + `*\\(?:\\(?:[nrt]|\\["\\])` + plain + `*\\)*"|` +
-		"`[^\"\\\\\\n`\\x{fffd}]*(?:\\\\[\"\\\\nt][^\"\\\\\\n`\\x{fffd}]*)*`)"
+		"`[^\"\\\\\\n`\\x{212a}\\x{fffd}]*(?:\\\\[\"\\\\nt][^\"\\\\\\n`\\x{212a}\\x{fffd}]*)*`)"
 	// oneLabel selects one label's value, without the closing brace.
 	oneLabel = `{[A-Za-z]\w*=\\"` + plain + `+\\"`
 	// stages are line filters and the stages that read a JSON field.

@@ -159,11 +159,11 @@ func (q *QueryLog) liveExpr() string { return q.Selector + queryLogLines + liveL
 // from its first byte: Loki writes the caller, msg and path before any text or tag of a client's, so
 // the first of each is Loki's. A key before them has a plain value and is none of the three. Labels of
 // the stream do not count, whatever they are called.
-const liveLines = ` |~ "^(?:` + liveKey + `)*caller=(?:metrics\\.go|[^ \"]* (?:` + liveKey + `)*(?:msg=\"starting to tail logs\"` +
-	`|(?:msg=\"[^\"\\\\]*\" (?:` + liveKey + `)*)?path=/loki/api/v1/patterns)(?: |$))"`
+const liveLines = ` |~ "^(?:` + liveKey + `)*caller=(?:metrics\\.go|[!#-~]* (?:` + liveKey + `)*(?:msg=\"starting to tail logs\"` +
+	`|(?:msg=\"[ !#-Z^-~]*\" (?:` + liveKey + `)*)?path=/loki/api/v1/patterns)(?: |$))"`
 
 // liveKey is a key, other than caller, msg and path, with its plain value.
-const liveKey = `(?:[^ \"=cmp]|c[^ \"=a]|m[^ \"=s]|p[^ \"=a])[^ \"]* `
+const liveKey = `(?:[^ \"=cmp]|c[^ \"=a]|m[^ \"=s]|p[^ \"=a])[!#-~]* `
 
 // readExpr selects the lines Read downloads: every line of the query log but the routine ones. Line
 // filters alone decide, so a line of any shape, one Loki cannot parse included, is read unless the whole
@@ -178,7 +178,7 @@ func (q *QueryLog) ownExpr() string {
 }
 
 // byFrontend keeps the lines among ownExpr's that the frontend logged: their first component names it.
-const byFrontend = atCaller + `[^ "]* (?:(?:[^ "=c]|c[^ "=o]|co[^ "=m])[^ "]* )*component=frontend `
+const byFrontend = atCaller + `[!#-~µ]* (?:(?:[^ "=c]|c[^ "=o]|co[^ "=m])[!#-~µ]* )*component=frontend `
 
 // Read collects executed queries between start and end. Queries the analyzer itself sent (tagged
 // with Tag) are excluded. When a request fails, it returns the queries read until then with the error.
