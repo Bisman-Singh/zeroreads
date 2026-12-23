@@ -59,10 +59,14 @@ zeroreads tags its own queries with `X-Query-Tags: Source=zeroreads`, and Loki 3
 as sent. Only a line with exactly `source=zeroreads` and no other source is zeroreads' own. A client that
 sends `Source=ZeroReads` is a reader. A client's tags never replace what Loki itself wrote on the line.
 
-zeroreads reads its own lines apart from the others. One with a query zeroreads never sends came from
-another client, and is the `querylog-tag-reused` gap. Some reads stay hidden: those of a client that sends
-exactly `Source=zeroreads` on a query that selects by one label with `=`, or that reads the query log with
-zeroreads' own line filter.
+zeroreads has Loki leave out the lines of its own queries, so it does not download what earlier runs left. A
+line is left out only when all of it has the form Loki gives a query that zeroreads sends. Lines that only
+repeat a query, such as `executing query`, are left out too, since the query has a line of its own. Every
+other line of the query log is read, and past Loki's results cache, which can lack lines that arrived late.
+
+A line with zeroreads' tag and a query zeroreads never sends came from another client, and is the
+`querylog-tag-reused` gap. Some reads stay hidden: those of a client that sends exactly `Source=zeroreads`
+on a query that selects by one label with `=`, or that reads the query log with zeroreads' own line filter.
 
 The query-log lines zeroreads reads its evidence from count as read by zeroreads. No rule may remove them,
 since they are the record of every read.
@@ -116,16 +120,16 @@ lines by the attribute, so the two must name the same thing.
 - a step after the enforcement point can change the lines, or turns them into metrics
 - a tracing datasource opens the logs of whichever service a span names
 
-A silence is counted from the lines whose own logfmt fields make them a query, a tail or a pattern request.
-zeroreads' own lines count too, since they show the log was written and collected. A line that only quotes
-a query in its text does not count. A stream label or structured metadata may be named `caller`, `msg` or
-`path` as well. Loki then names the line's own field `caller_extracted`, `msg_extracted` or
-`path_extracted`, and that one is read.
+A silence is counted from the lines whose own `caller`, `msg` and `path` make them a query, a tail or a
+pattern request. zeroreads' own lines count too, since they show the log was written and collected. A line
+that only quotes a query in its text does not count. Loki writes these three before any text or tag of a
+client, so the first of each in the line is the one that counts. Stream labels and structured metadata with
+the same names are not looked at.
 
-Loki counts these lines in steps of three hours, so the Loki that stores the query log must answer range
-count queries. zeroreads then reads the line on each side of an empty stretch to time it exactly. A
-silence that runs to the end of the window is a gap too. The stretch before the first line is the
-`querylog-window` gap.
+To find a silence, Loki counts these lines in steps of half of `evidence.max_silence`, and of 24 hours at
+most. So the Loki that stores the query log must answer range count queries. zeroreads then reads the line on
+each side of an empty stretch to time it exactly. A silence that runs to the end of the window is a gap too.
+The stretch before the first line is the `querylog-window` gap.
 
 **A rollup keeps every counting reader's numbers (experimental).** Rollup is refused unless
 `policy.experimental_rollup` is set. A rule may roll up only when each of its readers
@@ -232,8 +236,15 @@ reverting on it would send every removed line back. So `verify` says what it cou
 reverts nothing. A reader in that source stays unknown until it can be read. A rule proven unsafe in the
 same run still fails with exit code 3, and only that rule is reverted.
 
-A run stops deciding at `evaluation.deadline`. analyze then counts the undecided queries as readers.
-`verify` names them and exits 1. It measures drift only after the decisions, so slow drift hides no reader.
+analyze stops deciding at `evaluation.deadline`, and then counts the undecided queries as readers. Its
+deadline does not cover discovery or reading the evidence.
+
+`verify` counts the deadline from its start. It stops reading evidence at four fifths of it, and stops
+deciding at its end. Evidence it had no time to read is a failed check, exit code 1, whether or not you
+acknowledged the gap. So is a query it did not decide. A reader it found in time still fails its rule with
+exit code 3. The query log is read beside the other sources, and stored queries, such as those in Grafana and
+the ruler, are decided before logged ones. So a slow query log does not hide a dashboard that reads a rule's
+lines. Drift is measured last.
 
 ## Limits
 
@@ -276,13 +287,22 @@ A run stops deciding at `evaluation.deadline`. analyze then counts the undecided
 - **The query log has blind spots.** The marker proves that one Loki replica logs its queries. Others may not.
   Loki writes no query line for some malformed `X-Query-Tags` headers, so such a client's queries are not
   seen.
+- **Loki can leave lines out of a very busy query log.** When Loki splits a query into shards, its answer can
+  lack lines, and zeroreads cannot see that. A reader in those lines is then missed. By Loki's default
+  settings it splits when the selected streams hold more than about 600 MB in an hour. The settings are
+  `tsdb_max_bytes_per_shard` and `split_queries_by_interval`. This was not tested at that size. A narrower
+  `evidence.query_log.selector` makes it less likely.
+- **Lines that arrive late can be missing for a while.** Loki may return them to nobody until it has stored
+  them. A later run finds them. When Loki counts such lines next to a silence but does not return them,
+  `verify` exits 1 and says so.
 - **A measurement that times out skips its template.** The template gets no rule and is listed with the
   reason. Three timeouts in a row end the run.
 - **Very large patterns are not decided.** A template whose pattern compiles to more than 100,000
   instructions gets no rule. It is listed with the reason.
 - **zeroreads fills Loki's own log.** Loki logs every query zeroreads sends, with the rule's pattern in it.
-  The query log therefore grows with the number of rules and with every run. See the
-  [README](../README.md#common-questions) for a measured example.
+  The query log therefore grows with the number of rules and with every run. Loki still looks through the
+  lines of earlier runs, so a run takes longer as they add up. See the
+  [README](../README.md#common-questions) for measured examples.
 - **A template whose pattern Loki refuses gets no rule.** Every check of a rule queries Loki with its
   pattern, so such a template is listed with the reason and the others are analysed.
 - **Reads keep to Loki's default limits.** A page starts at 500 lines and is then sized to about

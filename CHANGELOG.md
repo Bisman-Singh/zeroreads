@@ -26,7 +26,8 @@ removed.
    ```
 
    - **Exit 0.** Every rule is still safe.
-   - **Exit 1.** Something could not be read. Repeat this step later.
+   - **Exit 1.** Something could not be read, or `evaluation.deadline` ran out. Repeat this step later. If
+     the deadline ran out, see "Busy query log" below first.
    - **Exit 3, evidence gap.** Do not revert. Fix the gap or acknowledge its key, and repeat this step. A
      tracing datasource that links to this Loki now gives a `grafana-tracestologs` gap. Acknowledge it if
      the removed lines may be missing when somebody opens a trace.
@@ -62,6 +63,11 @@ Also check these:
 - **Schedule.** The chart runs `verify` every hour by default, not every 15 minutes.
 - **Quiet Loki.** A query log without a line for more than 6 hours is now a gap. Raise
   `evidence.max_silence` if nobody queries for longer.
+- **Busy query log.** 0.1.2 had no deadline. Now `verify` ends at `evaluation.deadline`, 10 minutes by
+  default, and exits 1 if it is not done. On a laptop, about 47,000 query-log lines in 30 days with hourly
+  runs took about 3 minutes, and about 317,000 did not finish in time. If yours does not finish, set a longer
+  `evaluation.deadline`. With the Helm chart also raise `activeDeadlineSeconds`, which is 900 by default. Or
+  shorten `evidence.window`, which then says less.
 - **Scripts.** `verify -o -` and the `-json` file name rules by ID and leave out templates, unless
   `output.show_text` is true. See [Verify output](docs/configuration.md#verify-output).
 - **Totals.** Rules with a fixed date no longer count, and a line that two rules match counts once.
@@ -92,13 +98,17 @@ Also check these:
 - A pipeline config zeroreads cannot follow is refused, and a later step that can change lines is a gap.
 - `emit` refuses rules that the configuration no longer allows, and warns when they are old.
 - No rule can remove the query-log lines used as evidence. No command writes over a file it reads.
-- Reads fit Loki's default limits, and zeroreads' own queries no longer fill the pages it reads.
-- Large logs, long tokens and slow queries no longer stop or slow the whole run.
+- Reads fit Loki's default limits.
+- `verify` no longer downloads the query-log lines its own earlier runs left, and it reads the query log past
+  Loki's results cache, which can lack lines that arrived late.
+- Lines that Loki counts in the query log but does not return are an error, not a silence that goes unseen.
+- Long tokens and slow queries no longer stop or slow the whole run.
 
 ### Added
 
-- `evaluation.deadline`, 10 minutes by default. Past it, analyze counts undecided queries as readers, and
-  `verify` names them and exits 1.
+- `evaluation.deadline`, 10 minutes by default. Past it, analyze counts undecided queries as readers.
+  `verify` stops reading evidence at four fifths of it. What it did not read or decide makes it exit 1, or 3
+  when it found an unsafe rule.
 - `evidence.max_silence`, for the query log and the OpenSearch audit log.
 - The report names services without log lines, and marks the gaps you acknowledged.
 

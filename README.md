@@ -103,12 +103,18 @@ meters before and after enforcing.
 
 **What does zeroreads itself cost?** Loki's own logs must be collected, and Loki logs every query zeroreads
 sends. Each `analyze` and `verify` run sends several queries per rule, and Loki writes the rule's pattern
-into each log line. In local tests, one `verify` over 6 rules made Loki write about 1,000 log lines, 0.8
-MB. Over 17 rules it was about 3,200 lines, 6.3 MB. Both used a 5-minute evidence window, and a longer one
-was not measured. The chart runs `verify` every hour by default. By calculation, 17 rules would then add
-about 150 MB a day, which can be more than they remove. Schedule it only as often as you need. The
+into each log line. In local tests of earlier builds, one `verify` over 6 rules made Loki write about 1,000
+log lines, 0.8 MB. Over 17 rules it was about 3,200 lines, 6.3 MB. Both used a 5-minute evidence window, and
+a longer one was not measured. The chart runs `verify` every hour by default. By calculation, 17 rules would
+then add about 150 MB a day, which can be more than they remove. Schedule it only as often as you need. The
 query-log lines among them are zeroreads' evidence, so no rule removes those. What the rules cost inside
 the Collector, Vector or Fluent Bit has not been measured.
+
+**How long does a run take?** Longer the busier your query log is. On a laptop with a local Loki 3.7.8,
+`verify` without drift took about 3 minutes. The log held about 47,000 lines of other queries in 30 days,
+and the lines of hourly runs. With about 317,000 lines it did not finish within the default
+`evaluation.deadline` of 10 minutes. Then set a longer one. With the Helm chart also raise
+`activeDeadlineSeconds`, which is 900 by default. Or shorten `evidence.window`, which then says less.
 
 **How does it see ad-hoc queries?** Through Loki's query log. With its default settings, Loki 3.7.8 logs
 range and instant queries at info level, from Explore, dashboards or the API. There is one rare exception,
@@ -251,7 +257,7 @@ run the command with `-deployed`.
   deploy again. If someone changed the config by hand, that change is lost.
 - **Something could not be read.** `verify` exits 1 and reverts nothing. A reader in the evidence it could
   not read stays unknown until it can be read. Exit 1 also covers drift that could not be measured, a run
-  that reached `evaluation.deadline`, and a run that was stopped.
+  that ran out of `evaluation.deadline` before it found a reader, and a run that was stopped.
 - **Drift.** Lines of a rule's template that the rule no longer covers pass through untouched. `verify`
   reports them, and drift never fails it.
 

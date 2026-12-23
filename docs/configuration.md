@@ -92,10 +92,13 @@ evidence:
 
 evaluation:
   deadline: 10m                  # default; when to stop deciding which queries read which rules.
-                                 # analyze counts it from its first decision, after discovery, and then
-                                 # takes every undecided query as a reader. verify counts it from its
-                                 # start, drift included, names the undecided queries and exits 1. It
-                                 # fits the 15-minute limit of the chart's Job
+                                 # analyze counts it from its first decision, after discovery and the
+                                 # evidence, and then takes every undecided query as a reader. verify
+                                 # counts it from its start, drift included. It stops reading evidence
+                                 # at four fifths of it, 8 minutes by default. It says what it did not
+                                 # read or decide, and exits 1, or 3 when it found a reader. Keep it
+                                 # below the time limit of the job that runs verify. In the chart that
+                                 # is activeDeadlineSeconds, 900 by default
 
 runtime: collector               # default; collector, vector or fluentbit
 
@@ -282,9 +285,9 @@ instance of that source. Keys can hold colons, so quote them:
 | `querylog-tail-not-visible` | a marker live tail never appeared in Loki's logs (tails need info-level querier logs) |
 | `querylog-patterns-not-visible` | a marker pattern request never appeared (set `frontend.query_stats_enabled: true`) |
 | `querylog-window` | the query log starts after the evidence window starts, or has no line in it |
-| `querylog-silent` | the query log has a stretch longer than `evidence.max_silence` without any line inside the evidence window, the end of the window included, so queries run then are unknown |
+| `querylog-silent` | the query log has a stretch longer than `evidence.max_silence` without any line inside the evidence window, the end of the window included, so queries run then are unknown. Also when no line begins as Loki writes it, so a silence could not be found: check what your shipper puts before each line |
 | `querylog-tag-reused` | logged queries carry zeroreads' own query tag but are none zeroreads sends, so another client sends the tag and its reads are hidden |
-| `querylog-unreadable`, `querylog-unparsed` | the query log could not be read, or lines did not parse; the Loki that stores it must answer `\| logfmt --strict` and range count queries |
+| `querylog-unreadable`, `querylog-unparsed` | the query log could not be read, or not to its end, or lines did not parse; the Loki that stores it must answer line filters and range count queries |
 | `ruler-not-checked`, `ruler-unreadable` | Loki ruler rules were not read |
 | `grafana-not-configured`, `grafana-unreadable:<grafana>` | no Grafana, or that one could not be read |
 | `grafana-queryhistory:<grafana>` | only the credentials' own Explore history is readable, or the credentials may not read any |
@@ -320,8 +323,8 @@ instance of that source. Keys can hold colons, so quote them:
 | `rewrite:<id>` | a step after the enforcement point can change the lines; see Pipeline checks |
 
 Some gaps are outages. A source, or one object in it, could not be read at all. A request failed, or the
-answer was an error or came only in part. A `verify` that is stopped, or reaches its deadline, while it
-proves the query log is an outage too. `report.json` marks each outage with `"Outage": true`.
+answer was an error or came only in part. A query log that `verify` had no time to prove, or to read to its
+end, is an outage too. `report.json` marks each outage with `"Outage": true`.
 
 These are not outages:
 
@@ -333,6 +336,10 @@ These are not outages:
 For analyze every gap blocks every rule alike. For `verify` the exit code differs. An unacknowledged
 outage means the check could not run, so `verify` exits 1 and reverts nothing. Any other unacknowledged
 gap fails every rule with exit code 3.
+
+`policy.acknowledge` does not cover evidence that `verify` read only in part. That is when
+`evaluation.deadline` ended the reading, or when Loki counts query-log lines that it does not return. `verify`
+then exits 1 even if you acknowledged the gap, or 3 when it found a reader.
 
 ## The report files
 
@@ -406,8 +413,11 @@ check:
 
 - A source or an object could not be read. A reader in it stays unknown until it can be read.
 - Only drift could not be measured. The readers of every rule were checked and none is unsafe.
-- `evaluation.deadline` ran out. `verify` names the queries it did not decide by where they are stored and
-  a short hash.
+- `evaluation.deadline` ran out. `verify` says when it did not finish reading the evidence. It names the
+  queries it did not decide by where they are stored and a short hash. Set a longer deadline, or shorten
+  `evidence.window`, which then says less.
+- "Loki counts lines from ... to ... but answers with none". Those query-log lines probably arrived late, and
+  Loki has not stored them yet. Run `verify` again later, or wait for the next scheduled run.
 
 **Rules with a fixed date.** `verify` checks them too. It names them, since `emit` leaves them out by
 default and they may not be deployed. It then says "rules in the rules file" where it otherwise says

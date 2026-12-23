@@ -34,8 +34,8 @@ frontend:
   query_stats_enabled: true       # also log pattern requests (Grafana Logs Drilldown)
 ```
 
-The Loki that stores Loki's own logs must answer `| logfmt --strict` and range count queries. zeroreads
-reads the query log with both.
+The Loki that stores Loki's own logs must answer line filters and range count queries. zeroreads reads the
+query log with both.
 
 zeroreads proves that this works. It sends marker queries and waits up to two minutes for each to show up
 in the query log. The report says when one does not. Other Loki versions are not tested.
@@ -164,7 +164,7 @@ gap is a decision that the unseen readers do not exist or do not matter. Write d
 | `querylog-window` | the query log is younger than the evidence window, or has no line in it | wait until it covers the window. A short `evidence.window` is only for trying the tool, since a query run before it is not seen |
 | `querylog-silent` | the query log has no line for longer than `evidence.max_silence`, 6 hours by default | check that Loki's logs were collected the whole time. If nobody queries Loki at night or on weekends, schedule `verify` every hour, whose own queries keep the log from looking silent, or raise the setting |
 | `querylog-tag-reused` | another client sends `X-Query-Tags: Source=zeroreads`, so its reads are hidden | remove that header from the client, such as a Grafana datasource; acknowledge only if its reads may be ignored |
-| `querylog-unreadable`, `querylog-unparsed` | the query log could not be read or parsed | check the Loki URL and credentials in `evidence.query_log` |
+| `querylog-unreadable`, `querylog-unparsed` | the query log could not be read or parsed | check the Loki URL and credentials in `evidence.query_log`. If the time ran out, or Loki did not return lines it counts, see [Verify output](configuration.md#verify-output) |
 | `ruler-not-checked`, `ruler-unreadable` | Loki ruler rules were not read | set `evidence.ruler: true`, check ruler API access; a ruler on local storage answers HTTP 400 `no such file or directory` until the tenant's rule directory exists, so create it: `<rules_directory>/fake` for a single-tenant Loki |
 | `grafana-not-configured` | no Grafana is configured | add every Grafana under `evidence.grafana`, or acknowledge if none reads this Loki |
 | `grafana-unreadable:<grafana>` | that Grafana could not be read | check its URL and credentials |
