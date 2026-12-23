@@ -189,7 +189,9 @@ and bunyan do, and 300 or more, as Monolog and Google Cloud do. They count in a 
 the line as a JSON body's `level`, `lvl`, `severity`, `loglevel`, `log.level` or journald's `PRIORITY`. The
 letters W, E and F count there too, and in MongoDB's `s`. 5 to 39 do not count, so Python's levelno 30 is not
 recognised. 100 to 299 do not count either. They are debug and info for Monolog and Google Cloud, and notice
-for Monolog. Google Cloud's notice is 300, so it counts as a warning.
+for Monolog. Google Cloud's notice is 300, so it counts as a warning. OpenTelemetry's `severityNumber` inside
+a JSON line does not count, since its numbers mean something else. A level word such as `ERROR` in that line
+counts as in any other line.
 
 A line that names no level, exception or crash is judged only by its readers. A bare stack frame such as
 `at com.example.Charge.run(Charge.java:42)` is one. If nobody reads it, a rule can remove it while the
