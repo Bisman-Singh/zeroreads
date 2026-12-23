@@ -141,11 +141,16 @@ func (q *QueryLog) edge(ctx context.Context, start, end time.Time, near time.Dur
 // queryLogLines selects the three kinds of query-log line: metrics.go lines are range and instant
 // queries; live tails and pattern requests are logged elsewhere: "starting to tail logs" by the
 // querier, and the frontend's query stats line (frontend.query_stats_enabled) for
-// /loki/api/v1/patterns.
-const queryLogLines = ` |~ "caller=metrics\\.go|starting to tail logs|path=/loki/api/v1/patterns "`
+// /loki/api/v1/patterns. It is written so that a line quoting it holds none of the three: Loki also
+// announces each query before it runs, and those lines need no reading.
+const queryLogLines = ` |~ "` + queryLogPattern + `"`
 
-// queryLogPattern is the regular expression in queryLogLines.
-const queryLogPattern = `caller=metrics\.go|starting to tail logs|path=/loki/api/v1/patterns `
+// queryLogPattern is the regular expression in queryLogLines, and oldQueryLogPattern the one in the
+// reads zeroreads sent up to 0.1.2, which a query log can still hold.
+const (
+	queryLogPattern    = `caller=metrics[.]go|starting to tail log[s]|path=/loki/api/v1/pattern[s] `
+	oldQueryLogPattern = `caller=metrics\.go|starting to tail logs|path=/loki/api/v1/patterns `
+)
 
 // EvidenceExpr selects every line the query log is read from, the marker lines included. Removing
 // any of them would hide the reads it records, so no rule may.
@@ -159,22 +164,29 @@ func (q *QueryLog) liveExpr() string { return q.Selector + queryLogLines + liveL
 // from its first byte: Loki writes the caller, msg and path before any text or tag of a client's, so
 // the first of each is Loki's. A key before them has a plain value and is none of the three. Labels of
 // the stream do not count, whatever they are called.
-const liveLines = ` |~ "^(?:` + liveKey + `)*caller=(?:metrics\\.go|[!#-~]* (?:` + liveKey + `)*(?:msg=\"starting to tail logs\"` +
-	`|(?:msg=\"[ !#-Z^-~]*\" (?:` + liveKey + `)*)?path=/loki/api/v1/patterns)(?: |$))"`
+const liveLines = " |~ `^(?:" + liveKey + ")*caller=(?:metrics[.]go|[!#-~]* (?:" + liveKey + `)*(?:msg="starting to tail log[s]"` +
+	`|(?:msg="[ !#-Z^-~]*" (?:` + liveKey + ")*)?path=/loki/api/v1/patterns)(?: |$))`"
 
 // liveKey is a key, other than caller, msg and path, with its plain value.
-const liveKey = `(?:[^ \"=cmp]|c[^ \"=a]|m[^ \"=s]|p[^ \"=a])[!#-~]* `
+const liveKey = `(?:[^ "=cmp]|c[^ "=a]|m[^ "=s]|p[^ "=a])[!#-~]* `
+
+// matching and without are line filters that keep, and drop, the lines pattern matches. A pattern is
+// written between backquotes, so the lines that log it are shorter.
+func matching(pattern string) string { return " |~ " + backquoted(pattern) }
+func without(pattern string) string  { return " !~ " + backquoted(pattern) }
+
+func backquoted(pattern string) string { return "`" + strings.ReplaceAll(pattern, "`", `\x60`) + "`" }
 
 // readExpr selects the lines Read downloads: every line of the query log but the routine ones. Line
 // filters alone decide, so a line of any shape, one Loki cannot parse included, is read unless the whole
 // of it is routine.
 func (q *QueryLog) readExpr() string {
-	return q.Selector + queryLogLines + " !~ " + strconv.Quote(q.routine())
+	return q.Selector + queryLogLines + without(q.routine())
 }
 
 // ownExpr selects the routine lines of the analyzer's own queries, all of which readExpr leaves in Loki.
 func (q *QueryLog) ownExpr() string {
-	return q.Selector + queryLogLines + " |~ " + strconv.Quote(q.routineOwn())
+	return q.Selector + queryLogLines + matching(q.routineOwn())
 }
 
 // byFrontend keeps the lines among ownExpr's that the frontend logged: their first component names it.
@@ -216,7 +228,7 @@ func (q *QueryLog) leftInLoki(ctx context.Context, r *logReader, start, end time
 	if r.hasFrontend() || len(r.foreign) == 0 {
 		return nil // which component logged them decides only which foreign queries are counted
 	}
-	first, err = q.Logs.FirstLine(ctx, q.ownExpr()+" |~ "+strconv.Quote(byFrontend), start, end, 0)
+	first, err = q.Logs.FirstLine(ctx, q.ownExpr()+matching(byFrontend), start, end, 0)
 	r.ownFrontend = !first.IsZero()
 	return err
 }
@@ -377,7 +389,7 @@ func readsQueryLog(sel logql.Selection) bool {
 		return false
 	}
 	f := sel.Stages[0].Alternatives[0]
-	return f.Kind == "regex" && f.Value == queryLogPattern || f.Kind == "contains" && strings.HasPrefix(f.Value, probePrefix)
+	return f.Kind == "regex" && (f.Value == queryLogPattern || f.Value == oldQueryLogPattern) || f.Kind == "contains" && strings.HasPrefix(f.Value, probePrefix)
 }
 
 // hasFrontend reports whether a frontend logged any query.

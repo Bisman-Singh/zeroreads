@@ -15,7 +15,6 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -293,7 +292,7 @@ func TestRoutineFilterOnRealLoki(t *testing.T) {
 	}{
 		"read":            {ql.readExpr(), func(l string) bool { return !routine.MatchString(l) }},
 		"own":             {ql.ownExpr(), own.MatchString},
-		"own, a frontend": {ql.ownExpr() + " |~ " + strconv.Quote(byFrontend), func(l string) bool { return own.MatchString(l) && front.MatchString(l) }},
+		"own, a frontend": {ql.ownExpr() + matching(byFrontend), func(l string) bool { return own.MatchString(l) && front.MatchString(l) }},
 		"live":            {ql.liveExpr(), liveRe.MatchString},
 	} {
 		var want []string

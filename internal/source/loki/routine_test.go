@@ -56,7 +56,8 @@ func sentQueries(q *QueryLog) []string {
 		"count(sum by (app) (count_over_time(" + svc + ` | json zeroreads_f0="msg" | zeroreads_f0!~` + "`ok`" + ` | __error__="" [86400s])))`,
 		`{zeroreads_probe="zeroreads_probe_0123456789abcdef"}`,
 	}
-	out = append(out, q.EvidenceExpr(), q.liveExpr(), q.readExpr(), q.ownExpr(), q.ownExpr()+" |~ "+strconv.Quote(byFrontend))
+	out = append(out, q.EvidenceExpr(), q.liveExpr(), q.readExpr(), q.ownExpr(), q.ownExpr()+matching(byFrontend))
+	out = append(out, q.Selector+` |~ "caller=metrics\\.go|starting to tail logs|path=/loki/api/v1/patterns "`) // up to 0.1.2
 	return append(out, "sum(count_over_time("+q.liveExpr()+" [10800s]))", q.Selector+` |= "zeroreads_probe_0123456789abcdef"`)
 }
 
@@ -217,6 +218,8 @@ var hostileQueries = []string{
 	`{a="b"} |= "} |~ \"caller=metrics\\.go|starting to tail logs|path=/loki/api/v1/patterns \""`, `{a="b", c="d"} |~ "caller=metrics\\.go"`,
 	`{a="b", c="d"} |~ "caller=metrics\\.go|starting to tail logs|path=/loki/api/v1/patterns " or "x"`, `{a="b", c="d"} |= "zeroreads_probe_0a" or "x"`,
 	`{a="b", c="d"} !~ "caller=metrics\\.go|starting to tail logs|path=/loki/api/v1/patterns "`, `{a="b"} |= "x" or "y"`,
+	`{a="b", c="d"} |~ "caller=metrics[.]go|starting to tail log[s]|path=/loki/api/v1/pattern[s] " or "x"`, `{a="b", c="d"} !~ "caller=metrics[.]go|starting to tail log[s]|path=/loki/api/v1/pattern[s] "`,
+	`{a="b", c="d"} |~ "caller=metrics[.]go|starting to tail logs|path=/loki/api/v1/patterns "`, `{a="b", c="d"} |~ "caller=metrics[.]go"`,
 	`sum(count_over_time({a="b"} [1h])) / sum(count_over_time({c="d", e="f"} [1h]))`, `sum(count_over_time({a="b"} |= "{x{2,3}}" [1h])) or sum(count_over_time({c=~".+"} [1h]))`,
 	`{a="b"} # {c="d"}`, `{a="b"} | json | line_format "{{.x}}"`, `sum(rate({a=~".+"}[5m]))`, `vector(1)`, `{a="b"} |= "source=zeroreads"`, "{a=`b`, c=`d`}",
 }

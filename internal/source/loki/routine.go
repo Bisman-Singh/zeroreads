@@ -10,7 +10,7 @@ import (
 )
 
 // Most of a query log can be the analyzer's own reads: every run leaves thousands of lines, and the
-// lines in which Loki announces a query pass queryLogLines too when they quote one of its reads. The
+// lines in which Loki announces a query pass queryLogLines too when they quote a read by an old one. The
 // routine lines are those the read has nothing to do with, so Loki drops them and the read does not
 // grow with the number of runs:
 //
@@ -98,7 +98,9 @@ func (q *QueryLog) logSelector() string {
 	if covered(oneLabel + `}` + stages) {
 		return ""
 	}
-	lines := `} \|(?:` + inLine(strings.TrimPrefix(queryLogLines, " |")) + `|= \\"` + probePrefix + `\w+\\")`
+	// Like queryLogLines, the old pattern is written so that quoting it is no query-log line.
+	old := strings.NewReplacer("logs", "log[s]", "patterns", "pattern[s]").Replace(inLine(strings.ReplaceAll(oldQueryLogPattern, `\`, `\\`)))
+	lines := `} \|(?:~ \\"(?:` + inLine(queryLogPattern) + `|` + old + `)\\"|= \\"` + probePrefix + `\w+\\")`
 	out := oneLabel + `(?:}|` + moreLabels + lines + `)`
 	if !covered(out) {
 		out = `(?:` + out + `|` + inLine(strings.TrimSuffix(forms[0], "}")) + lines + `|` + inLine(strings.TrimSuffix(forms[1], "}")) + lines + `)`

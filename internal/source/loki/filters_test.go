@@ -18,15 +18,15 @@ import (
 // The filters the query log is read through, written out here so that a change to any of them is a
 // query the fakes below refuse.
 const (
-	pinnedLines = ` |~ "caller=metrics\\.go|starting to tail logs|path=/loki/api/v1/patterns "`
-	pinnedLive  = ` |~ "^(?:(?:[^ \"=cmp]|c[^ \"=a]|m[^ \"=s]|p[^ \"=a])[!#-~]* )*caller=(?:metrics\\.go|[!#-~]* (?:(?:[^ \"=cmp]|c[^ \"=a]|m[^ \"=s]|p[^ \"=a])[!#-~]* )*(?:msg=\"starting to tail logs\"|(?:msg=\"[ !#-Z^-~]*\" (?:(?:[^ \"=cmp]|c[^ \"=a]|m[^ \"=s]|p[^ \"=a])[!#-~]* )*)?path=/loki/api/v1/patterns)(?: |$))"`
+	pinnedLines = ` |~ "caller=metrics[.]go|starting to tail log[s]|path=/loki/api/v1/pattern[s] "`
+	pinnedLive  = `^(?:(?:[^ "=cmp]|c[^ "=a]|m[^ "=s]|p[^ "=a])[!#-~]* )*caller=(?:metrics[.]go|[!#-~]* (?:(?:[^ "=cmp]|c[^ "=a]|m[^ "=s]|p[^ "=a])[!#-~]* )*(?:msg="starting to tail log[s]"|(?:msg="[ !#-Z^-~]*" (?:(?:[^ "=cmp]|c[^ "=a]|m[^ "=s]|p[^ "=a])[!#-~]* )*)?path=/loki/api/v1/patterns)(?: |$))`
 )
 
 // The patterns of the routine lines for a selector of one label, written out for the same reason. A
 // change to one must be looked at for lines it would hide.
 const (
-	pinnedRoutine    = `^(?:(?:[^ "=cmpqs]|s[^ "o])[!#-~µ]* )*caller=(?:metrics\.go[!#-~µ]* (?:(?:[^ "=qs]|s[^ "o])[!#-~µ]* )*query="(?:{[A-Za-z]\w*=\\"[^"\\\n\x{212a}\x{fffd}]+\\"}(?: |(?:![=~]|\|(?:[=~]| (?:json z\w+=|z\w+[=!]~|__error__=))) ?(?:\\"[^"\\\n\x{212a}\x{fffd}]*\\(?:\\(?:[nrt]|\\["\\])[^"\\\n\x{212a}\x{fffd}]*\\)*"|` + "`" + `[^"\\\n` + "`" + `\x{212a}\x{fffd}]*(?:\\["\\nt][^"\\\n` + "`" + `\x{212a}\x{fffd}]*)*` + "`" + `))*|sum(?: (?:by \([A-Za-z_]\w*(?:, ?[A-Za-z_]\w*)*\) ?)?)?\((?:count|bytes)_over_time\({[A-Za-z]\w*=\\"[^"\\\n\x{212a}\x{fffd}]+\\"}(?: |(?:![=~]|\|(?:[=~]| (?:json z\w+=|z\w+[=!]~|__error__=))) ?(?:\\"[^"\\\n\x{212a}\x{fffd}]*\\(?:\\(?:[nrt]|\\["\\])[^"\\\n\x{212a}\x{fffd}]*\\)*"|` + "`" + `[^"\\\n` + "`" + `\x{212a}\x{fffd}]*(?:\\["\\nt][^"\\\n` + "`" + `\x{212a}\x{fffd}]*)*` + "`" + `))*\[\w+\](?: offset (?:\d[\d.]*(?:h|ms?|s))+)?\)\)|count\(sum by \([A-Za-z_]\w*(?:, ?[A-Za-z_]\w*)*\) ?\((?:count|bytes)_over_time\({[A-Za-z]\w*=\\"[^"\\\n\x{212a}\x{fffd}]+\\"}(?: |(?:![=~]|\|(?:[=~]| (?:json z\w+=|z\w+[=!]~|__error__=))) ?(?:\\"[^"\\\n\x{212a}\x{fffd}]*\\(?:\\(?:[nrt]|\\["\\])[^"\\\n\x{212a}\x{fffd}]*\\)*"|` + "`" + `[^"\\\n` + "`" + `\x{212a}\x{fffd}]*(?:\\["\\nt][^"\\\n` + "`" + `\x{212a}\x{fffd}]*)*` + "`" + `))*\[\w+\](?: offset (?:\d[\d.]*(?:h|ms?|s))+)?\)\)\))" (?:[^ "=s][!#-~µ]* )*s(?:[^ "o][!#-~µ]* (?:[^ "=s][!#-~µ]* )*s)*ource=zeroreads(?: (?:[^ "=s]|s[^ "o])[!#-~µ]*)*$|(?:engine|roundtrip|handler)\.go[!#-~µ]* (?:[^ "=mp][!#-~µ]* )*msg="(?:executing query"|query stats" component=[\w-]+ method=\w+ path=/loki/api/v1/q\w*)(?: (?:[^ "=p]|p(?:[^ "=a]|a[^ "=t]))[!#-<>-~µ]*(?:=(?:"(?:[^"\\\n\x{212a}]|\\["\\nrt])*"|[!#-~µ]*))?)*$)`
-	pinnedOwn        = `^(?:(?:[^ "=cmpqs]|s[^ "o])[!#-~µ]* )*caller=metrics\.go[!#-~µ]* (?:(?:[^ "=qs]|s[^ "o])[!#-~µ]* )*query="(?:{[A-Za-z]\w*=\\"[^"\\\n\x{212a}\x{fffd}]+\\"}(?: |(?:![=~]|\|(?:[=~]| (?:json z\w+=|z\w+[=!]~|__error__=))) ?(?:\\"[^"\\\n\x{212a}\x{fffd}]*\\(?:\\(?:[nrt]|\\["\\])[^"\\\n\x{212a}\x{fffd}]*\\)*"|` + "`" + `[^"\\\n` + "`" + `\x{212a}\x{fffd}]*(?:\\["\\nt][^"\\\n` + "`" + `\x{212a}\x{fffd}]*)*` + "`" + `))*|sum(?: (?:by \([A-Za-z_]\w*(?:, ?[A-Za-z_]\w*)*\) ?)?)?\((?:count|bytes)_over_time\({[A-Za-z]\w*=\\"[^"\\\n\x{212a}\x{fffd}]+\\"}(?: |(?:![=~]|\|(?:[=~]| (?:json z\w+=|z\w+[=!]~|__error__=))) ?(?:\\"[^"\\\n\x{212a}\x{fffd}]*\\(?:\\(?:[nrt]|\\["\\])[^"\\\n\x{212a}\x{fffd}]*\\)*"|` + "`" + `[^"\\\n` + "`" + `\x{212a}\x{fffd}]*(?:\\["\\nt][^"\\\n` + "`" + `\x{212a}\x{fffd}]*)*` + "`" + `))*\[\w+\](?: offset (?:\d[\d.]*(?:h|ms?|s))+)?\)\)|count\(sum by \([A-Za-z_]\w*(?:, ?[A-Za-z_]\w*)*\) ?\((?:count|bytes)_over_time\({[A-Za-z]\w*=\\"[^"\\\n\x{212a}\x{fffd}]+\\"}(?: |(?:![=~]|\|(?:[=~]| (?:json z\w+=|z\w+[=!]~|__error__=))) ?(?:\\"[^"\\\n\x{212a}\x{fffd}]*\\(?:\\(?:[nrt]|\\["\\])[^"\\\n\x{212a}\x{fffd}]*\\)*"|` + "`" + `[^"\\\n` + "`" + `\x{212a}\x{fffd}]*(?:\\["\\nt][^"\\\n` + "`" + `\x{212a}\x{fffd}]*)*` + "`" + `))*\[\w+\](?: offset (?:\d[\d.]*(?:h|ms?|s))+)?\)\)\))" (?:[^ "=s][!#-~µ]* )*s(?:[^ "o][!#-~µ]* (?:[^ "=s][!#-~µ]* )*s)*ource=zeroreads(?: (?:[^ "=s]|s[^ "o])[!#-~µ]*)*$`
+	pinnedRoutine    = `^(?:(?:[^ "=cmpqs]|s[^ "o])[!#-~µ]* )*caller=(?:metrics\.go[!#-~µ]* (?:(?:[^ "=qs]|s[^ "o])[!#-~µ]* )*query="(?:{[A-Za-z]\w*=\\"[^"\\\n\x{212a}\x{fffd}]+\\"}(?: |(?:![=~]|\|(?:[=~]| (?:json z\w+=|z\w+[=!]~|__error__=))) ?(?:\\"[^"\\\n\x{212a}\x{fffd}]*\\(?:\\(?:[nrt]|\\["\\])[^"\\\n\x{212a}\x{fffd}]*\\)*"|\x60[^"\\\n\x60\x{212a}\x{fffd}]*(?:\\["\\nt][^"\\\n\x60\x{212a}\x{fffd}]*)*\x60))*|sum(?: (?:by \([A-Za-z_]\w*(?:, ?[A-Za-z_]\w*)*\) ?)?)?\((?:count|bytes)_over_time\({[A-Za-z]\w*=\\"[^"\\\n\x{212a}\x{fffd}]+\\"}(?: |(?:![=~]|\|(?:[=~]| (?:json z\w+=|z\w+[=!]~|__error__=))) ?(?:\\"[^"\\\n\x{212a}\x{fffd}]*\\(?:\\(?:[nrt]|\\["\\])[^"\\\n\x{212a}\x{fffd}]*\\)*"|\x60[^"\\\n\x60\x{212a}\x{fffd}]*(?:\\["\\nt][^"\\\n\x60\x{212a}\x{fffd}]*)*\x60))*\[\w+\](?: offset (?:\d[\d.]*(?:h|ms?|s))+)?\)\)|count\(sum by \([A-Za-z_]\w*(?:, ?[A-Za-z_]\w*)*\) ?\((?:count|bytes)_over_time\({[A-Za-z]\w*=\\"[^"\\\n\x{212a}\x{fffd}]+\\"}(?: |(?:![=~]|\|(?:[=~]| (?:json z\w+=|z\w+[=!]~|__error__=))) ?(?:\\"[^"\\\n\x{212a}\x{fffd}]*\\(?:\\(?:[nrt]|\\["\\])[^"\\\n\x{212a}\x{fffd}]*\\)*"|\x60[^"\\\n\x60\x{212a}\x{fffd}]*(?:\\["\\nt][^"\\\n\x60\x{212a}\x{fffd}]*)*\x60))*\[\w+\](?: offset (?:\d[\d.]*(?:h|ms?|s))+)?\)\)\))" (?:[^ "=s][!#-~µ]* )*s(?:[^ "o][!#-~µ]* (?:[^ "=s][!#-~µ]* )*s)*ource=zeroreads(?: (?:[^ "=s]|s[^ "o])[!#-~µ]*)*$|(?:engine|roundtrip|handler)\.go[!#-~µ]* (?:[^ "=mp][!#-~µ]* )*msg="(?:executing query"|query stats" component=[\w-]+ method=\w+ path=/loki/api/v1/q\w*)(?: (?:[^ "=p]|p(?:[^ "=a]|a[^ "=t]))[!#-<>-~µ]*(?:=(?:"(?:[^"\\\n\x{212a}]|\\["\\nrt])*"|[!#-~µ]*))?)*$)`
+	pinnedOwn        = `^(?:(?:[^ "=cmpqs]|s[^ "o])[!#-~µ]* )*caller=metrics\.go[!#-~µ]* (?:(?:[^ "=qs]|s[^ "o])[!#-~µ]* )*query="(?:{[A-Za-z]\w*=\\"[^"\\\n\x{212a}\x{fffd}]+\\"}(?: |(?:![=~]|\|(?:[=~]| (?:json z\w+=|z\w+[=!]~|__error__=))) ?(?:\\"[^"\\\n\x{212a}\x{fffd}]*\\(?:\\(?:[nrt]|\\["\\])[^"\\\n\x{212a}\x{fffd}]*\\)*"|\x60[^"\\\n\x60\x{212a}\x{fffd}]*(?:\\["\\nt][^"\\\n\x60\x{212a}\x{fffd}]*)*\x60))*|sum(?: (?:by \([A-Za-z_]\w*(?:, ?[A-Za-z_]\w*)*\) ?)?)?\((?:count|bytes)_over_time\({[A-Za-z]\w*=\\"[^"\\\n\x{212a}\x{fffd}]+\\"}(?: |(?:![=~]|\|(?:[=~]| (?:json z\w+=|z\w+[=!]~|__error__=))) ?(?:\\"[^"\\\n\x{212a}\x{fffd}]*\\(?:\\(?:[nrt]|\\["\\])[^"\\\n\x{212a}\x{fffd}]*\\)*"|\x60[^"\\\n\x60\x{212a}\x{fffd}]*(?:\\["\\nt][^"\\\n\x60\x{212a}\x{fffd}]*)*\x60))*\[\w+\](?: offset (?:\d[\d.]*(?:h|ms?|s))+)?\)\)|count\(sum by \([A-Za-z_]\w*(?:, ?[A-Za-z_]\w*)*\) ?\((?:count|bytes)_over_time\({[A-Za-z]\w*=\\"[^"\\\n\x{212a}\x{fffd}]+\\"}(?: |(?:![=~]|\|(?:[=~]| (?:json z\w+=|z\w+[=!]~|__error__=))) ?(?:\\"[^"\\\n\x{212a}\x{fffd}]*\\(?:\\(?:[nrt]|\\["\\])[^"\\\n\x{212a}\x{fffd}]*\\)*"|\x60[^"\\\n\x60\x{212a}\x{fffd}]*(?:\\["\\nt][^"\\\n\x60\x{212a}\x{fffd}]*)*\x60))*\[\w+\](?: offset (?:\d[\d.]*(?:h|ms?|s))+)?\)\)\))" (?:[^ "=s][!#-~µ]* )*s(?:[^ "o][!#-~µ]* (?:[^ "=s][!#-~µ]* )*s)*ource=zeroreads(?: (?:[^ "=s]|s[^ "o])[!#-~µ]*)*$`
 	pinnedByFrontend = `^(?:(?:[^ "=cmpqs]|s[^ "o])[!#-~µ]* )*caller=[!#-~µ]* (?:(?:[^ "=c]|c[^ "=o]|co[^ "=m])[!#-~µ]* )*component=frontend `
 )
 
@@ -36,7 +36,7 @@ var (
 	routineRe     = regexp.MustCompile(pinnedRoutine)
 	routineOwnRe  = regexp.MustCompile(pinnedOwn)
 	byFrontendRe  = regexp.MustCompile(pinnedByFrontend)
-	liveRe        = regexp.MustCompile(unquoted(pinnedLive))
+	liveRe        = regexp.MustCompile(pinnedLive)
 	countOf       = regexp.MustCompile(`\Asum\(count_over_time\((.*) \[[0-9]+s\]\)\)\z`)
 )
 
@@ -82,8 +82,8 @@ func filterOf(sel, expr string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	for name, f := range map[string]string{"evidence": "", "live": pinnedLive, "read": " !~ " + strconv.Quote(pinnedRoutine),
-		"routine": " |~ " + strconv.Quote(pinnedOwn), "routine, front": " |~ " + strconv.Quote(pinnedOwn) + " |~ " + strconv.Quote(pinnedByFrontend)} {
+	for name, f := range map[string]string{"evidence": "", "live": " |~ `" + pinnedLive + "`", "read": " !~ `" + pinnedRoutine + "`",
+		"routine": " |~ `" + pinnedOwn + "`", "routine, front": " |~ `" + pinnedOwn + "` |~ `" + pinnedByFrontend + "`"} {
 		if rest == f {
 			return name, true
 		}
@@ -157,9 +157,25 @@ func queryLogFake(t *testing.T, sel string, lines []fakeLine) (*httptest.Server,
 func TestPinnedFiltersAreTheReads(t *testing.T) {
 	q := &QueryLog{Selector: `{s="loki"}`}
 	for name, expr := range map[string]string{"evidence": q.EvidenceExpr(), "live": q.liveExpr(),
-		"read": q.readExpr(), "routine": q.ownExpr(), "routine, front": q.ownExpr() + " |~ " + strconv.Quote(byFrontend)} {
+		"read": q.readExpr(), "routine": q.ownExpr(), "routine, front": q.ownExpr() + matching(byFrontend)} {
 		if got, ok := filterOf(q.Selector, expr); !ok || got != name {
 			t.Fatalf("%s: %q is not the pinned filter", name, expr)
+		}
+	}
+}
+
+// Loki writes several lines about every query that quote it. None of them may pass the query log's
+// filter for quoting the filter: they would be most of what the read has to look through.
+func TestQuotedReadsAreNotQueryLogLines(t *testing.T) {
+	keeps := regexp.MustCompile(queryLogPattern)
+	for _, sel := range []string{`{s="loki"}`, `{namespace="logging", container=~"loki.*"}`} {
+		q := &QueryLog{Selector: sel}
+		for _, expr := range []string{q.EvidenceExpr(), q.liveExpr(), q.readExpr(), q.ownExpr(), q.ownExpr() + matching(byFrontend)} {
+			for _, l := range []string{expr, strconv.Quote(expr), strconv.Quote(strconv.Quote(expr))} {
+				if keeps.MatchString("level=info caller=engine.go:263 component=querier msg=\"executing query\" query=" + l + " type=range") {
+					t.Errorf("kept for quoting %s", l)
+				}
+			}
 		}
 	}
 }
@@ -189,6 +205,8 @@ func TestQueryLogCountsOwnTagsOnOtherQueries(t *testing.T) {
 		{`{app="payments"} |= "card"`, false},
 		{`{service_name="checkout", __tenant_id__="a"}`, false},
 		{`{service_name="loki", container="loki"} |~ "caller=metrics\\.go|starting to tail logs|path=/loki/api/v1/patterns " | logfmt --strict | __error__=""`, false},
+		{`{service_name="loki", container="loki"} |~ "caller=metrics[.]go|starting to tail log[s]|path=/loki/api/v1/pattern[s] " !~ "x"`, false},
+		{`{service_name="loki", container="loki"} |~ "caller=metrics[.]go|starting to tail log[s]"`, true},
 		{`{service_name="loki", container="loki"} |= "zeroreads_probe_0a"`, false},
 		{`{service_name="loki", container="loki"} |= "caller=metrics.go"`, true},
 		{`{service_name="loki", container="loki"} !~ "caller=metrics\\.go|starting to tail logs|path=/loki/api/v1/patterns "`, true},
@@ -234,7 +252,7 @@ func TestQueryLogCountsOwnTagsOnOtherQueries(t *testing.T) {
 // Every read of the query log is recognised as the analyzer's own, whatever selector it is sent with.
 func TestQueryLogReadsAreOwn(t *testing.T) {
 	q := &QueryLog{Selector: `{namespace="logging", container=~"loki.*"}`}
-	for _, expr := range []string{q.EvidenceExpr(), q.liveExpr(), q.readExpr(), q.ownExpr(), q.ownExpr() + " |~ " + strconv.Quote(byFrontend)} {
+	for _, expr := range []string{q.EvidenceExpr(), q.liveExpr(), q.readExpr(), q.ownExpr(), q.ownExpr() + matching(byFrontend)} {
 		for _, sent := range []string{expr, "sum(count_over_time(" + expr + " [10800s]))"} {
 			if !sends(sent) {
 				t.Errorf("%s counts as another client's", sent)
@@ -263,6 +281,7 @@ func TestQueriesOfTheLastReleaseAreOwn(t *testing.T) {
 		"drift lines, field": svc + ` | json zeroreads_field="msg" | zeroreads_field=~` + "`ok.*` | zeroreads_field!~`ok`",
 		"rollup records":     "sum(sum_over_time(" + svc + " |= `zeroreads_rollup` " + `| zeroreads_rule="r-0123" | unwrap zeroreads_dedup_count [3600s]))`,
 		"query log":          `{namespace="logging", container=~"loki.*"} |~ "caller=metrics\\.go|starting to tail logs|path=/loki/api/v1/patterns "`,
+		"query log, 0.1.3":   `{namespace="logging", container=~"loki.*"} |~ "caller=metrics[.]go|starting to tail log[s]|path=/loki/api/v1/pattern[s] "`,
 		"query-log marker":   `{namespace="logging", container=~"loki.*"} |= "zeroreads_probe_0123456789abcdef"`,
 	} {
 		if !sends(q) {
