@@ -96,7 +96,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	code := 0
 	switch args[0] {
 	case "analyze":
-		err = runAnalyze(ctx, args[1:])
+		err = runAnalyze(ctx, args[1:], stderr)
 	case "emit":
 		err = runEmit(args[1:], stderr)
 	case "verify":
@@ -145,7 +145,7 @@ func parseFlags(fs *flag.FlagSet, args []string) error {
 	return nil
 }
 
-func runAnalyze(ctx context.Context, args []string) error {
+func runAnalyze(ctx context.Context, args []string, stderr io.Writer) error {
 	fs := flag.NewFlagSet("analyze", flag.ExitOnError)
 	cfgPath := fs.String("c", "zeroreads.yaml", "config file")
 	out := fs.String("o", "zeroreads-out", "output directory")
@@ -165,6 +165,9 @@ func runAnalyze(ctx context.Context, args []string) error {
 	}
 	if err := app.WriteReport(*out, cfg, rep); err != nil {
 		return err
+	}
+	for _, n := range withoutLines(rep) {
+		_, _ = fmt.Fprintf(stderr, "analyze: %s\n", app.Printable(n)) // a failed write to stderr cannot be reported anywhere
 	}
 	fmt.Println(analyzeSummary(rep, *out))
 	return nil
@@ -389,7 +392,8 @@ func runVerify(ctx context.Context, args []string) (int, error) {
 		}
 	}
 	if err := writeStepSummary(res, len(rf.Rules)); err != nil {
-		return 0, err
+		// A runner's file can belong to another user than the image runs as. The verdict says the same.
+		fmt.Fprintf(os.Stderr, "verify: the step summary was not written: %v\n", err)
 	}
 	printFindings(res)
 	return printVerdict(os.Stdout, res, len(rf.Rules), *out, cfg.Output.ShowText)

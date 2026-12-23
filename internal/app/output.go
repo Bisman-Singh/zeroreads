@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"github.com/Bisman-Singh/zeroreads/internal/emit"
 	"github.com/Bisman-Singh/zeroreads/internal/logql"
 	"github.com/Bisman-Singh/zeroreads/internal/rewrite"
+	"github.com/Bisman-Singh/zeroreads/internal/source/loki"
 	"github.com/Bisman-Singh/zeroreads/internal/templating"
 	"github.com/Bisman-Singh/zeroreads/internal/usage"
 )
@@ -79,6 +81,9 @@ func SaveRules(path string, rf *RulesFile) error { return WriteJSON(path, rf, Sh
 // field and language (a hand-edited rule would otherwise keep the verdict of another), or a rewrite
 // that does not parse.
 func LoadRules(path string) (*RulesFile, error) {
+	if path == "" {
+		return nil, errors.New("-rules is missing; give it the rules.json that analyze wrote")
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -157,8 +162,21 @@ func Markdown(rep *Report) string {
 	fmt.Fprintf(&b, "# zeroreads report\n\nGenerated %s. Discovery window %s, evidence window %s, drain %s.\n\n",
 		rep.GeneratedAt.Format(time.RFC3339), windowText(rep.Window), windowText(rep.EvidenceWindow), rep.DrainVersion)
 	b.WriteString(headline(rep))
+	for _, n := range rep.NoLines {
+		fmt.Fprintf(&b, "- %s\n", Code(n))
+	}
+	if rep.LabelHint != "" {
+		fmt.Fprintf(&b, "- %s\n", Code(rep.LabelHint))
+	}
+	if len(rep.NoLines) > 0 || rep.LabelHint != "" {
+		b.WriteString("\n")
+	}
 	b.WriteString("## Evidence\n\n")
-	fmt.Fprintf(&b, "- Query log: %s; %d distinct queries from %d lines, oldest %s\n", Code(rep.Evidence.QueryLogLive), rep.Evidence.QueryLogQueries, rep.Evidence.QueryLogLines, rep.Evidence.QueryLogOldest.Format(time.RFC3339))
+	oldest := "none"
+	if t := rep.Evidence.QueryLogOldest; !t.IsZero() {
+		oldest = t.Format(time.RFC3339)
+	}
+	fmt.Fprintf(&b, "- Query log: %s; %d distinct queries from %d lines, oldest %s\n", Code(rep.Evidence.QueryLogLive), rep.Evidence.QueryLogQueries, rep.Evidence.QueryLogLines, oldest)
 	fmt.Fprintf(&b, "- Loki ruler: %d rules\n- Grafana: %d stored queries against this Loki\n", rep.Evidence.RulerRules, rep.Evidence.GrafanaQueries)
 	if rep.Evidence.OpenSearchAuditLines > 0 || rep.Evidence.OpenSearchUses > 0 {
 		fmt.Fprintf(&b, "- OpenSearch: %d audit entries read, %d requests and stored queries that may read documents\n", rep.Evidence.OpenSearchAuditLines, rep.Evidence.OpenSearchUses)
@@ -167,9 +185,18 @@ func Markdown(rep *Report) string {
 		fmt.Fprintf(&b, "- Sink %s\n", Code(s))
 	}
 	if len(rep.Gaps) > 0 {
-		b.WriteString("\n## Evidence gaps\n\nEach blocks every rule until fixed or acknowledged in `policy.acknowledge`.\n\n")
+		b.WriteString("\n## Evidence gaps\n\n")
+		if slices.ContainsFunc(rep.Gaps, func(g analyze.Gap) bool { return !g.Acknowledged }) {
+			b.WriteString("Each blocks every rule until fixed or acknowledged in `policy.acknowledge`.\n\n")
+		} else {
+			b.WriteString("All are acknowledged in `policy.acknowledge`, so they block no rule.\n\n")
+		}
 		for _, g := range rep.Gaps {
-			fmt.Fprintf(&b, "- %s (%s %s): %s\n", Code(g.Key), g.Source, Code(g.Origin), Code(g.Reason))
+			mark := ""
+			if g.Acknowledged {
+				mark = ", acknowledged"
+			}
+			fmt.Fprintf(&b, "- %s%s (%s %s): %s\n", Code(g.Key), mark, g.Source, Code(g.Origin), Code(g.Reason))
 		}
 	}
 	markdownReaders(&b, rep.Readers)
@@ -267,6 +294,8 @@ type Violation struct {
 type VerifyResult struct {
 	CheckedAt  time.Time   `json:"checked_at"`
 	Violations []Violation `json:"violations"`
+	// GapsOnly means that evidence gaps alone fail every rule: no reader was found.
+	GapsOnly bool `json:"gaps_only,omitempty"`
 	// Keep is the rules file with every violating rule removed: enforce it to revert.
 	Keep *RulesFile `json:"keep"`
 	// KeepIDs names Keep's rules in a result shown without log lines and query text, which leaves
@@ -329,11 +358,15 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 	if err := c.checkScope(rf, c.Runtime); err != nil {
 		return nil, err
 	}
-	decisions, cancel := c.decisions(ctx, time.Now())
+	start := time.Now()
+	decisions, cancel := c.decisions(ctx, start)
 	defer cancel()
+	reading, stop := context.WithDeadline(ctx, start.Add(c.readingTime()))
+	defer stop()
 	ev := &evaluation{ctx: decisions}
 	rep := &Report{}
-	queries, scoped, gaps := c.evidence(ctx, now, rf.services(), rep)
+	queries, scoped, gaps := c.evidence(reading, now, rf.services(), rep)
+	cutShort := reading.Err() != nil
 	topoGaps, err := c.topologyGaps(rep)
 	if err != nil {
 		return nil, err
@@ -350,8 +383,9 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 		}
 	}
 	text := &disclosure{show: c.Output.ShowText}
-	res.Unchecked = c.unacknowledged(outages, text)
+	res.Unchecked = c.unread(cutShort, rep.partRead, c.unacknowledged(outages, text))
 	forEveryRule := c.unacknowledged(missing, text)
+	gapCount, gapsOnly := len(forEveryRule), true
 	forEveryRule = append(forEveryRule, c.drainChanges(rf)...)
 	forEveryRule = append(forEveryRule, c.scopeChanges(rf, c.Runtime)...)
 	if opt.Deployed != nil {
@@ -359,7 +393,6 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 			return nil, err
 		}
 	}
-	parsed := parseQueries(queries)
 	languages := make(map[string]string, len(rf.Rules))
 	for _, r := range rf.Rules {
 		languages[r.ID] = r.Language
@@ -368,11 +401,12 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 	if err != nil {
 		return nil, err
 	}
-	for _, r := range rf.Rules {
-		reasons, err := rf.readersOf(r, parsed, scoped, languages, text, ev)
-		if err != nil {
-			return nil, err
-		}
+	readers, err := rf.readersOfRules(queries, scoped, languages, text, ev)
+	if err != nil {
+		return nil, err
+	}
+	for i, r := range rf.Rules {
+		reasons := readers[i]
 		// The error pattern in force now decides, whatever pattern the rule was analysed under.
 		why, err := errorLikeRule(r, errorLike, text)
 		if err != nil {
@@ -381,6 +415,7 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 		if why != "" {
 			reasons = append(reasons, why)
 		}
+		gapsOnly = gapsOnly && len(reasons) == 0
 		reasons = append(append([]string(nil), forEveryRule...), reasons...)
 		if len(reasons) > 0 {
 			sort.Strings(reasons)
@@ -406,8 +441,23 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 	if len(ev.undecided) > 0 {
 		res.Unchecked = append(res.Unchecked, ev.report(c.deadline(), text))
 	}
+	res.GapsOnly = gapsOnly && gapCount > 0 && len(forEveryRule) == gapCount && len(rf.Rules) > 0 && len(res.Unchecked) == 0
 	res.TextHidden = text.hidden
 	return res, nil
+}
+
+// unread is what could not be checked, never nothing when the deadline cut the reading short or Loki left
+// lines out: what was left can hold a reader, whatever policy.acknowledge accepts.
+func (c *Config) unread(cutShort bool, part *loki.LeftOutError, unchecked []string) []string {
+	switch {
+	case len(unchecked) > 0:
+	case cutShort:
+		return []string{fmt.Sprintf("evaluation.deadline of %s ended the reading of the evidence before it was complete, and policy.acknowledge does not cover a read that was cut short: "+
+			"set a longer deadline, below the time limit of the job that runs this, or shorten evidence.window, which then says less", c.deadline())}
+	case part != nil:
+		return []string{"the query log was read in part, and policy.acknowledge does not cover that: " + part.Error()}
+	}
+	return unchecked
 }
 
 // errorPattern is policy.error_pattern, or the default when it is unset.
@@ -520,6 +570,32 @@ func parseQueries(queries []analyze.UsageQuery) []parsedQuery {
 	return out
 }
 
+// readersOfRules is why each rule is no longer safe, in the order of the rules. The query log can hold
+// thousands of queries, so the stored ones are decided for every rule first: a deadline must not hide the
+// reader a dashboard shows.
+func (rf *RulesFile) readersOfRules(queries []analyze.UsageQuery, scoped []analyze.ScopedReader, languages map[string]string, text *disclosure, ev *evaluation) ([][]string, error) {
+	var stored, logged []analyze.UsageQuery
+	for _, q := range queries {
+		if q.Source == queryLogSource {
+			logged = append(logged, q)
+		} else {
+			stored = append(stored, q)
+		}
+	}
+	readers := make([][]string, len(rf.Rules))
+	for _, parsed := range [][]parsedQuery{parseQueries(stored), parseQueries(logged)} {
+		for i, r := range rf.Rules {
+			found, err := rf.readersOf(r, parsed, scoped, languages, text, ev)
+			if err != nil {
+				return nil, err
+			}
+			readers[i] = append(readers[i], found...)
+		}
+		scoped = nil // counted once
+	}
+	return readers, nil
+}
+
 // readersOf is why rule r is no longer safe to enforce: every query that reads its lines (a query
 // that does not parse reads everything), every query that would count or show its rollup records,
 // and every other store's reader of its service.
@@ -540,7 +616,7 @@ func (rf *RulesFile) readersOf(r EnforcedRule, queries []parsedQuery, scoped []a
 			continue
 		}
 		// An original query executed only before its rewrite was applied is history.
-		if p.Source == "loki-querylog" && replaced[logql.Canonical(p.Expr)] && !rf.RewritesAppliedAt.IsZero() && p.Last.Before(rf.RewritesAppliedAt) {
+		if p.Source == queryLogSource && replaced[logql.Canonical(p.Expr)] && !rf.RewritesAppliedAt.IsZero() && p.Last.Before(rf.RewritesAppliedAt) {
 			continue
 		}
 		if why, ok := readsRule(p, r, ur, languages, text, ev); ok {

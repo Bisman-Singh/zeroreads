@@ -51,7 +51,7 @@ func CheckEmit(c *Config, rf *RulesFile, format string) error {
 			return err
 		}
 		if why != "" {
-			return fmt.Errorf("rule %s: under the error pattern in force, %s; run analyze again", r.ID, why)
+			return fmt.Errorf("rule %s: under the error pattern in force, %s; verify -o FILE writes the rules without it, so emit FILE, or when nothing is enforced yet, run analyze again", r.ID, why)
 		}
 	}
 	if format == "policy" {

@@ -76,7 +76,7 @@ func fakeLokiHandler(t *testing.T, lines []fakeLine, calls *int) http.HandlerFun
 }
 
 // countRange is the range of a sum(count_over_time(... [Ns])) query, as BusySteps sends it.
-var countRange = regexp.MustCompile(`\Asum\(count_over_time\(.* \[([0-9]+)s\]\)\)\z`)
+var countRange = regexp.MustCompile(`\Asum\(count_over_time\(.* \[([0-9]+)s\]\)\)(?:#[0-9a-f]{16})?\z`)
 
 // countLines answers a range count query as Loki does: at each step t from start to end, the lines
 // after t-range up to and including t, and no point where there are none. It reports whether the
@@ -108,6 +108,45 @@ func countLines(w http.ResponseWriter, q url.Values, lines []fakeLine) bool {
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "matrix", "result": result}})
 	return true
+}
+
+// Loki remembers what a query counted and which ranges were empty. Lines that arrive later, from a shipper
+// that was down, are read by the next run all the same.
+func TestLateLinesAreReadPastLokisCaches(t *testing.T) {
+	start := time.Unix(1_797_000_000, 0)
+	lines := []fakeLine{{"a", start.Add(time.Minute).UnixNano(), "early"}}
+	known := map[string][]byte{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answer, ok := known[r.URL.String()]
+		if !ok {
+			rec, calls := httptest.NewRecorder(), 0
+			fakeLokiHandler(t, lines, &calls)(rec, r)
+			answer = rec.Body.Bytes()
+			known[r.URL.String()] = answer
+		}
+		_, _ = w.Write(answer)
+	}))
+	defer srv.Close()
+	c := &Client{Base: srv.URL}
+	for run := range 2 {
+		got, err := c.QueryWindow(context.Background(), `{s="a"}`, start, start.Add(24*time.Hour), MaxLines)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != len(lines) {
+			t.Errorf("run %d: read %d lines of %d", run, len(got), len(lines))
+		}
+		steps, err := c.BusySteps(context.Background(), `{s="a"}`, start, start.Add(24*time.Hour), time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if late := steps.Busy[10]; late != (run == 1) {
+			t.Errorf("run %d: the hour of the late lines is counted busy: %v", run, late)
+		}
+		for i := range 900 {
+			lines = append(lines, fakeLine{"a", start.Add(9*time.Hour + time.Duration(i*4)*time.Second).UnixNano(), strconv.Itoa(i)})
+		}
+	}
 }
 
 func multiset(entries []Entry) map[string]int {
@@ -739,12 +778,12 @@ func TestQueryLogFitsLokisMessageLimit(t *testing.T) {
 }
 
 // The analyzer's own queries stay out of the read's pages: after a handful of runs most of what a
-// query-log read brings back can be its own. Their own read takes them, in pages too, and lines that
-// show the log was written are read one at a time, around a silence.
+// query-log read brings back can be its own. One of them is read alone, the oldest, which shows how far
+// back the log goes, and lines that show the log was written are, around a silence.
 func TestQueryLogLeavesOwnQueriesInLoki(t *testing.T) {
 	base := time.Now().Add(-time.Hour).UnixNano()
 	line := func(tags, query string) string {
-		return `level=info caller=metrics.go:285 component=frontend org_id=fake query_type=filter query=` + strconv.Quote(query) + tags
+		return `level=info caller=metrics.go:285 component=frontend org_id=fake latency=fast query=` + strconv.Quote(query) + ` query_type=filter` + tags
 	}
 	own := []fakeLine{
 		{"loki", base, line(" source=zeroreads", `{service_name="checkout"}`)},
@@ -763,10 +802,10 @@ func TestQueryLogLeavesOwnQueriesInLoki(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Lines != len(other) || served.paged["notOwn"] != len(other) || served.paged["own"] != len(own) ||
-		served.paged["evidence"]+served.singles["evidence"]+served.singles["notOwn"]+served.singles["own"]+served.paged["live"] > 0 || served.singles["live"] == 0 {
+	if res.Lines != len(other) || served.paged["read"] != len(other) || len(served.paged) != 1 ||
+		served.singles["routine"] != 1 || served.singles["live"] == 0 || len(served.singles) != 2 {
 		t.Fatalf("read %d lines, served %v in pages and %v alone; want pages of the %d that are not the analyzer's own, "+
-			"pages of its %d own, and single lines around the silence at the end", res.Lines, served.paged, served.singles, len(other), len(own))
+			"its oldest own line, and single lines around the silence at the end", res.Lines, served.paged, served.singles, len(other))
 	}
 	if len(res.Queries) != 5 || res.Tails != 1 {
 		t.Fatalf("want 4 queries and a tail as readers, got tails %d, queries %+v", res.Tails, res.Queries)
@@ -799,7 +838,7 @@ func filteredLoki(t *testing.T, own, other []fakeLine) *httptest.Server {
 func TestQueryLogOwnLinesKeepItAlive(t *testing.T) {
 	end := time.Now().Truncate(time.Second)
 	start := end.Add(-24 * time.Hour)
-	ownLine := `level=info caller=metrics.go:285 component=frontend org_id=fake query_type=filter query="{a=\"b\"}" source=zeroreads`
+	ownLine := ownQuery("frontend", `{a="b"}`)
 	var own []fakeLine
 	for at := start.Add(time.Minute); at.Before(end); at = at.Add(20 * time.Minute) {
 		if at.Before(start.Add(5*time.Hour)) || at.After(start.Add(13*time.Hour)) {

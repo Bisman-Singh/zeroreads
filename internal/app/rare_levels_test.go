@@ -89,3 +89,20 @@ func TestUncountedLevelsBlockARule(t *testing.T) {
 		t.Errorf("action %s, %v lines, blockers %q", action, c.Lines, why)
 	}
 }
+
+// Monolog's and Google Cloud's numeric levels start at 100: below 300 none is a warning, neither on a
+// sampled line nor in Loki's count of a rule's lines.
+func TestLevelsOfThreeDigitsBlockFrom300(t *testing.T) {
+	for level, want := range map[string]string{"100": "aggregate", "200": "aggregate", "250": "aggregate",
+		"300": "none", "400": "none", "500": "none", "550": "none", "600": "none"} {
+		c := countedCandidate(t, http.StatusOK, []any{series(map[string]string{"level": level}, "200000")})
+		if action, why := actionOf(t, c); action != want {
+			t.Errorf("stored level %s: action %s, blockers %q, want %s", level, action, why, want)
+		}
+		c = countedCandidate(t, http.StatusOK, []any{series(map[string]string{"level": "info"}, "200000")})
+		c.Severities = []string{level}
+		if action, why := actionOf(t, c); action != want {
+			t.Errorf("sampled level %s: action %s, blockers %q, want %s", level, action, why, want)
+		}
+	}
+}

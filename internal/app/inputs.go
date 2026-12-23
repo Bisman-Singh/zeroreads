@@ -32,7 +32,12 @@ func RefuseInput(path string, inputs []string) error {
 			continue
 		}
 		if fi, err := os.Stat(in); err == nil && os.SameFile(out, fi) {
-			return fmt.Errorf("%s is %s, which this command reads; writing there would replace it, so write to another file", path, in)
+			also := ""
+			if in != path {
+				also = " " + in + ","
+			}
+			return fmt.Errorf("%s is%s one of the files which this command reads: its config, the rules, or a pipeline config or certificate the config names. "+
+				"Writing there would replace it, so write to another file", path, also)
 		}
 	}
 	return nil

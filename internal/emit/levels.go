@@ -57,6 +57,7 @@ func SevereLevel(value string) bool { return severeLevelRe.MatchString(value) }
 func SevereLetterLevel(value string) bool { return severeLetterRe.MatchString(value) }
 
 // HoldsError reports whether a decoded JSON value of an error field is an error, as the guard reads it.
+// Fluent Bit's guard reads only text there, or the message of an object.
 func HoldsError(v any) bool {
 	text := ""
 	switch v := v.(type) {

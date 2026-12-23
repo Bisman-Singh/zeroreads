@@ -163,3 +163,46 @@ func TestPanelNamesAreNotRepeated(t *testing.T) {
 		t.Errorf("%d queries, %d bytes of names", len(r.res.Queries), size)
 	}
 }
+
+// A link that carries a query is a reader or a gap, in whatever form it is written.
+func TestNoLinkWithAQueryIsLost(t *testing.T) {
+	page := exploreURL(t, "left", "loki", `{service_name="a"}`)
+	params := strings.TrimPrefix(page, "/explore?")
+	encoded := url.QueryEscape("https://g.example" + page)
+	drilldown := "a/grafana-lokiexplore-app/explore/service/a/logs?var-filters=" + url.QueryEscape("service_name|=|a")
+	for name, link := range map[string]string{
+		"a target in the path":              "https://proxy.example/go/" + encoded,
+		"a target as the whole query":       "https://proxy.example/go?" + encoded,
+		"a target in a parameter of a pane": "https://sso.example/login?left=" + encoded,
+		"Logs Drilldown in a redirect":      "https://sso.example/login?rd=" + url.QueryEscape("/"+drilldown),
+		"Logs Drilldown, relative":          drilldown,
+		"Grafana under /a":                  "https://g.example/a" + page,
+		"no slash":                          "${grafana}explore?" + params,
+		"a capital":                         "/Explore?" + params,
+		"an empty pane first":               "/explore?left=&" + params,
+		"an empty filter first":             strings.Replace("/"+drilldown, "?", "?var-filters=&", 1),
+	} {
+		for field, value := range map[string]string{"url": link, "content": "see [logs](" + link + ") or ask"} {
+			if r, _ := linksOf(t, t.Context(), map[string]any{field: value}); len(r.res.Queries)+len(r.res.Gaps) == 0 {
+				t.Errorf("%s, %s: neither read nor a gap", name, field)
+			}
+		}
+	}
+	good := exploreURL(t, "left", "loki", `{service_name="a"}`)
+	if r, got := linksOf(t, t.Context(), "[a]("+good+") [b](${grafana}explore?"+params+")"); len(got) != 1 || len(r.res.Gaps) != 1 {
+		t.Errorf("beside a link that is read: reads %v, gaps %+v", got, r.res.Gaps)
+	}
+	for name, link := range map[string]string{
+		"a target without a query":    "https://proxy.example/go/" + url.QueryEscape("https://g.example/explore?orgId=1"),
+		"a page that ends in explore": "https://docs.example/how-to-explore?left=x",
+		"another app":                 "https://g.example/a/some-app/explore?left=x",
+		"another app, encoded":        "/login?rd=" + url.QueryEscape("/a/some-app/explore?left=x"),
+		"a word":                      "what to explore? left=x and panes=y",
+	} {
+		for _, field := range []string{"url", "content"} {
+			if r, _ := linksOf(t, t.Context(), map[string]any{field: link}); len(r.res.Queries)+len(r.res.Gaps) > 0 {
+				t.Errorf("%s, %s: queries %+v, gaps %+v", name, field, r.res.Queries, r.res.Gaps)
+			}
+		}
+	}
+}

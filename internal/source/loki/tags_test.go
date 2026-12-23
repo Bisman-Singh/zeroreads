@@ -22,15 +22,10 @@ func readLines(t *testing.T, lines ...string) Result {
 		if !queryLogLine.MatchString(l) {
 			continue
 		}
-		own, rest := filters["own"](l), filters["notOwn"](l)
-		if own == rest {
-			t.Fatalf("own %v, not own %v: %s", own, rest, l)
+		if !filters["read"](l) {
+			t.Fatalf("left in Loki: %s", l)
 		}
-		read := r.line
-		if own {
-			read = r.ownLine
-		}
-		if err := read(Entry{TS: time.Unix(int64(i+1), 0), Line: l}); err != nil {
+		if err := r.line(Entry{TS: time.Unix(int64(i+1), 0), Line: l}); err != nil {
 			t.Fatal(err)
 		}
 	}

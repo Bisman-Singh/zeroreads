@@ -100,6 +100,8 @@ type Gap struct {
 	// enforced one it is a check that failed, not a reason to revert. An answer that came and could
 	// not be read is no outage: it may hold a reader.
 	Outage bool `json:",omitempty"`
+	// Acknowledged means the policy accepts the gap, so it blocks no rule. analyze sets it for the report.
+	Acknowledged bool `json:",omitempty"`
 }
 
 // Policy is the operator's settings.
@@ -634,12 +636,16 @@ func proven(nq *logql.Query, id string, c Candidate, languages map[string]string
 	return true
 }
 
-// rewritable stores are the stored queries zeroreads can rewrite in place.
+// rewritable stores are the stored queries zeroreads can rewrite in place. A query inside a link is part
+// of a URL, which is not rewritten.
 func rewritable(q UsageQuery) bool {
 	switch q.Store {
 	case "loki-ruler":
 		return true
 	case "grafana":
+		if strings.Contains(q.Path, "/link:") {
+			return false
+		}
 		for _, p := range []string{"dashboard:", "librarypanel:", "alertrule:", "recordingrule:"} {
 			if strings.HasPrefix(q.Path, p) {
 				return true

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -80,7 +81,7 @@ func TestWritersRefuseTheirInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, "out/rules.json", config) // a zeroreads config under the name analyze writes its rules to
-	refused("analyze -o out", runAnalyze(ctx, []string{"-c", "out/rules.json", "-o", "out"}))
+	refused("analyze -o out", runAnalyze(ctx, []string{"-c", "out/rules.json", "-o", "out"}, io.Discard))
 	rollup := rule
 	rollup.Action = "rollup"
 	rollup.Rewrites = []analyze.Rewrite{{Store: "grafana", StoreURL: "http://127.0.0.1:1", Path: "dashboard:d/panel:1/A",

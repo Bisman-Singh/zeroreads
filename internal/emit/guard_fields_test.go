@@ -23,6 +23,10 @@ var bodyLevels = []bodyCase{
 	{map[string]any{"s": "E", "c": "NETWORK"}, false},
 	{map[string]any{"s": "I", "c": "NETWORK"}, true},
 	{map[string]any{"level": "info", "@level": "error"}, false},
+	{map[string]any{"level": 200, "level_name": "INFO"}, true}, // Monolog
+	{map[string]any{"level": 250, "level_name": "NOTICE"}, true},
+	{map[string]any{"level": 300, "level_name": "WARNING"}, false},
+	{map[string]any{"level": 550, "level_name": "ALERT"}, false},
 	{map[string]any{}, true},
 }
 

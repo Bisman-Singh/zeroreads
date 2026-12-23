@@ -1,5 +1,10 @@
 {{- if not .Values.config }}{{ fail "config (zeroreads.yaml) is required" }}{{ end }}
 {{- if not .Values.rules }}{{ fail "rules (the enforced rules.json) is required" }}{{ end }}
+{{- $size := add (len .Values.config) (len .Values.rules) (len .Values.deployed) 100 }}
+{{- range $name, $content := .Values.files }}{{ $size = add $size (len $name) (len $content) }}{{ end }}
+{{- if gt (int $size) 1048576 }}
+{{- fail (printf "config, rules, deployed and files take %d bytes, and a ConfigMap holds 1048576. Leave deployed empty and run verify -deployed where you deploy the pipeline config, or enforce fewer rules" (int $size)) }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:

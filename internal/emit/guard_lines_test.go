@@ -3,6 +3,7 @@ package emit
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"testing"
 )
 
@@ -36,6 +37,29 @@ var consoleLines = []guardCase{
 	{text: "[E] disk sda1 lost sector 12"},
 	{text: "<3>sda1: I/O fault at sector 12"},
 	{text: "level=50 disk sda1 lost sector 12"},
+	{text: "thread 'tokio-runtime-worker' panicked at src/pay.rs:42:17:"},
+	{text: "called `Option::unwrap()` on a `None` value"},
+	{text: "[signal SIGSEGV: segmentation violation code=0x1 addr=0x0 pc=0x4a]"},
+	{text: "uncaughtException: connection lost"},
+	{text: "unhandledRejection at: Promise { <rejected> undefined }"},
+	{text: "=CRASH REPORT==== 22-Dec-2026::03:00:01.123456 ==="},
+	{text: "*** stack smashing detected ***: terminated"},
+	{text: "double free or corruption (out)"},
+	{text: "watchdog: BUG: soft lockup - CPU#2 stuck for 23s!"},
+	{text: "The application panicked (crashed)."},
+	{text: "worker panicked: ledger gone"},
+	{text: "thread 'main' has overflowed its stack"},
+	{text: "Unhandled promise rejection: gateway gone"},
+	{text: "UnhandledPromiseRejection: gateway gone"},
+	{text: "unhandled_rejection: gateway gone"},
+	{text: "uncaught_exception: gateway gone"},
+	{text: "NMI watchdog: Watchdog detected hard LOCKUP on cpu 3"},
+	{text: `{"log":"{\"PRIORITY\":\"3\",\"MESSAGE\":\"disk sda1 lost sector 7\"}\n"}`},
+	{text: `{"log":"{\"level\":\"E\",\"msg\":\"ledger write lost\"}\n"}`},
+	{text: `{"log":"{\"level\":50,\"msg\":\"ledger write lost\"}\n"}`},
+	{text: `{"PRIORITY":"3","MESSAGE":"disk sda1 lost sector 7"}`},
+	{text: `{"level":"E","msg":"ledger write lost"}`},
+	{text: `{"s":"E","c":"STORAGE","msg":"journal lost"}`},
 	{text: "\x1b[32mINFO\x1b[0m started in 12 ms", removed: true},
 	{text: "\x1b[90m10:02AM\x1b[0m \x1b[32mINF\x1b[0m cache warm", removed: true},
 	{text: `10.0.0.1:41234 "A IN web.default.svc." NOERROR qr,aa 106`, removed: true},
@@ -43,6 +67,24 @@ var consoleLines = []guardCase{
 	{text: "[I] listening on :8080", removed: true},
 	{text: "<6>sda1: mounted", removed: true},
 	{text: "level=30 request done", removed: true},
+	{text: "crash report upload is off", removed: true},
+	{text: `{"log":"{\"level\":30,\"msg\":\"tick\"}\n"}`, removed: true},
+	{text: `{"log":"{\"PRIORITY\":\"6\",\"MESSAGE\":\"disk sda1 mounted\"}\n"}`, removed: true},
+	{text: `{"log":"{\"level\":\"I\",\"msg\":\"tick\"}\n"}`, removed: true},
+	{text: "unhandled promise count 0", removed: true},
+	{text: "lockup period ends in 12 days", removed: true},
+	{text: `{"msg":"job queued","priority":1}`, removed: true},
+	{text: `{"PRIORITY":"6","MESSAGE":"disk sda1 mounted"}`, removed: true},
+	{text: `{"level":"I","msg":"tick"}`, removed: true},
+	{text: `{"s":3,"msg":"tick"}`, removed: true},
+	{text: `{"message":"Notified event","level":100,"level_name":"DEBUG"}`, removed: true},
+	{text: `{"message":"Matched route","level":200,"level_name":"INFO"}`, removed: true},
+	{text: `{"message":"Cache cold","level":250,"level_name":"NOTICE"}`, removed: true},
+	{text: `{"message":"Deprecated call","level":300}`},
+	{text: `{"message":"Route lost","level":400}`},
+	{text: `{"message":"Route lost","level":"500"}`},
+	{text: `{"message":"Route lost","level":550}`},
+	{text: `{"message":"Route lost","level":600}`},
 }
 
 func TestCollectorGuardsConsoleLines(t *testing.T) { collectorGuard(t, anyLine, consoleLines) }
@@ -62,6 +104,14 @@ func levelFields() []guardCase {
 			add(k, 3, false)
 			add(k, 6, true)
 		}
+	}
+	for _, n := range []int{100, 200, 250, 299} { // Monolog and Google Cloud, below a warning
+		add("level", n, true)
+		add("severity", strconv.Itoa(n), true)
+	}
+	for _, n := range []int{40, 50, 99, 300, 400, 500, 550, 600, 1000} {
+		add("level", n, false)
+		add("severity", strconv.Itoa(n), false)
 	}
 	add("level", "\x1b[31merror\x1b[39m", false) // winston's colorize over a JSON format
 	add("level", "\x1b[32minfo\x1b[39m", true)

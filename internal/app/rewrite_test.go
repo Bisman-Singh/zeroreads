@@ -114,7 +114,7 @@ func TestRewritesApplyExactlyOnceAndSafely(t *testing.T) {
 	rw := func(path string) analyze.Rewrite {
 		return analyze.Rewrite{Source: "grafana", Store: "grafana", StoreURL: srv.URL, Org: 1, Path: path, Old: old, New: nw}
 	}
-	rf := &RulesFile{Rules: []EnforcedRule{{Rule: emit.Rule{ID: "r", Action: "rollup"}, Rewrites: []analyze.Rewrite{
+	rf := &RulesFile{LokiLabel: "service_name", Rules: []EnforcedRule{{Rule: emit.Rule{ID: "r", Action: "rollup"}, Rewrites: []analyze.Rewrite{
 		rw("dashboard:d1/panel:1/A"), rw("alertrule:ui/0"), rw("alertrule:api/0"), rw("librarypanel:lib/panel:model/A"),
 	}}}}
 	dir := t.TempDir()
@@ -147,13 +147,13 @@ func TestRewritesApplyExactlyOnceAndSafely(t *testing.T) {
 		t.Fatalf("second run wrote %v", store.writes[writes:])
 	}
 	// A file-provisioned rule is refused with the reason, and completion is not recorded.
-	rf = &RulesFile{Rules: []EnforcedRule{{Rule: emit.Rule{ID: "r", Action: "rollup"}, Rewrites: []analyze.Rewrite{rw("alertrule:file/0")}}}}
+	rf = &RulesFile{LokiLabel: "service_name", Rules: []EnforcedRule{{Rule: emit.Rule{ID: "r", Action: "rollup"}, Rewrites: []analyze.Rewrite{rw("alertrule:file/0")}}}}
 	res, _ = Rewrites(context.Background(), c, rf, dir, true, time.Unix(300, 0))
 	if res[0].Applied || !strings.Contains(res[0].Err, "provisioned from file") || !rf.RewritesAppliedAt.IsZero() {
 		t.Fatalf("file-provisioned: %+v", res[0])
 	}
 	// A query that is no longer there is an error, not a silent success.
-	rf = &RulesFile{Rules: []EnforcedRule{{Rule: emit.Rule{ID: "r", Action: "rollup"}, Rewrites: []analyze.Rewrite{
+	rf = &RulesFile{LokiLabel: "service_name", Rules: []EnforcedRule{{Rule: emit.Rule{ID: "r", Action: "rollup"}, Rewrites: []analyze.Rewrite{
 		{Store: "grafana", StoreURL: srv.URL, Org: 1, Path: "dashboard:d1/panel:1/A", Old: "gone", New: "x"}}}}}
 	res, _ = Rewrites(context.Background(), c, rf, dir, true, time.Unix(400, 0))
 	if res[0].Applied || !strings.Contains(res[0].Err, "no longer") {
@@ -162,7 +162,7 @@ func TestRewritesApplyExactlyOnceAndSafely(t *testing.T) {
 	// Without -apply nothing is written.
 	store.writes = nil
 	store.rules["ui"]["data"] = []any{map[string]any{"model": expr(old)}}
-	rf = &RulesFile{Rules: []EnforcedRule{{Rule: emit.Rule{ID: "r", Action: "rollup"}, Rewrites: []analyze.Rewrite{rw("alertrule:ui/0")}}}}
+	rf = &RulesFile{LokiLabel: "service_name", Rules: []EnforcedRule{{Rule: emit.Rule{ID: "r", Action: "rollup"}, Rewrites: []analyze.Rewrite{rw("alertrule:ui/0")}}}}
 	res, _ = Rewrites(context.Background(), c, rf, dir, false, time.Unix(500, 0))
 	if res[0].Applied || len(store.writes) != 0 || res[0].File == "" {
 		t.Fatalf("dry run: %+v %v", res[0], store.writes)

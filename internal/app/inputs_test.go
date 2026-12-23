@@ -80,3 +80,21 @@ func TestInputsHoldTheCertificatesOfTheEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The refusal says what the file can be, and names it once when both paths are the same.
+func TestRefusalSaysWhatTheFileIs(t *testing.T) {
+	d := t.TempDir()
+	in, link := filepath.Join(d, "collector.yaml"), filepath.Join(d, "link.yaml")
+	if err := os.WriteFile(in, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(in, link); err != nil {
+		t.Fatal(err)
+	}
+	const rest = " one of the files which this command reads: its config, the rules, or a pipeline config or certificate the config names. Writing there would replace it, so write to another file"
+	for out, want := range map[string]string{in: in + " is" + rest, link: link + " is " + in + "," + rest} {
+		if err := RefuseInput(out, []string{in}); err == nil || err.Error() != want {
+			t.Errorf("got %v\nwant %s", err, want)
+		}
+	}
+}

@@ -93,9 +93,9 @@ func TestEmitRefusesErrorLikeRules(t *testing.T) {
 	}{
 		"default pattern, plain line":       {config("", false), oneRule(), ""},
 		"default pattern, info number":      {config("", false), rules(info), ""},
-		"default pattern, error number":     {config("", false), rules(warn), "under the error pattern in force, lines can be error-like; run analyze again"},
+		"default pattern, error number":     {config("", false), rules(warn), "under the error pattern in force, lines can be error-like; verify -o FILE writes the rules without it, so emit FILE, or when nothing is enforced yet, run analyze again"},
 		"narrower pattern, error number":    {config(`fatal`, false), rules(warn), ""},
-		"wider pattern, plain line":         {config(`placed`, false), oneRule(), "under the error pattern in force, lines can be error-like; run analyze again"},
+		"wider pattern, plain line":         {config(`placed`, false), oneRule(), "under the error pattern in force, lines can be error-like; verify -o FILE writes the rules without it, so emit FILE, or when nothing is enforced yet, run analyze again"},
 		"wider pattern, shown example":      {config(`placed`, true), oneRule(), `lines can be error-like, e.g. "order placed id=`},
 		"pattern that does not compile":     {config(`(`, false), oneRule(), "policy.error_pattern"},
 		"default pattern, no rules at all":  {config("", false), &RulesFile{}, ""},

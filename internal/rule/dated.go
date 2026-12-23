@@ -32,7 +32,7 @@ func Dated(language string, at time.Time) string {
 	if d := fixedDate(merged.String(), at); d != "" {
 		return d
 	}
-	return listedDates(parts, at)
+	return (&dateLists{at: at}).find(parts)
 }
 
 // fixedDate is the first fixed date in a shape, or "".
@@ -74,6 +74,9 @@ const (
 	maxDateLists = 3
 	// maxCombinations bounds the combinations of those lists that are tried.
 	maxCombinations = 256
+	// dateContext is how much of a shape is looked at on each side of a list. It is more than the longest
+	// date and what tells it from a version.
+	dateContext = 64
 )
 
 // alternatives are the shapes of everything re lists, as inference writes a few values. The parser
@@ -136,19 +139,31 @@ func joinEach(a, b []string) []string {
 	return out
 }
 
-// listedDates finds a date that a language lists the values of: 2026-11-30 or 2026-12-01 in one list,
-// or Nov or Dec in one and 30 or 01 in the next. Each alternative is tried in its place, and all of
-// them must hold a fixed date. The fewest lists that settle it are used.
-func listedDates(parts []part, at time.Time) string {
+// dateLists finds a date that a language lists the values of: 2026-11-30 or 2026-12-01 in one list, or
+// Nov or Dec in one and 30 or 01 in the next. Each alternative is tried in its place, and all of them must
+// hold a fixed date. The fewest lists that settle it are used. Only the text near the lists is looked at,
+// so the work grows with the length of the language and not with its square.
+type dateLists struct {
+	at     time.Time
+	merged string // the whole shape
+	starts []int  // where each part starts in it, and its end
+	tried  int    // the bytes of shapes looked at
+}
+
+func (d *dateLists) find(parts []part) string {
 	var lists []int
+	var b strings.Builder
 	for i, p := range parts {
 		if len(p.listed) > 1 {
 			lists = append(lists, i)
 		}
+		d.starts = append(d.starts, b.Len())
+		b.WriteString(p.merged)
 	}
+	d.merged, d.starts = b.String(), append(d.starts, b.Len())
 	for n := 1; n <= maxDateLists; n++ {
 		for i := 0; i+n <= len(lists); i++ {
-			if dates := datesOfEach(parts, lists[i:i+n], at); len(dates) > 0 && !everyMonth(dates) {
+			if dates := d.ofEach(parts, lists[i:i+n]); len(dates) > 0 && !everyMonth(dates) {
 				return eitherOf(dates)
 			}
 		}
@@ -156,40 +171,58 @@ func listedDates(parts []part, at time.Time) string {
 	return ""
 }
 
-// datesOfEach is the fixed date of every combination of the given lists, the other lists merged, or
-// nil when a combination holds none or there are too many.
-func datesOfEach(parts []part, lists []int, at time.Time) []string {
+// ofEach is the fixed date of every combination of the given lists, the other lists merged, or nil when
+// a combination holds none, the lists are too far apart for one date, or there are too many.
+func (d *dateLists) ofEach(parts []part, lists []int) []string {
+	first, last := d.starts[lists[0]], d.starts[lists[len(lists)-1]+1]
 	combinations := 1
-	for _, i := range lists {
+	digits := false
+	for n, i := range lists {
+		if n > 0 && d.starts[i]-d.starts[lists[n-1]+1] > dateContext {
+			return nil
+		}
 		if combinations *= len(parts[i].listed); combinations > maxCombinations {
 			return nil
 		}
+		digits = digits || slices.ContainsFunc(parts[i].listed, holdsDigit)
+	}
+	// A cut stands for more digits, which end no date and start none.
+	before, after := d.merged[:first], d.merged[last:]
+	if len(before) > dateContext {
+		before = string(moreDigits) + before[len(before)-dateContext:]
+	}
+	if len(after) > dateContext {
+		after = after[:dateContext] + string(moreDigits)
+	}
+	if !digits && !holdsDigit(before) && !holdsDigit(after) && !holdsDigit(d.merged[first:last]) {
+		return nil // every date has one
 	}
 	var dates []string
 	for n := range combinations {
-		pick := make(map[int]string, len(lists))
+		var b strings.Builder
+		b.WriteString(before)
+		at := first
 		for _, i := range lists {
 			l := parts[i].listed
-			pick[i], n = l[n%len(l)], n/len(l)
+			b.WriteString(d.merged[at:d.starts[i]])
+			b.WriteString(l[n%len(l)])
+			n, at = n/len(l), d.starts[i+1]
 		}
-		var b strings.Builder
-		for i, p := range parts {
-			if text, ok := pick[i]; ok {
-				b.WriteString(text)
-			} else {
-				b.WriteString(p.merged)
-			}
-		}
-		d := fixedDate(b.String(), at)
-		if d == "" {
+		b.WriteString(after)
+		d.tried += b.Len()
+		date := fixedDate(b.String(), d.at)
+		if date == "" {
 			return nil
 		}
-		if !slices.Contains(dates, d) {
-			dates = append(dates, d)
+		if !slices.Contains(dates, date) {
+			dates = append(dates, date)
 		}
 	}
 	return dates
 }
+
+// holdsDigit reports whether a shape holds a digit. A cut or a run of more digits alone is none.
+func holdsDigit(s string) bool { return strings.ContainsAny(s, "0123456789#") }
 
 // everyMonth reports whether the dates name all twelve months and leave the year open: such a language
 // matches lines all year round.

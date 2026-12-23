@@ -3,6 +3,9 @@ package app
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +47,61 @@ func TestMaxSilenceDecidesWhichHoleIsAGap(t *testing.T) {
 		}
 		if c.gap && (!strings.Contains(why, fmt.Sprintf("longer than evidence.max_silence of %s", limit)) || !strings.Contains(why, "A scheduled query, such as verify's own")) {
 			t.Errorf("the gap must name the setting and the way out: %q", why)
+		}
+	}
+}
+
+// When no line of a query log that holds queries can be told to be one by its start, a silence cannot be
+// found. That is a gap too, not a log without a silence.
+func TestASilenceNobodyCanTellIsAGap(t *testing.T) {
+	now := time.Now()
+	lines := queriesEvery(now.Add(-time.Hour), now, 10*time.Minute)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		counted := lines
+		if strings.Contains(r.URL.Query().Get("query"), "`^[ \\t]*") {
+			counted = nil // the lines that show the log was written
+		}
+		answerRange(w, r, lines, counted)
+	}))
+	t.Cleanup(srv.Close)
+	cfg := verifyConfig(t, srv.URL)
+	cfg.Evidence.Window.Duration = time.Hour
+	_, _, gaps := cfg.evidence(context.Background(), now, []string{"checkout"}, &Report{})
+	for _, g := range gaps {
+		if g.Key == "querylog-silent" && !g.Outage && strings.Contains(g.Reason, "what the shipper puts before each line") {
+			return
+		}
+	}
+	t.Errorf("gaps %+v", gaps)
+}
+
+// Nor does acknowledging a query log that cannot be read cover one that was read in part: Loki counts lines
+// next to a silence that it does not answer with.
+func TestAnAcknowledgedReadWithLinesLeftOutFailsTheCheck(t *testing.T) {
+	now := time.Now()
+	from := now.Add(-23 * time.Hour)
+	first, middle, rest := queriesEvery(from, from.Add(time.Hour), 10*time.Minute), queriesEvery(from.Add(time.Hour), from.Add(4*time.Hour), 10*time.Minute), queriesEvery(from.Add(12*time.Hour), now, 10*time.Minute)
+	read, counted := slices.Concat(first, rest), slices.Concat(first, middle, rest)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/loki/api/v1/query_range" {
+			http.Error(w, "no rule groups found", http.StatusNotFound)
+			return
+		}
+		answerRange(w, r, read, counted)
+	}))
+	t.Cleanup(srv.Close)
+	for _, acknowledged := range []bool{false, true} {
+		c := verifyConfig(t, srv.URL)
+		c.Evidence.Window.Duration = 23 * time.Hour
+		if acknowledged {
+			c.Policy.Acknowledge = append(c.Policy.Acknowledge, "querylog-unreadable")
+		}
+		res, err := Verify(context.Background(), c, rulesFor(t, c, enforced("r-beat", "checkout", `\AINFO heartbeat ok\z`)), now, VerifyOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Unchecked) != 1 || !strings.Contains(res.Unchecked[0], "Loki counts lines from") || strings.Contains(res.Unchecked[0], "policy.acknowledge does not cover") != acknowledged {
+			t.Errorf("acknowledged %v: unchecked %q", acknowledged, res.Unchecked)
 		}
 	}
 }
