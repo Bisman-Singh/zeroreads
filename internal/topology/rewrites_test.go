@@ -7,7 +7,7 @@ import (
 )
 
 // A transform or filter after the enforcement point that can change the text makes Loki store other
-// lines than the ones the rules match there. Found by the bug hunt: nothing reported it.
+// lines than the ones the rules match there, so each one is reported.
 func TestRewritesAfterTheEnforcementPoint(t *testing.T) {
 	v, err := LoadVector([]byte(`
 sources: {in: {type: stdin}}
@@ -71,7 +71,7 @@ func mustVector(t *testing.T, conf string) *VectorConfig {
 
 // A Collector processor after the enforcement point, in its pipeline or one the records reach through
 // a connector, can change the body or the attribute the rules are scoped by, unless it is one known
-// not to. Found by the 0.1.3 checks: none was reported.
+// not to. Each such processor is reported.
 func TestCollectorRewritesAfterTheEnforcementPoint(t *testing.T) {
 	c, err := Load([]byte(`
 receivers: {otlp: {protocols: {grpc: {}}}}
@@ -114,5 +114,90 @@ service:
 	}
 	if _, err := c.Rewrites("logs", 9, "service.name"); err == nil {
 		t.Fatal("a processor index outside the pipeline was accepted")
+	}
+}
+
+// The Collector expands ${...} in every string value, so a resource action key or a
+// resourcedetection override written with one can be the scope attribute or true when it runs.
+func TestCollectorProviderSyntaxMayRewrite(t *testing.T) {
+	c, err := Load([]byte(`
+receivers: {otlp: {protocols: {http: {}}}}
+processors:
+  batch: {}
+  resource/env: {attributes: [{key: "${env:K}", action: upsert, value: other}]}
+  resource/escaped: {attributes: [{key: "$${env:K}", action: upsert, value: other}]}
+  resource/team: {attributes: [{key: team, action: upsert, value: pay}]}
+  resourcedetection/env: {detectors: [env], override: "${env:O}"}
+  resourcedetection/string: {detectors: [env], override: "false"}
+  resourcedetection/keep: {detectors: [env], override: false}
+exporters: {otlp_http/loki: {endpoint: http://loki/otlp}}
+service:
+  pipelines:
+    logs:
+      receivers: [otlp]
+      processors: [batch, resource/env, resource/escaped, resource/team, resourcedetection/env, resourcedetection/string, resourcedetection/keep]
+      exporters: [otlp_http/loki]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.Rewrites("logs", 0, "service.name")
+	want := []string{"resource/env", "resource/escaped", "resourcedetection/env", "resourcedetection/string"}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v %v, want %v", got, err, want)
+	}
+}
+
+// Pass-through means a record leaves as it entered or not at all: neither its text nor its scope
+// changes. Each runtime's filters that only drop pass; a step that adds a field does not.
+func TestPassThroughOnlyDropsOrChecks(t *testing.T) {
+	c, err := Load([]byte(`
+receivers: {otlp: {protocols: {grpc: {}}}}
+processors:
+  transform/prep: {}
+  filter/debug: {logs: {log_record: ['severity_number < SEVERITY_NUMBER_INFO']}}
+  batch: {}
+exporters: {otlp_http/loki: {endpoint: http://loki}}
+service:
+  pipelines:
+    logs: {receivers: [otlp], processors: [transform/prep, filter/debug, batch], exporters: [otlp_http/loki]}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := c.Rewrites("logs", 0, "service.name"); err != nil || len(got) != 0 {
+		t.Errorf("collector filter: %v %v, want none", got, err)
+	}
+	v := mustVector(t, `
+sources: {in: {type: stdin}}
+transforms:
+  prep: {type: remap, inputs: [in], source: ""}
+  only: {type: filter, inputs: [prep], condition: "true"}
+  rated: {type: sample, inputs: [only], rate: 10}
+  named: {type: sample, inputs: [only], rate: 10, sample_rate_key: "${KEY}"}
+  plain: {type: sample, inputs: [only], rate: 10, sample_rate_key: ""}
+sinks: {loki: {type: loki, inputs: [rated, named, plain]}}
+`)
+	if got, err := v.VectorRewrites("prep"); err != nil || !reflect.DeepEqual(got, []string{"named", "rated"}) {
+		t.Errorf("vector: %v %v, want the samples that add a sample rate field", got, err)
+	}
+	f, err := LoadFluentBit([]byte(`
+pipeline:
+  filters:
+    - {name: modify, alias: prep, match: app}
+    - {name: grep, alias: only, match: app, regex: "log x"}
+    - {name: expect, alias: warns, match: app, key_exists: msg}
+    - {name: expect, alias: exits, match: app, key_exists: msg, action: Exit}
+    - {name: expect, alias: marks, match: app, key_exists: msg, action: result_key}
+    - {name: expect, alias: shouts, match: app, key_exists: msg, Action: RESULT_KEY}
+    - {name: expect, alias: env, match: app, key_exists: msg, action: "${ACTION}"}
+  outputs:
+    - {name: loki, alias: loki, match: app}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.FluentBitRewrites("app", "prep"); err != nil || !reflect.DeepEqual(got, []string{"env", "marks", "shouts"}) {
+		t.Errorf("fluent bit: %v %v, want the expect filters that add a result key", got, err)
 	}
 }

@@ -231,6 +231,8 @@ func (t VectorTarget) tagProgram(rules []Rule, mode Mode) (string, error) {
 	tag.WriteString("zeroreads_severe = is_integer(.severity_number) && int!(.severity_number) >= 13\n")
 	for _, p := range t.severityPaths() {
 		fmt.Fprintf(&tag, "if is_string(%s) && match(string!(%s), r'%s') { zeroreads_severe = true }\n", p, p, severe)
+		// A numeric level, such as pino's 50, is checked as its decimal text.
+		fmt.Fprintf(&tag, "if (is_integer(%s) || is_float(%s)) && match(to_string!(%s), r'%s') { zeroreads_severe = true }\n", p, p, p, severe)
 	}
 	tag.WriteString("if !zeroreads_severe {\n")
 	for i, r := range rules {

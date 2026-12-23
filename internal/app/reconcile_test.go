@@ -66,7 +66,7 @@ func TestReconcileStatuses(t *testing.T) {
 		mk("r-sample-ok", `\Asample-ok\z`, "sample", 30),
 		mk("r-sample-bad", `\Asample-bad\z`, "sample", 30),
 		mk("r-quiet", `\Aquiet\z`, "sample", 30),
-		// Found by the v1 audit: no case matched rollup, so every rollup rule passed unchecked.
+		// Rollup rules are checked like the others; none passes unchecked.
 		mk("r-roll-ok", `\Aroll-ok\z`, "rollup", 0),
 		mk("r-roll-raw", `\Aroll-raw\z`, "rollup", 0),
 		mk("r-roll-lost", `\Aroll-lost\z`, "rollup", 0),

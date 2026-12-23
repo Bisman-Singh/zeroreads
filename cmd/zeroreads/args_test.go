@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,7 +18,7 @@ import (
 )
 
 // "-apply false" reads as "do not apply", but Go's flag package takes -apply as true and stops at
-// "false". Found by the bug hunt: the dashboard was written.
+// "false". Such a command is refused, and the dashboard is not written.
 func TestApplyFalseIsRefused(t *testing.T) {
 	writes := 0
 	old, nw := `sum(count_over_time({service_name="a"}[1m]))`, `sum(count_over_time({service_name="a"} |= "x" [1m]))`
@@ -56,7 +57,7 @@ func TestLeftoverArgumentsAreRefused(t *testing.T) {
 	two := func(_ int, err error) error { return err }
 	for name, err := range map[string]error{
 		"analyze":   runAnalyze(ctx, []string{"-c", "missing.yaml", "extra"}),
-		"emit":      runEmit([]string{"-c", "missing.yaml", "-rules", "r.json", "extra"}),
+		"emit":      runEmit([]string{"-c", "missing.yaml", "-rules", "r.json", "extra"}, io.Discard),
 		"verify":    two(runVerify(ctx, []string{"-c", "missing.yaml", "-rules", "r.json", "-drift", "false", "-deployed", deployed})),
 		"rewrite":   two(runRewrite(ctx, []string{"-c", "missing.yaml", "-rules", "r.json", "-apply", "false"})),
 		"reconcile": two(runReconcile(ctx, []string{"-c", "missing.yaml", "-rules", "r.json", "-before", "a,b", "-after", "c,d", "extra"})),

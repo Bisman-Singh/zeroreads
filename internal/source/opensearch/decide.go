@@ -381,7 +381,8 @@ func (c *Client) VerifyScope(ctx context.Context, s Scope) (Scope, []Gap, []stri
 		all, err2 := count("*,.*", q)
 		switch {
 		case err1 != nil || err2 != nil:
-			gaps = append(gaps, Gap{Key: "opensearch-scope-unverified", Origin: origin, Reason: fmt.Sprintf("the service's documents could not be counted: %v %v", err1, err2),
+			why := "the service's documents could not be counted: %v %v"
+			gaps = append(gaps, Gap{Key: "opensearch-scope-unverified", Origin: origin, Reason: fmt.Sprintf(why, err1, err2), Quiet: fetch.Quietf(why, err1, err2),
 				Outage: fetch.Unanswered(err1) || fetch.Unanswered(err2)})
 		case inScope == 0:
 			gaps = append(gaps, Gap{Key: "opensearch-scope-empty", Origin: origin,

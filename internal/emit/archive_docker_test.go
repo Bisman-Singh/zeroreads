@@ -279,8 +279,8 @@ func collectorTimes(t *testing.T, path string) map[int64]string {
 	return out
 }
 
-// The real Collector starts with what emit writes when no rule acts. Found on the demo run: the
-// empty measurement connector emit used to write made the Collector refuse its configuration.
+// The real Collector starts with what emit writes when no rule acts; an empty measurement connector
+// would make it refuse its configuration.
 func TestCollectorStartsWithNoRules(t *testing.T) {
 	dir := t.TempDir()
 	for _, mode := range []Mode{Shadow, Enforce} {

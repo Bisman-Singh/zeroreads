@@ -3,6 +3,7 @@
 package analyze
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -76,10 +77,15 @@ type ScopedReader struct {
 // Gap is missing evidence.
 type Gap struct {
 	Source, Origin, Reason string
+	// Quiet is Reason without what a source answered, which can quote stored queries and log lines,
+	// for output that shows neither; "" when Reason quotes none of it.
+	Quiet string `json:"-"`
 	// Key identifies the kind of gap so a policy can acknowledge it deliberately.
 	Key string
-	// Outage means the source could not be read at all: nothing is known about its readers, which
-	// blocks a new rule, while for an enforced one it is a check that failed, not a reason to revert.
+	// Outage means a request for the evidence, a whole source or one object, brought nothing back or
+	// only part of an answer, so its readers were not looked at. That blocks a new rule; for an
+	// enforced one it is a check that failed, not a reason to revert. An answer that came and could
+	// not be read is no outage: it may hold a reader.
 	Outage bool `json:",omitempty"`
 }
 
@@ -106,11 +112,11 @@ var severe = regexp.MustCompile(emit.SeverePattern)
 // above in any common spelling, or a klog or Telegraf level prefix. Plain-text levels come as words
 // such as WARNING, SEVERE and CRITICAL; as short tokens: WRN ERR FTL PNC from zerolog and Serilog,
 // ERRO FATA PANI from logrus, EROR CRIT from log15, DPANIC from zap, fail and crit from .NET; or as a
-// prefix letter: klog and glog W1221 10:02:11, Telegraf W! and E!. Every line
-// emit.SevereLinePattern matches also matches it, so the runtime guard never stops a rule decided
-// with it.
+// prefix letter: klog and glog W1221 10:02:11, Telegraf W! and E!. A JSON body's numeric level counts
+// too, as emit.SevereJSONLevel reads it. Every line emit.SevereLinePattern matches also matches it, so
+// the runtime guard never stops a rule decided with it.
 const DefaultErrorPattern = `(?i)(?:\b|_)(?:err|error|errors|eror|erro|warn|warning|wrn|fatal|fata|ftl|crit|critical|panic|pani|pnc|dpanic|severe|exception|fail|failed|failure|denied|refused|timeout|timed out|unavailable|declined|emerg|emergency|alert)(?:\b|_)` +
-	`|\b[wef]\d{4} \d\d:\d\d:\d\d|\b[we]! `
+	`|\b[wef]\d{4} \d\d:\d\d:\d\d|\b[we]! |` + emit.SevereJSONLevel
 
 // DefaultPolicy keeps every line recoverable as a count and never drops outright.
 func DefaultPolicy() Policy {
@@ -140,6 +146,9 @@ type Recommendation struct {
 	Keep      int    // percent kept for sample
 	Readers   []Reader
 	Blockers  []string
+	// Dated is the fixed date the language holds, or "": a rule that matches only lines of one date
+	// stops matching once it has passed, so its volume does not recur.
+	Dated string
 	// Rewrites must be applied for a rollup to keep every reader's numbers.
 	Rewrites []Rewrite
 	// RemovedBytesPerDay is the measured bytes/day this action removes (0 for none). For dedupe it is
@@ -150,13 +159,19 @@ type Recommendation struct {
 
 // Decide produces one recommendation per candidate.
 func Decide(cands []Candidate, queries []UsageQuery, scoped []ScopedReader, gaps []Gap, pol Policy) ([]Recommendation, error) {
+	return DecideContext(context.Background(), cands, queries, scoped, gaps, pol)
+}
+
+// DecideContext is Decide that stops deciding readers once ctx ends: every query not decided by
+// then counts as reading the candidate's lines.
+func DecideContext(ctx context.Context, cands []Candidate, queries []UsageQuery, scoped []ScopedReader, gaps []Gap, pol Policy) ([]Recommendation, error) {
 	d, err := newDecision(cands, queries, scoped, gaps, pol)
 	if err != nil {
 		return nil, err
 	}
 	var out []Recommendation
 	for _, c := range cands {
-		rec, err := d.recommend(c)
+		rec, err := d.recommend(ctx, c)
 		if err != nil {
 			return nil, err
 		}
@@ -183,6 +198,7 @@ type decision struct {
 	scoped       []ScopedReader
 	rollup       bool              // the policy allows rollup
 	languages    map[string]string // every candidate's language, by rule ID
+	verdicts     usage.Memo
 }
 
 // parsedQuery is a usage query parsed once. One that does not parse (err) reads everything and
@@ -237,14 +253,14 @@ func newDecision(cands []Candidate, queries []UsageQuery, scoped []ScopedReader,
 
 // recommend decides one candidate: who reads its lines, what blocks it, and the least lossy action
 // the policy allows.
-func (d *decision) recommend(c Candidate) (Recommendation, error) {
+func (d *decision) recommend(ctx context.Context, c Candidate) (Recommendation, error) {
 	rec := Recommendation{ID: c.ID(), Candidate: c, Action: "none"}
 	lang, err := automaton.Compile(c.Language)
 	if err != nil {
 		return rec, fmt.Errorf("analyze: %s: language: %w", rec.ID, err)
 	}
 	rollupAllowed := d.rollup && !c.Structured
-	rec.Readers = d.readers(rec.ID, c, lang, rollupAllowed)
+	rec.Readers = d.readers(ctx, rec.ID, c, lang, rollupAllowed)
 	rollupOK := rollupAllowed && len(rec.Readers) > 0
 	if !coverExecutions(rec.Readers) {
 		rollupOK = false
@@ -275,7 +291,7 @@ func (d *decision) recommend(c Candidate) (Recommendation, error) {
 }
 
 // readers are the queries that read the candidate's lines, each with its first reading selection.
-func (d *decision) readers(id string, c Candidate, lang *automaton.Pattern, rollupAllowed bool) []Reader {
+func (d *decision) readers(ctx context.Context, id string, c Candidate, lang *automaton.Pattern, rollupAllowed bool) []Reader {
 	rule := usage.Rule{ID: id, Scope: c.Scope, Language: lang, Structured: c.Structured}
 	var out []Reader
 	for _, p := range d.queries {
@@ -297,7 +313,7 @@ func (d *decision) readers(id string, c Candidate, lang *automaton.Pattern, roll
 				compensated = true
 				continue
 			}
-			if v := usage.Evaluate(sel, rule); v.Used && (chosen == nil || len(chosen.Widened) > 0 && len(v.Widened) == 0) {
+			if v := d.verdicts.Evaluate(ctx, sel, rule); v.Used && (chosen == nil || len(chosen.Widened) > 0 && len(v.Widened) == 0) {
 				if first == nil {
 					first = &v
 				}
@@ -314,8 +330,8 @@ func (d *decision) readers(id string, c Candidate, lang *automaton.Pattern, roll
 		if chosen != nil {
 			// Counting comes from the first reading selection, as the decision has always used it.
 			rd := Reader{Source: p.Source, Origin: p.Origin, Expr: p.Expr, Counting: first.Counting, Witness: chosen.Witness, Reason: chosen.Reason, Widened: chosen.Widened}
-			if rollupAllowed {
-				rd.Rewrite = rewriteFor(p.UsageQuery, id, c)
+			if rollupAllowed && ctx.Err() == nil {
+				rd.Rewrite = rewriteFor(p.UsageQuery, id, c) // past the deadline, no rewrite is proven: the reader blocks the rollup
 			}
 			out = append(out, rd)
 		}

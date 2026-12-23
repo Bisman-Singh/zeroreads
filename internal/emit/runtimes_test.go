@@ -1,6 +1,7 @@
 package emit
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -241,5 +242,23 @@ func TestFluentBitFindsCapitalisedAlias(t *testing.T) {
 	}
 	if i, j := strings.Index(string(out), "Alias: prep"), strings.Index(string(out), "zeroreads_tag_"); i < 0 || j < i {
 		t.Fatalf("rules are not wired after the capitalised alias:\n%s", out)
+	}
+}
+
+// Fluent Bit reads Pipeline and Filters as pipeline and filters, so the rules go into that list,
+// after the alias, and not into a second pipeline section.
+func TestFluentBitFindsCapitalisedSections(t *testing.T) {
+	cfg := strings.NewReplacer("pipeline:", "Pipeline:", "filters:", "Filters:", "outputs:", "OUTPUTS:").Replace(fluentBitUnit)
+	out, err := FluentBit([][]byte{[]byte(cfg)}, fbTarget(), fbRules(), Shadow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]map[string][]map[string]any
+	if err := yaml.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	filters := got["pipeline"]["filters"]
+	if len(got) != 1 || len(got["pipeline"]) != 3 || len(filters) < 2 || filters[0]["alias"] != "prep" || !strings.HasPrefix(fmt.Sprint(filters[1]["alias"]), "zeroreads_") {
+		t.Fatalf("rules are not wired after prep in the one pipeline:\n%s", out)
 	}
 }

@@ -264,10 +264,14 @@ func TestVectorSeverityGuard(t *testing.T) {
 		{map[string]any{"level": "ERROR"}, "checkout", false},
 		{map[string]any{"severity": " warning"}, "checkout", false},
 		{map[string]any{"level": "info"}, "checkout", true},
-		{map[string]any{"level": 50}, "checkout", true},
+		{map[string]any{"level": 50}, "checkout", false},
+		{map[string]any{"level": 30}, "checkout", true},
+		{map[string]any{"level": 40.5}, "checkout", false},
 		{map[string]any{"severity_number": 13}, "checkout", false},
 		{map[string]any{"severity_number": 9}, "checkout", true},
 		{map[string]any{"body_level": "fatal"}, "orders", false},
+		{map[string]any{"body_level": 60}, "orders", false},
+		{map[string]any{"body_level": 20}, "orders", true},
 		{map[string]any{}, "orders", true},
 	}
 	var in strings.Builder
@@ -315,7 +319,7 @@ func TestVectorSeverityGuard(t *testing.T) {
 
 // Service names come from the logs. VRL reads {{ }} in a string as a template, and Vector can expand
 // $NAME and ${NAME} anywhere in its configuration: with interpolation on or off (the default), the
-// rule must match exactly the service it names. Found by the v1 audit.
+// rule must match exactly the service it names.
 func TestVectorWritesValuesLiterally(t *testing.T) {
 	svc := "svc${SECRET}$HOME{{ x }}caf\u00e9\"\\"
 	rules := []Rule{{ID: "r-dollar", ScopeAttr: "service.name", ScopeValue: svc, Language: `\Acost \$HOME ok\z`, Action: "drop"}}

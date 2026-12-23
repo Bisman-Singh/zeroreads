@@ -422,8 +422,8 @@ func TestQueryLogFoldsLegsOfFrontendQueries(t *testing.T) {
 }
 
 // Only the ruler's own "no rule groups found" means no rules. A 404 from anything that does not
-// route the ruler API (Loki 3.7.8 answers "404 page not found") leaves the rules unknown. Found by
-// the v1 audit: every 404 read as "no rules", so the ruler's alerts went unseen with no gap.
+// route the ruler API (Loki 3.7.8 answers "404 page not found") leaves the rules unknown, so the
+// ruler's alerts are never taken as absent without a gap.
 func TestRulesOnlyTrustTheRulersOwn404(t *testing.T) {
 	for body, empty := range map[string]bool{"no rule groups found\n": true, "404 page not found\n": false, "": false} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -442,9 +442,8 @@ func TestRulesOnlyTrustTheRulersOwn404(t *testing.T) {
 }
 
 // A querier line is folded into a frontend query only when the frontend query reads everything it
-// reads. Found by the v1 audit: {a="b"} |= "x" appears, token for token, inside
-// {a="b"} |= "x" |= "y", so it was folded into it and disappeared as a reader, although it reads
-// lines without "y".
+// reads. {a="b"} |= "x" appears, token for token, inside {a="b"} |= "x" |= "y", but it reads lines
+// without "y", so it is not folded into it and stays a reader.
 func TestQueryLogKeepsQueriesThatReadMoreThanTheirHost(t *testing.T) {
 	now := time.Now().Add(-10 * time.Minute)
 	at := func(d time.Duration) int64 { return now.Add(d).UnixNano() }
@@ -477,7 +476,7 @@ func TestQueryLogKeepsQueriesThatReadMoreThanTheirHost(t *testing.T) {
 }
 
 // A proxy or cache that answers with lines outside the requested range must not send the paging
-// cursor backwards. Found by the v1 audit: nothing checked, and such a page repeated forever.
+// cursor backwards, or such a page repeats forever.
 func TestEachRefusesLinesOutsideTheRange(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var vals [][2]string
@@ -503,8 +502,8 @@ func TestEachRefusesLinesOutsideTheRange(t *testing.T) {
 	}
 }
 
-// One transient failure must not turn a multi-day query-log read into a gap. Found by the v1 audit:
-// a single 503 failed the whole read.
+// One transient failure must not turn a multi-day query-log read into a gap: a single 503 is retried
+// and the read goes on.
 func TestTransientFailuresAreRetried(t *testing.T) {
 	calls := 0
 	lines := []fakeLine{{"a", 10, "x"}, {"a", 20, "y"}}
@@ -534,7 +533,6 @@ func TestTransientFailuresAreRetried(t *testing.T) {
 }
 
 // A live tail over TLS uses the HTTP client's TLS settings (its CA), and stops when the context does.
-// Found by the v1 audit: the dial ignored both.
 func TestOpenTailOverTLS(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Scope-OrgID") != "t1" || r.Header.Get("Upgrade") != "websocket" {
@@ -662,8 +660,8 @@ func wantExactly(t *testing.T, got []Entry, lines []fakeLine) {
 	}
 }
 
-// Found by the 0.1.2 reviews: pages of 5,000 lines are larger than Loki's default gRPC limit once
-// lines average about 840 bytes, and every such read failed.
+// Pages of 5,000 lines are larger than Loki's default gRPC limit once lines average about 840 bytes,
+// so pages are sized to fit it and such reads succeed.
 func TestPagesFitLokisMessageLimit(t *testing.T) {
 	lines := longLines()
 	srv, asked := limitedLoki(t, lines, grpcLimit, exhausted)
@@ -740,9 +738,9 @@ func TestQueryLogFitsLokisMessageLimit(t *testing.T) {
 	}
 }
 
-// Found by the 0.1.2 reviews: after a handful of runs, 4.5 of the 4.7 MB a query-log read brought
-// back were the analyzer's own queries. Loki drops them now; the fake does what the filter does. Only
-// single lines of them are read: the oldest, and the one on each side of a silence.
+// The analyzer's own queries stay out of the read's pages: after a handful of runs most of what a
+// query-log read brings back can be its own. Their own read takes them, in pages too, and lines that
+// show the log was written are read one at a time, around a silence.
 func TestQueryLogLeavesOwnQueriesInLoki(t *testing.T) {
 	base := time.Now().Add(-time.Hour).UnixNano()
 	line := func(tags, query string) string {
@@ -760,44 +758,15 @@ func TestQueryLogLeavesOwnQueriesInLoki(t *testing.T) {
 		{"loki", base + 12, line(" source=zeroreads source=grafana", `{service_name="checkout"} |= "c"`)},
 		{"loki", base + 13, `level=info msg="starting to tail logs" selectors="{service_name=\"checkout\"}" source=zeroreads`},
 	}
-	all := append(slices.Clone(own), other...)
-	served, single := map[string]int{}, map[string]int{} // lines served in pages, and by one-line reads
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		lines, kind := all, "unfiltered"
-		switch q := r.URL.Query().Get("query"); {
-		case strings.Contains(q, `zeroreads_source!="zeroreads"`):
-			lines, kind = other, "other"
-		case strings.Contains(q, `zeroreads_source="zeroreads"`):
-			lines, kind = own, "own"
-		}
-		inner := fakeLoki(t, lines, new(int))
-		defer inner.Close()
-		req, _ := http.NewRequest(http.MethodGet, inner.URL+r.URL.RequestURI(), nil)
-		req.Header = r.Header
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(resp.Body)
-		n := strings.Count(string(body), "caller=metrics.go") + strings.Count(string(body), "starting to tail")
-		if r.URL.Query().Get("limit") == "1" {
-			single[kind] += n
-		} else {
-			served[kind] += n
-		}
-		w.Write(body)
-	}))
-	defer srv.Close()
+	srv, served := queryLogFake(t, `{s="loki"}`, append(slices.Clone(own), other...))
 	res, err := (&QueryLog{Logs: &Client{Base: srv.URL}, Selector: `{s="loki"}`}).Read(context.Background(), time.Unix(0, base-1), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Lines != len(other) || served["unfiltered"]+single["unfiltered"] > 0 || served["other"] != len(other) || single["other"] > 1 ||
-		served["own"]+single["own"] > 3 {
-		t.Fatalf("read %d lines, served %v in pages and %v alone; want pages of only the %d that are not the analyzer's own, "+
-			"its oldest own line and the line before the silence at the end", res.Lines, served, single, len(other))
+	if res.Lines != len(other) || served.paged["notOwn"] != len(other) || served.paged["own"] != len(own) ||
+		served.paged["evidence"]+served.singles["evidence"]+served.singles["notOwn"]+served.singles["own"]+served.paged["live"] > 0 || served.singles["live"] == 0 {
+		t.Fatalf("read %d lines, served %v in pages and %v alone; want pages of the %d that are not the analyzer's own, "+
+			"pages of its %d own, and single lines around the silence at the end", res.Lines, served.paged, served.singles, len(other), len(own))
 	}
 	if len(res.Queries) != 5 || res.Tails != 1 {
 		t.Fatalf("want 4 queries and a tail as readers, got tails %d, queries %+v", res.Tails, res.Queries)
@@ -807,22 +776,21 @@ func TestQueryLogLeavesOwnQueriesInLoki(t *testing.T) {
 	}
 }
 
-// filteredLoki serves own and other lines as Loki does through the read's two filters, and every
-// line to anything else: the counts the silences are found from.
+// filteredLoki is a queryLogFake of own and other lines on {s="loki"}. Each own line must be one the
+// own filter keeps, and each other line one it leaves out.
 func filteredLoki(t *testing.T, own, other []fakeLine) *httptest.Server {
 	t.Helper()
-	all := append(slices.Clone(own), other...)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		lines := all
-		switch q := r.URL.Query().Get("query"); {
-		case strings.Contains(q, `zeroreads_source!="zeroreads"`):
-			lines = other
-		case strings.Contains(q, `zeroreads_source="zeroreads"`):
-			lines = own
+	for _, l := range own {
+		if !filters["own"](l.line) {
+			t.Fatalf("not an own line: %s", l.line)
 		}
-		fakeLokiHandler(t, lines, new(int))(w, r)
-	}))
-	t.Cleanup(srv.Close)
+	}
+	for _, l := range other {
+		if filters["own"](l.line) {
+			t.Fatalf("an own line: %s", l.line)
+		}
+	}
+	srv, _ := queryLogFake(t, `{s="loki"}`, append(slices.Clone(own), other...))
 	return srv
 }
 

@@ -70,7 +70,7 @@ func verifyAgainstOneDashboard(t *testing.T, show bool) *VerifyResult {
 
 // verify's output goes to CI logs and step summaries, which may be public, so the queries it names
 // and the lines it quotes are left out unless the config asks for them; the reason still says which
-// reader it is and where. Found by the security review: users' queries and stored lines were printed.
+// reader it is and where.
 func TestVerifyLeavesOutQueriesAndLines(t *testing.T) {
 	res := verifyAgainstOneDashboard(t, false)
 	reason, summary := res.Violations[0].Reasons[0], StepSummary(res, 1)
@@ -91,5 +91,40 @@ func TestVerifyLeavesOutQueriesAndLines(t *testing.T) {
 	drift[0].Examples = []string{"a stored line"}
 	if shown.drift(drift); len(drift[0].Examples) != 1 || shown.hidden {
 		t.Fatalf("drift examples shown: %+v", drift)
+	}
+}
+
+// A kept rule's template, language and rewrites are log lines and query text, and so is a drift
+// template, so the result verify prints and writes with -json names kept rules by ID unless the
+// config shows text. The rules file to deploy stays whole.
+func TestVerifyResultShownLeavesOutRuleText(t *testing.T) {
+	c, rf := verifySetup(t, queryLogLoki(t, `{service_name="checkout"} |= "heartbeat"`).URL, down(t).URL, false)
+	rf.Rules[1].Template = "cache refresh done for user alice"
+	rf.Rules[1].Rewrites = []analyze.Rewrite{{Old: `count_over_time({service_name="checkout"} |= "alice" [5m])`}}
+	res, err := Verify(context.Background(), c, rf, time.Now(), VerifyOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Violations) != 1 || len(res.Keep.Rules) != 1 {
+		t.Fatalf("violations %+v, keep %d", res.Violations, len(res.Keep.Rules))
+	}
+	res.Drift = []RuleDrift{{RuleID: "cache", Template: "cache refresh done for user alice", Status: "stable"}}
+	hidden, err := json.Marshal(res.Shown(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(hidden); strings.Contains(s, "alice") || strings.Contains(s, "cache refresh done") || !strings.Contains(s, `"keep_ids":["cache"]`) ||
+		!strings.Contains(s, `"text_hidden":true`) {
+		t.Fatalf("shown with text hidden: %s", s)
+	}
+	if res.Keep == nil || res.Keep.Rules[0].Template == "" || res.Drift[0].Template == "" {
+		t.Fatal("the result itself must stay whole for -o FILE")
+	}
+	shown, err := json.Marshal(res.Shown(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(shown); !strings.Contains(s, "cache refresh done for user alice") || strings.Contains(s, "keep_ids") {
+		t.Fatalf("shown with text: %s", s)
 	}
 }

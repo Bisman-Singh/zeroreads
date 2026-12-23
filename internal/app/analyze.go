@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Bisman-Singh/zeroreads/internal/analyze"
+	"github.com/Bisman-Singh/zeroreads/internal/fetch"
 	"github.com/Bisman-Singh/zeroreads/internal/logql"
 	"github.com/Bisman-Singh/zeroreads/internal/pricing"
 	"github.com/Bisman-Singh/zeroreads/internal/rule"
@@ -40,6 +41,9 @@ type Report struct {
 	RemovedPerDay   float64                  `json:"removed_bytes_per_day"`
 	// MonthlyCost is the saving per month at the operator's prices, 0 when none were given.
 	MonthlyCost float64 `json:"monthly_cost"`
+	// DatedPerDay is what the acting rules with a fixed date removed per day while their lines were
+	// written. It does not recur, so RemovedPerDay and MonthlyCost leave it out.
+	DatedPerDay float64 `json:"dated_bytes_per_day"`
 	// Readers says how many readers were decided exactly and what was assumed for the others.
 	Readers ReaderSummary `json:"readers"`
 }
@@ -124,6 +128,8 @@ func (c *Config) volumeQuery(fn, service, field, language string, window time.Du
 
 // Analyze gathers every piece of evidence and decides.
 func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
+	decisions, cancel := c.decisions(ctx, time.Now())
+	defer cancel()
 	rep := &Report{GeneratedAt: now.UTC(), Window: c.Discovery.Window.String(), EvidenceWindow: c.Evidence.Window.String()}
 	v, err := templating.DrainVersion()
 	if err != nil {
@@ -169,10 +175,7 @@ func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
 	rep.Gaps = gaps
 
 	pol := analyze.Policy{Actions: c.Policy.Actions, SamplePercent: c.Policy.SamplePercent, Acknowledged: c.Policy.Acknowledge,
-		Exempt: c.Policy.Exempt, ErrorPattern: c.Policy.ErrorPattern, MinDailyBytes: c.Policy.MinDailyBytes}
-	if pol.ErrorPattern == "" {
-		pol.ErrorPattern = analyze.DefaultErrorPattern
-	}
+		Exempt: c.Policy.Exempt, ErrorPattern: c.errorPattern(), MinDailyBytes: c.Policy.MinDailyBytes}
 	if c.Runtime != "collector" {
 		var acts []string
 		for _, a := range pol.Actions {
@@ -191,7 +194,10 @@ func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
 		}
 		pol.Actions = acts
 	}
-	recs, err := analyze.Decide(cands, queries, scoped, gaps, pol)
+	recs, err := analyze.DecideContext(decisions, cands, queries, scoped, gaps, pol)
+	if err == nil {
+		err = c.decided(ctx, decisions, rep)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -201,8 +207,20 @@ func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
 	rep.Recommendations = recs
 	rep.Readers = summarizeReaders(recs)
 	rep.Pricing = pricing.Price{PerGB: c.Pricing.PerGB, PerMillionLines: c.Pricing.PerMillionLines, Currency: c.Pricing.Currency}
-	for _, r := range recs {
+	rep.total(now)
+	return rep, nil
+}
+
+// total adds up what the acting rules remove per day and month. A rule whose language holds a fixed
+// date is marked and counted apart, since the lines it matches are not written again.
+func (rep *Report) total(now time.Time) {
+	for i := range rep.Recommendations {
+		r := &rep.Recommendations[i]
 		if r.Action == "none" {
+			continue
+		}
+		if r.Dated = rule.Dated(r.Candidate.Language, now); r.Dated != "" {
+			rep.DatedPerDay += r.RemovedBytesPerDay
 			continue
 		}
 		rep.RemovedPerDay += r.RemovedBytesPerDay
@@ -213,12 +231,7 @@ func Analyze(ctx context.Context, c *Config, now time.Time) (*Report, error) {
 		}
 		rep.MonthlyCost += rep.Pricing.Monthly(r.RemovedBytesPerDay, linesPerDay*frac)
 	}
-	return rep, nil
 }
-
-// readPage is the page size for reading lines: Loki refuses larger pages by default
-// (limits_config.max_entries_limit_per_query).
-const readPage = 5000
 
 // subWindows is how many pieces a slice's share is read from, so a burst at the start of a slice
 // cannot take its whole share.
@@ -246,7 +259,7 @@ func (c *Config) sample(ctx context.Context, lc *loki.Client, svc string, start,
 		}
 		share := max(int(float64(c.Discovery.SampleLinesPerService)*float64(counts[i])/float64(total)), 1)
 		if share >= counts[i] {
-			all, err := lc.QueryRange(ctx, c.selector(svc), w.Start, w.End, readPage)
+			all, err := lc.QueryRange(ctx, c.selector(svc), w.Start, w.End, loki.MaxLines)
 			if err != nil {
 				return nil, err
 			}
@@ -367,7 +380,8 @@ func (c *Config) templatedTexts(entries []loki.Entry, field string) templatedLin
 }
 
 // levelOf reads a line's level from Loki's labels and structured metadata (dots become underscores
-// there) and, for structured records, from the record's own fields.
+// there) and, for structured records, from the record's own fields, where a number such as pino's 50
+// is read as its decimal text.
 func (c *Config) levelOf(e loki.Entry, record map[string]any) string {
 	for _, k := range c.Scope.SeverityKeys {
 		if v := e.Labels[k]; v != "" {
@@ -376,8 +390,13 @@ func (c *Config) levelOf(e loki.Entry, record map[string]any) string {
 		if v := e.Labels[strings.ReplaceAll(k, ".", "_")]; v != "" {
 			return v
 		}
-		if v, ok := record[k].(string); ok && v != "" {
-			return v
+		switch v := record[k].(type) {
+		case string:
+			if v != "" {
+				return v
+			}
+		case float64:
+			return strconv.FormatFloat(v, 'f', -1, 64)
 		}
 	}
 	return ""
@@ -426,7 +445,7 @@ func (c *Config) candidate(ctx context.Context, m measure, tpl string, samples, 
 	opt := rule.DefaultOptions()
 	opt.MinSamples = c.Discovery.MinSamples
 	lang, err := rule.Infer(tpl, masks, samples, opt)
-	if errors.Is(err, rule.ErrTooFewSamples) {
+	if errors.Is(err, rule.ErrTooFewSamples) || errors.Is(err, rule.ErrTooLarge) {
 		return analyze.Candidate{}, &Skipped{Service: m.svc, Template: tpl, Samples: len(samples), Reason: err.Error()}, nil
 	}
 	if err != nil {
@@ -647,6 +666,18 @@ func withoutRulerExecutions(qs []analyze.UsageQuery, rep *Report) []analyze.Usag
 	return out
 }
 
+// decided says how deciding ended: an error when ctx was stopped, since a report of undecided readers
+// would mean nothing, and a note when the evaluation deadline cut it short.
+func (c *Config) decided(ctx, decisions context.Context, rep *Report) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if decisions.Err() != nil {
+		rep.Notes = append(rep.Notes, fmt.Sprintf("evaluation.deadline of %s ran out: every query not decided by then counts as reading the rules it was not decided for", c.deadline()))
+	}
+	return nil
+}
+
 // queryLogOrigin names where an executed query was logged.
 func queryLogOrigin(component string) string { return "query-log (" + component + ")" }
 
@@ -654,17 +685,25 @@ func queryLogGap(key, reason string) analyze.Gap {
 	return analyze.Gap{Source: "loki", Origin: "query-log", Key: key, Reason: reason}
 }
 
-// queryLogOutage is a query-log gap because Loki could not be read.
-func queryLogOutage(key string, err error) analyze.Gap {
-	g := queryLogGap(key, err.Error())
-	g.Outage = true
-	return g
+// unreadGap is the gap for evidence a request did not bring back: an outage when nothing usable came,
+// and missing evidence when an answer came and could not be read, since it may hold a reader.
+func unreadGap(source, origin, key string, err error) analyze.Gap {
+	return analyze.Gap{Source: source, Origin: origin, Key: key, Reason: err.Error(), Quiet: fetch.Quiet(err), Outage: fetch.Unanswered(err)}
 }
 
-// proofGap is a failed proof of the query log: an outage when it could not run at all.
+// queryLogUnread is a query-log gap because Loki could not be read.
+func queryLogUnread(key string, err error) analyze.Gap {
+	return unreadGap("loki", "query-log", key, err)
+}
+
+// proofGap is a failed proof of the query log. It is an outage when the proof did not finish looking:
+// a request of it brought nothing back, or the run was stopped or ran out of time while it waited. Only
+// a proof that waited its full time without seeing its marker shows the log is not written.
 func proofGap(key string, err error) analyze.Gap {
 	g := queryLogGap(key, err.Error())
-	g.Outage = errors.Is(err, loki.ErrUnanswered)
+	stopped := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	g.Quiet = fetch.Quiet(err)
+	g.Outage = fetch.Unanswered(err) && (errors.Is(err, loki.ErrUnanswered) || stopped)
 	return g
 }
 
@@ -679,17 +718,17 @@ func (c *Config) queryLogEvidence(ctx context.Context, from, now time.Time, rep 
 	}
 	logs, err := c.queryLogClient()
 	if err != nil {
-		return nil, []analyze.Gap{queryLogOutage("querylog-unreadable", err)}
+		return nil, []analyze.Gap{queryLogUnread("querylog-unreadable", err)}
 	}
 	target, err := c.lokiClient()
 	if err != nil {
-		return nil, []analyze.Gap{queryLogOutage("querylog-unreadable", err)}
+		return nil, []analyze.Gap{queryLogUnread("querylog-unreadable", err)}
 	}
 	ql := &loki.QueryLog{Logs: logs, Selector: c.Evidence.QueryLog.Selector, Silence: maxQueryLogSilence}
 	gaps := c.proveQueryLog(ctx, ql, target, rep)
 	res, err := ql.Read(ctx, from, now)
 	if err != nil {
-		return nil, append(gaps, queryLogOutage("querylog-unreadable", err))
+		return nil, append(gaps, queryLogUnread("querylog-unreadable", err))
 	}
 	rep.Evidence.QueryLogQueries = len(res.Queries)
 	rep.Evidence.QueryLogLines = res.Lines
@@ -697,10 +736,18 @@ func (c *Config) queryLogEvidence(ctx context.Context, from, now time.Time, rep 
 	if res.Unparsed > 0 {
 		gaps = append(gaps, queryLogGap("querylog-unparsed", fmt.Sprintf("%d query-log lines did not parse", res.Unparsed)))
 	}
+	if res.Foreign > 0 {
+		gaps = append(gaps, queryLogGap("querylog-tag-reused", fmt.Sprintf("%d logged queries carry the tag zeroreads sends its own queries with, "+
+			"but select streams zeroreads never queries: another client sends that tag, and its reads are left out of the evidence", res.Foreign)))
+	}
 	// Loki's own logs arrive in batches, so the oldest line trails the window start a little even
 	// when the log covers it: allow 1% of the window, between a minute and an hour.
 	tolerance := min(max(c.Evidence.Window.Duration/100, time.Minute), time.Hour)
-	if res.Oldest.IsZero() || res.Oldest.After(from.Add(tolerance)) {
+	switch {
+	case res.Oldest.IsZero():
+		gaps = append(gaps, queryLogGap("querylog-window",
+			fmt.Sprintf("the query log has no line in the evidence window from %s", from.UTC().Format(time.RFC3339))))
+	case res.Oldest.After(from.Add(tolerance)):
 		gaps = append(gaps, queryLogGap("querylog-window",
 			fmt.Sprintf("the query log starts at %s, after the evidence window start %s", res.Oldest.UTC().Format(time.RFC3339), from.UTC().Format(time.RFC3339))))
 	}
@@ -780,7 +827,7 @@ func (c *Config) rulerEvidence(ctx context.Context, rep *Report) ([]analyze.Usag
 		return nil, []analyze.Gap{{Source: "loki", Origin: "ruler", Key: "ruler-not-checked", Reason: "Loki ruler rules are not read"}}
 	}
 	unreadable := func(err error) []analyze.Gap {
-		return []analyze.Gap{{Source: "loki", Origin: "ruler", Key: "ruler-unreadable", Reason: err.Error(), Outage: true}}
+		return []analyze.Gap{unreadGap("loki", "ruler", "ruler-unreadable", err)}
 	}
 	lc, err := c.lokiClient()
 	if err != nil {
@@ -815,7 +862,7 @@ func (c *Config) grafanaEvidence(ctx context.Context, rep *Report) ([]analyze.Us
 
 func (c *Config) readGrafana(ctx context.Context, g GrafanaConfig, rep *Report) ([]analyze.UsageQuery, []analyze.Gap) {
 	unreadable := func(err error) []analyze.Gap {
-		return []analyze.Gap{{Source: "grafana", Origin: g.URL, Key: "grafana-unreadable:" + grafanaHost(g.URL), Reason: err.Error(), Outage: true}}
+		return []analyze.Gap{unreadGap("grafana", g.URL, "grafana-unreadable:"+grafanaHost(g.URL), err)}
 	}
 	gc, err := g.client()
 	if err != nil {
@@ -839,7 +886,7 @@ func (c *Config) readGrafana(ctx context.Context, g GrafanaConfig, rep *Report) 
 		rep.Notes = append(rep.Notes, fmt.Sprintf("grafana %s org %d %s: %s", g.URL, n.Org, n.Origin, n.Reason))
 	}
 	for _, gp := range res.Gaps {
-		gaps = append(gaps, analyze.Gap{Source: "grafana", Origin: fmt.Sprintf("org %d %s", gp.Org, gp.Origin), Key: grafanaGapKey(g.URL, gp), Reason: gp.Reason, Outage: gp.Outage})
+		gaps = append(gaps, analyze.Gap{Source: "grafana", Origin: fmt.Sprintf("org %d %s", gp.Org, gp.Origin), Key: grafanaGapKey(g.URL, gp), Reason: gp.Reason, Quiet: gp.Quiet, Outage: gp.Outage})
 	}
 	return qs, gaps
 }
@@ -882,32 +929,57 @@ func (a analysedLoki) reads(org int64, uid string) bool { return a.listed[uid] |
 // exactly loki.url, or listed in datasources. A Loki datasource that is neither, nor declared other,
 // counts too, and is a gap until the config says which Loki it is: a forgotten entry must never hide
 // readers. other_datasources names UIDs without an org, so it never outweighs a datasource whose URL
-// is exactly loki.url.
+// is exactly loki.url, and a UID it names declares one datasource only: when the orgs that have it, at
+// another URL than loki.url, have it at different URLs, which one is meant is unknown, and each counts.
 func (c *Config) analysedDatasources(g GrafanaConfig, byOrg map[int64]map[string]string) (analysedLoki, []analyze.Gap) {
 	a := analysedLoki{listed: map[string]bool{grafana.AnyLoki: true}, byOrg: map[int64]map[string]bool{}}
 	for _, d := range g.Datasources {
 		a.listed[d] = true
 	}
-	var unmapped []string
+	analysed := strings.TrimRight(c.Loki.URL, "/")
+	otherURL, ambiguous := map[string]string{}, map[string]bool{}
+	for _, dss := range byOrg {
+		for uid, u := range dss {
+			if u = strings.TrimRight(u, "/"); u == analysed || !slices.Contains(g.OtherDatasources, uid) {
+				continue
+			}
+			if seen, ok := otherURL[uid]; ok && seen != u {
+				ambiguous[uid] = true
+			}
+			otherURL[uid] = u
+		}
+	}
+	var unmapped, unsure []string
 	for org, dss := range byOrg {
 		a.byOrg[org] = map[string]bool{}
 		for uid, u := range dss {
 			switch {
-			case strings.TrimRight(u, "/") == strings.TrimRight(c.Loki.URL, "/"):
+			case strings.TrimRight(u, "/") == analysed:
 				a.byOrg[org][uid] = true
-			case a.listed[uid] || slices.Contains(g.OtherDatasources, uid):
+			case a.listed[uid]:
+			case ambiguous[uid]:
+				a.byOrg[org][uid] = true
+				unsure = append(unsure, fmt.Sprintf("%s (org %d, %s)", uid, org, u))
+			case slices.Contains(g.OtherDatasources, uid):
 			default:
 				a.byOrg[org][uid] = true
 				unmapped = append(unmapped, fmt.Sprintf("%s (org %d, %s)", uid, org, u))
 			}
 		}
 	}
-	if len(unmapped) == 0 {
+	var why []string
+	if len(unmapped) > 0 {
+		sort.Strings(unmapped)
+		why = append(why, "these Loki datasources are in neither datasources nor other_datasources, so their queries count as reading the analysed Loki: "+strings.Join(unmapped, ", "))
+	}
+	if len(unsure) > 0 {
+		sort.Strings(unsure)
+		why = append(why, "these other_datasources UIDs name datasources at different URLs in different orgs, so which one is meant is unknown and their queries count as reading the analysed Loki: "+strings.Join(unsure, ", "))
+	}
+	if len(why) == 0 {
 		return a, nil
 	}
-	sort.Strings(unmapped)
-	return a, []analyze.Gap{{Source: "grafana", Origin: g.URL, Key: "grafana-datasource-unmapped",
-		Reason: "these Loki datasources are in neither datasources nor other_datasources, so their queries count as reading the analysed Loki: " + strings.Join(unmapped, ", ")}}
+	return a, []analyze.Gap{{Source: "grafana", Origin: g.URL, Key: "grafana-datasource-unmapped", Reason: strings.Join(why, "; ")}}
 }
 
 // topologyGaps checks every destination downstream of the enforcement point.

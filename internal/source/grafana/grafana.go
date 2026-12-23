@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Bisman-Singh/zeroreads/internal/fetch"
+	"github.com/Bisman-Singh/zeroreads/internal/logql"
 )
 
 // Client reads one Grafana.
@@ -48,6 +49,8 @@ type Gap struct {
 	Org    int64
 	Origin string
 	Reason string
+	// Quiet is Reason without what Grafana answered, or "" when Reason quotes none of it.
+	Quiet string
 	// Outage means a request for the object or its list brought back nothing usable, so it was not
 	// looked at. A gap about something read but not understood is not one.
 	Outage bool
@@ -89,9 +92,8 @@ func (c *Client) do(ctx context.Context, org int64, path string, out any) error 
 	if res.Status != http.StatusOK {
 		return &HTTPError{Path: path, Status: res.Status, Body: res.Excerpt()}
 	}
-	body := res.Body
-	if err := json.Unmarshal(body, out); err != nil {
-		return fmt.Errorf("grafana: %s: decode: %w", path, err)
+	if err := fetch.Decode(res.Body, out); err != nil {
+		return fmt.Errorf("grafana: %s: %w", path, err)
 	}
 	return nil
 }
@@ -105,6 +107,12 @@ type HTTPError struct {
 
 func (e *HTTPError) Error() string {
 	return fmt.Sprintf("grafana: %s: HTTP %d: %s", e.Path, e.Status, e.Body)
+}
+
+// Quiet leaves the answer and the path's query out: an answer can quote what Grafana stores.
+func (e *HTTPError) Quiet() string {
+	path, _, _ := strings.Cut(e.Path, "?")
+	return fmt.Sprintf("grafana: %s: HTTP %d", path, e.Status)
 }
 
 // namespace is the Kubernetes-style namespace Grafana uses for an org.
@@ -126,7 +134,7 @@ func (c *Client) Read(ctx context.Context) (Result, error) {
 	for _, org := range orgs {
 		r := &orgReader{c: c, org: org, res: &res}
 		if err := r.datasources(ctx); err != nil {
-			res.Gaps = append(res.Gaps, Gap{Org: org, Origin: "datasources", Reason: err.Error(), Outage: fetch.Unanswered(err)})
+			res.Gaps = append(res.Gaps, Gap{Org: org, Origin: "datasources", Reason: err.Error(), Quiet: fetch.Quiet(err), Outage: fetch.Unanswered(err)})
 			continue // without datasources no query can be attributed; everything in this org is a gap
 		}
 		r.dashboards(ctx)
@@ -222,6 +230,9 @@ type orgReader struct {
 	// dsVars are the datasource variables of the dashboard being read: name -> the plugin type whose
 	// datasources it lists. Such a variable only ever holds a datasource of that type.
 	dsVars map[string]string
+	// unknownSeen are the dashboard queries on a datasource these credentials cannot see that already
+	// have a gap.
+	unknownSeen map[string]bool
 
 	requests int // made so far for this org
 	budget   int // the most requests for this org; 0 means maxRequests
@@ -244,28 +255,71 @@ func (r *orgReader) do(ctx context.Context, path string, v any) error {
 }
 
 func (r *orgReader) gap(origin, format string, a ...any) {
-	r.res.Gaps = append(r.res.Gaps, Gap{Org: r.org, Origin: origin, Reason: fmt.Sprintf(format, a...)})
+	r.res.Gaps = append(r.res.Gaps, Gap{Org: r.org, Origin: origin, Reason: fmt.Sprintf(format, a...), Quiet: fetch.Quietf(format, a...)})
 }
 
 // unread is a gap for an object or list a request failed to bring back; err decides whether it is an
 // outage.
 func (r *orgReader) unread(origin string, err error, format string, a ...any) {
-	r.res.Gaps = append(r.res.Gaps, Gap{Org: r.org, Origin: origin, Reason: fmt.Sprintf(format, a...), Outage: fetch.Unanswered(err)})
+	r.res.Gaps = append(r.res.Gaps, Gap{Org: r.org, Origin: origin, Reason: fmt.Sprintf(format, a...), Quiet: fetch.Quietf(format, a...), Outage: fetch.Unanswered(err)})
 }
 
 func (r *orgReader) note(origin, format string, a ...any) {
 	r.res.Notes = append(r.res.Notes, Gap{Org: r.org, Origin: origin, Reason: fmt.Sprintf(format, a...)})
 }
 
-// addOrGap adds a query that names its datasource by UID alone. When the UID is not one the
-// credentials can list, its type is unknown and it may be a Loki datasource they cannot see: that is
-// a gap, never a query that reads nothing.
-func (r *orgReader) addOrGap(origin, uid string, ds []string, expr string) {
-	if len(ds) == 0 && strings.TrimSpace(expr) != "" && uid != "" && !r.listed[uid] && !isVariable(uid) {
-		r.gap(origin, "runs on datasource %q, which these credentials cannot see, so whether it reads Loki is unknown", uid)
-		return
+// addQuery adds a query that runs on the datasource ref names, resolved to the Loki UIDs ds. A ref by a
+// UID or name these credentials cannot list has an unknown type, so the query decides, the same way
+// wherever it is stored: LogQL that selects streams may read any Loki, and LogQL without a selector
+// reads no line on any datasource. A query that is not LogQL but may still run on Loki, by its
+// variables or in a newer Loki, is a gap; any other, such as PromQL on a deleted Prometheus, reads no
+// Loki.
+func (r *orgReader) addQuery(origin string, ref any, ds []string, expr string, hidden bool) {
+	if name, unknown := r.unknownDatasource(ref); unknown && len(ds) == 0 && strings.TrimSpace(expr) != "" {
+		q, err := logql.Parse(expr)
+		switch {
+		case err != nil:
+			if logql.MayBeLogQL(expr) {
+				r.unknownGap(origin, name, expr)
+			}
+			return
+		case len(q.Selections) > 0:
+			ds = []string{AnyLoki}
+		}
 	}
-	r.add(origin, ds, expr, false)
+	r.add(origin, ds, expr, hidden)
+}
+
+// unknownGap is the gap for a query on a datasource these credentials cannot see. Grafana serves a
+// dashboard in both schema versions, so the same query on the same datasource is one gap per dashboard.
+func (r *orgReader) unknownGap(origin, name, expr string) {
+	if dash, ok := strings.CutPrefix(origin, "dashboard:"); ok {
+		dash, _, _ = strings.Cut(dash, "/")
+		k := dash + "\x00" + name + "\x00" + expr
+		if r.unknownSeen[k] {
+			return
+		}
+		if r.unknownSeen == nil {
+			r.unknownSeen = map[string]bool{}
+		}
+		r.unknownSeen[k] = true
+	}
+	r.gap(origin, "runs on datasource %q, which these credentials cannot see, and its query does not parse as LogQL but may still run on Loki, so whether it reads Loki is unknown", name)
+}
+
+// unknownDatasource is the name ref gives a datasource when that is only a UID or name the credentials
+// cannot list, so its type is unknown. Grafana's built-in datasources, named "-- Grafana --" and the
+// like, are never listed and never Loki.
+func (r *orgReader) unknownDatasource(ref any) (string, bool) {
+	var name, typ string
+	switch v := ref.(type) {
+	case string:
+		name = v
+	case map[string]any:
+		name, _ = v["uid"].(string)
+		typ, _ = v["type"].(string)
+	}
+	return name, name != "" && typ == "" && !isVariable(name) && !r.listed[name] && !strings.HasPrefix(name, "-- ")
 }
 
 func (r *orgReader) add(origin string, ds []string, expr string, hidden bool) {

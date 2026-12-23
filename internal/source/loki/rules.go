@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"sort"
 
+	"github.com/Bisman-Singh/zeroreads/internal/fetch"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -43,7 +44,7 @@ func (c *Client) Rules(ctx context.Context) ([]RuleQuery, error) {
 		} `yaml:"rules"`
 	}
 	if err := yaml.Unmarshal(body, &doc); err != nil {
-		return nil, fmt.Errorf("loki: decode rules: %w", err)
+		return nil, fmt.Errorf("loki: rules: %w", fetch.Undecodable(err))
 	}
 	var out []RuleQuery
 	for ns, groups := range doc {
@@ -56,7 +57,7 @@ func (c *Client) Rules(ctx context.Context) ([]RuleQuery, error) {
 				case r.Record != "":
 					rq.Kind, rq.Name = "record", r.Record
 				default:
-					return nil, fmt.Errorf("loki: rule in %s/%s is neither alert nor record", ns, g.Name)
+					return nil, fmt.Errorf("loki: rules: %w", fetch.Unexpected("a rule in %s/%s is neither alert nor record", fetch.Name(ns), fetch.Name(g.Name)))
 				}
 				out = append(out, rq)
 			}

@@ -156,10 +156,13 @@ func Markdown(rep *Report) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# zeroreads report\n\nGenerated %s. Discovery window %s, evidence window %s, drain %s.\n\n",
 		rep.GeneratedAt.Format(time.RFC3339), rep.Window, rep.EvidenceWindow, rep.DrainVersion)
-	acted := 0
+	acted, dated := 0, 0
 	for _, r := range rep.Recommendations {
 		if r.Action != "none" {
 			acted++
+		}
+		if r.Action != "none" && r.Dated != "" {
+			dated++
 		}
 	}
 	fmt.Fprintf(&b, "%d rules decided, %d act. Removes %s/day", len(rep.Recommendations), acted, humanBytes(rep.RemovedPerDay))
@@ -167,7 +170,16 @@ func Markdown(rep *Report) string {
 		fmt.Fprintf(&b, ", about %.2f %s a month at your prices (%g %s per GB, %g %s per million lines)",
 			rep.MonthlyCost, p.Currency, p.PerGB, p.Currency, p.PerMillionLines, p.Currency)
 	}
-	b.WriteString(".\n\n## Evidence\n\n")
+	b.WriteString(".\n\n")
+	if dated > 0 {
+		rules := "rules"
+		if dated == 1 {
+			rules = "rule"
+		}
+		fmt.Fprintf(&b, "Left out of these figures: %s/day removed by %d acting %s with a fixed date. Such a rule matches only lines of that date and stops matching once it has passed.\n\n",
+			humanBytes(rep.DatedPerDay), dated, rules)
+	}
+	b.WriteString("## Evidence\n\n")
 	fmt.Fprintf(&b, "- Query log: %s; %d distinct queries from %d lines, oldest %s\n", rep.Evidence.QueryLogLive, rep.Evidence.QueryLogQueries, rep.Evidence.QueryLogLines, rep.Evidence.QueryLogOldest.Format(time.RFC3339))
 	fmt.Fprintf(&b, "- Loki ruler: %d rules\n- Grafana: %d stored queries against this Loki\n", rep.Evidence.RulerRules, rep.Evidence.GrafanaQueries)
 	if rep.Evidence.OpenSearchAuditLines > 0 || rep.Evidence.OpenSearchUses > 0 {
@@ -226,6 +238,9 @@ func markdownRule(b *strings.Builder, r analyze.Recommendation) {
 		}
 		fmt.Fprintf(b, "- Removes %s/day%s\n", humanBytes(r.RemovedBytesPerDay), bound)
 	}
+	if r.Action != "none" && r.Dated != "" {
+		fmt.Fprintf(b, "- Fixed date: %s. %s\n", Code(r.Dated), datedConsequence(len(r.Rewrites) > 0))
+	}
 	for _, bl := range r.Blockers {
 		fmt.Fprintf(b, "- Blocked: %s\n", Code(bl))
 	}
@@ -276,16 +291,52 @@ type VerifyResult struct {
 	Violations []Violation `json:"violations"`
 	// Keep is the rules file with every violating rule removed: enforce it to revert.
 	Keep *RulesFile `json:"keep"`
+	// KeepIDs names Keep's rules in a result shown without log lines and query text, which leaves
+	// Keep out.
+	KeepIDs []string `json:"keep_ids,omitempty"`
 	// Drift is, per rule, the template traffic the rule no longer covers. It never fails verify.
 	Drift []RuleDrift `json:"drift,omitempty"`
-	// DeployedMode and DeployedDiffs compare the deployed pipeline config with the emitted one.
+	// DeployedMode and DeployedDiffs compare the deployed pipeline config with the emitted one. A
+	// difference fails the check and is no violation: it proves no rule unsafe, and emitting again
+	// settles it.
 	DeployedMode  string   `json:"deployed_mode,omitempty"`
 	DeployedDiffs []string `json:"deployed_diffs,omitempty"`
-	// Unchecked is why some evidence could not be read: an outage. It proves no rule unsafe, so it
-	// fails the check without adding a violation; reverting on it would send every removed line back.
+	// Unchecked is why some evidence could not be looked at: a source, or a part of one, that did not
+	// answer. It proves no rule unsafe, so it fails the check without adding a violation; reverting on
+	// it would send every removed line back.
 	Unchecked []string `json:"unchecked,omitempty"`
+	// DriftUnmeasured is why drift was asked for and could not be measured. Every rule's readers were
+	// still checked, so it fails the check without adding a violation or naming any rule unchecked.
+	DriftUnmeasured string `json:"drift_unmeasured,omitempty"`
+	// Dated names the checked rules that hold a fixed date and that emit leaves out by default, so they
+	// may not be deployed.
+	Dated []string `json:"dated,omitempty"`
 	// TextHidden says that log lines and query text were left out of the reasons and drift.
 	TextHidden bool `json:"text_hidden,omitempty"`
+}
+
+// Shown is the result as verify prints it and writes it with -json. Unless show is set, Keep is left
+// out and KeepIDs names its rules, and drift names no template: a rule's template, language and
+// rewrites are log lines and query text. -o FILE still writes Keep whole, as the file to deploy.
+func (res *VerifyResult) Shown(show bool) *VerifyResult {
+	if show {
+		return res
+	}
+	shown := *res
+	if res.Keep != nil {
+		shown.Keep, shown.KeepIDs = nil, make([]string, 0, len(res.Keep.Rules))
+		for _, r := range res.Keep.Rules {
+			shown.KeepIDs = append(shown.KeepIDs, r.ID)
+		}
+		shown.TextHidden = shown.TextHidden || len(res.Keep.Rules) > 0
+	}
+	shown.Drift = slices.Clone(res.Drift)
+	for i := range shown.Drift {
+		if shown.Drift[i].Template != "" {
+			shown.Drift[i].Template, shown.TextHidden = "", true
+		}
+	}
+	return &shown
 }
 
 // VerifyOptions adds optional checks to Verify.
@@ -297,13 +348,16 @@ type VerifyOptions struct {
 // Verify re-reads every evidence source, the topology and the drain version, and reports enforced
 // rules that are no longer safe.
 func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt VerifyOptions) (*VerifyResult, error) {
+	decisions, cancel := c.decisions(ctx, time.Now())
+	defer cancel()
+	ev := &evaluation{ctx: decisions}
 	rep := &Report{}
 	queries, scoped, gaps := c.evidence(ctx, now, rf.services(), rep)
 	topoGaps, err := c.topologyGaps(rep)
 	if err != nil {
 		return nil, err
 	}
-	res := &VerifyResult{CheckedAt: now.UTC(),
+	res := &VerifyResult{CheckedAt: now.UTC(), Dated: rf.leftOut(),
 		Keep: &RulesFile{GeneratedAt: rf.GeneratedAt, DrainVersion: rf.DrainVersion, DrainConfigHash: rf.DrainConfigHash, LokiLabel: rf.LokiLabel,
 			RewritesAppliedAt: rf.RewritesAppliedAt}}
 	var outages, missing []analyze.Gap
@@ -314,22 +368,19 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 			missing = append(missing, g)
 		}
 	}
-	res.Unchecked = c.unacknowledged(outages)
-	forEveryRule := c.unacknowledged(missing)
+	text := &disclosure{show: c.Output.ShowText}
+	res.Unchecked = c.unacknowledged(outages, text)
+	forEveryRule := c.unacknowledged(missing, text)
 	forEveryRule = append(forEveryRule, c.drainChanges(rf)...)
 	if opt.Deployed != nil {
 		if res.DeployedMode, res.DeployedDiffs, err = DeployedDiff(c, rf, opt.Deployed); err != nil {
 			return nil, err
 		}
-		for _, d := range res.DeployedDiffs {
-			forEveryRule = append(forEveryRule, "the deployed pipeline config is not what emit produces for these rules ("+res.DeployedMode+" mode): "+d)
-		}
 	}
-	text := &disclosure{show: c.Output.ShowText}
 	if opt.Drift {
 		// Drift never fails a rule, and Loki being unreachable must not hide the readers found elsewhere.
 		if res.Drift, err = c.Drift(ctx, rf, now); err != nil {
-			res.Unchecked = append(res.Unchecked, "drift could not be measured: "+err.Error())
+			res.DriftUnmeasured = text.err(err)
 		}
 		text.drift(res.Drift)
 	}
@@ -338,12 +389,12 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 	for _, r := range rf.Rules {
 		languages[r.ID] = r.Language
 	}
-	errorLike, err := automaton.Compile(cmp.Or(c.Policy.ErrorPattern, analyze.DefaultErrorPattern))
+	errorLike, err := c.errorLike()
 	if err != nil {
-		return nil, fmt.Errorf("policy.error_pattern: %w", err)
+		return nil, err
 	}
 	for _, r := range rf.Rules {
-		reasons, err := rf.readersOf(r, parsed, scoped, languages, text)
+		reasons, err := rf.readersOf(r, parsed, scoped, languages, text, ev)
 		if err != nil {
 			return nil, err
 		}
@@ -363,8 +414,61 @@ func Verify(ctx context.Context, c *Config, rf *RulesFile, now time.Time, opt Ve
 		}
 		res.Keep.Rules = append(res.Keep.Rules, r)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err // stopped: what was not decided proves nothing either way
+	}
+	if len(ev.undecided) > 0 {
+		res.Unchecked = append(res.Unchecked, ev.report(c.deadline(), text))
+	}
 	res.TextHidden = text.hidden
 	return res, nil
+}
+
+// errorPattern is policy.error_pattern, or the default when it is unset.
+func (c *Config) errorPattern() string {
+	return cmp.Or(c.Policy.ErrorPattern, analyze.DefaultErrorPattern)
+}
+
+// errorLike is the error pattern in force, compiled.
+func (c *Config) errorLike() (*automaton.Pattern, error) {
+	p, err := automaton.Compile(c.errorPattern())
+	if err != nil {
+		return nil, fmt.Errorf("policy.error_pattern: %w", err)
+	}
+	return p, nil
+}
+
+// evaluation decides verify's queries against its rules until the evaluation deadline.
+type evaluation struct {
+	ctx       context.Context
+	verdicts  usage.Memo
+	undecided []parsedQuery // queries not decided against every rule, in the order first met
+}
+
+// miss records that p was not decided against some rule.
+func (ev *evaluation) miss(p parsedQuery) {
+	if !slices.ContainsFunc(ev.undecided, func(u parsedQuery) bool {
+		return u.Source == p.Source && u.Origin == p.Origin && u.Expr == p.Expr
+	}) {
+		ev.undecided = append(ev.undecided, p)
+	}
+}
+
+// listedUndecided is how many undecided queries verify names; the rest are counted.
+const listedUndecided = 10
+
+// report names the queries the deadline left undecided. None of them is proven to read a rule, so
+// they fail the check without failing a rule.
+func (ev *evaluation) report(deadline time.Duration, text *disclosure) string {
+	var names []string
+	for _, p := range ev.undecided[:min(len(ev.undecided), listedUndecided)] {
+		names = append(names, text.query(p.Source, p.Origin, p.Expr))
+	}
+	if more := len(ev.undecided) - len(names); more > 0 {
+		names = append(names, fmt.Sprintf("and %d more", more))
+	}
+	return fmt.Sprintf("evaluation.deadline of %s ran out before %d queries were decided against every rule, so whether they read them is unknown: %s",
+		deadline, len(ev.undecided), strings.Join(names, "; "))
 }
 
 // errorLikeRule is why rule r's lines can be error-like, or "" when none can.
@@ -388,11 +492,11 @@ func (rf *RulesFile) services() []string {
 }
 
 // unacknowledged is every gap the policy does not accept, as a reason that fails every rule.
-func (c *Config) unacknowledged(gaps []analyze.Gap) []string {
+func (c *Config) unacknowledged(gaps []analyze.Gap, text *disclosure) []string {
 	var out []string
 	for _, g := range gaps {
 		if !slices.Contains(c.Policy.Acknowledge, g.Key) {
-			out = append(out, fmt.Sprintf("evidence gap %q: %s", g.Key, g.Reason))
+			out = append(out, fmt.Sprintf("evidence gap %q: %s", g.Key, text.gap(g)))
 		}
 	}
 	return out
@@ -433,7 +537,7 @@ func parseQueries(queries []analyze.UsageQuery) []parsedQuery {
 // readersOf is why rule r is no longer safe to enforce: every query that reads its lines (a query
 // that does not parse reads everything), every query that would count or show its rollup records,
 // and every other store's reader of its service.
-func (rf *RulesFile) readersOf(r EnforcedRule, queries []parsedQuery, scoped []analyze.ScopedReader, languages map[string]string, text *disclosure) ([]string, error) {
+func (rf *RulesFile) readersOf(r EnforcedRule, queries []parsedQuery, scoped []analyze.ScopedReader, languages map[string]string, text *disclosure, ev *evaluation) ([]string, error) {
 	lang, err := automaton.Compile(r.Language)
 	if err != nil {
 		return nil, fmt.Errorf("rule %s: %w", r.ID, err)
@@ -453,7 +557,7 @@ func (rf *RulesFile) readersOf(r EnforcedRule, queries []parsedQuery, scoped []a
 		if p.Source == "loki-querylog" && replaced[logql.Canonical(p.Expr)] && !rf.RewritesAppliedAt.IsZero() && p.Last.Before(rf.RewritesAppliedAt) {
 			continue
 		}
-		if why, ok := readsRule(p, r, ur, languages, text); ok {
+		if why, ok := readsRule(p, r, ur, languages, text, ev); ok {
 			reasons = append(reasons, why)
 		}
 	}
@@ -466,16 +570,26 @@ func (rf *RulesFile) readersOf(r EnforcedRule, queries []parsedQuery, scoped []a
 }
 
 // readsRule reports whether a parsed query reads rule r's lines or, for a rollup, its records; a
-// rollup's own compensated raw-line term is not a reader.
-func readsRule(p parsedQuery, r EnforcedRule, ur usage.Rule, languages map[string]string, text *disclosure) (string, bool) {
+// rollup's own compensated raw-line term is not a reader. A query the deadline leaves undecided is
+// recorded in ev and is not a reader: nothing shows it reads the lines.
+func readsRule(p parsedQuery, r EnforcedRule, ur usage.Rule, languages map[string]string, text *disclosure, ev *evaluation) (string, bool) {
 	for _, sel := range p.query.Selections {
+		if ev.ctx.Err() != nil {
+			ev.miss(p)
+			return "", false
+		}
 		if r.Action == "rollup" && rewrite.Compensated(p.query, sel, r.ID, languages) {
 			continue
 		}
 		if r.Action == "rollup" && rewrite.ReadsRollups(sel, r.ID, ur.Scope) {
 			return text.rollupReason(p.Source, p.Origin, p.Expr), true
 		}
-		if v := usage.Evaluate(sel, ur); v.Used {
+		v := ev.verdicts.Evaluate(ev.ctx, sel, ur)
+		if v.Stopped {
+			ev.miss(p)
+			return "", false
+		}
+		if v.Used {
 			return text.readerReason(p.Source, p.Origin, p.Expr, v.Witness, v.Widened), true
 		}
 	}
@@ -518,14 +632,21 @@ func EmitFluentBit(c *Config, rf *RulesFile, mode emit.Mode) ([]byte, error) {
 func StepSummary(res *VerifyResult, total int) string {
 	var b strings.Builder
 	b.WriteString("### zeroreads verify\n\n")
+	rules := res.RulesChecked(total)
 	switch {
 	case len(res.Violations) > 0:
-		fmt.Fprintf(&b, "%d of %d enforced rules are no longer safe.\n\n", len(res.Violations), total)
+		fmt.Fprintf(&b, "%d of %s are no longer safe.\n\n", len(res.Violations), rules)
 	case len(res.Unchecked) > 0:
-		fmt.Fprintf(&b, "Could not check the %d enforced rules. None is proven unsafe, so there is nothing to revert.\n\n", total)
+		fmt.Fprintf(&b, "Could not check the %s. Nothing is reverted, since none is proven unsafe, but a reader in the evidence that could not be read stays unknown until it can be.\n\n", rules)
+	case res.DriftUnmeasured != "":
+		fmt.Fprintf(&b, "The readers of all %s were checked and none is unsafe, but drift could not be measured.\n\n", rules)
+	case len(res.DeployedDiffs) > 0:
+		fmt.Fprintf(&b, "None of the %s is unsafe, so none has to be reverted.\n", rules)
 	default:
-		fmt.Fprintf(&b, "All %d enforced rules are still safe.\n", total)
-		return b.String()
+		fmt.Fprintf(&b, "All %s are still safe.\n", rules)
+	}
+	if note := res.DatedNote(); note != "" {
+		fmt.Fprintf(&b, "\nNote: %s.\n\n", note)
 	}
 	for _, v := range res.Violations {
 		fmt.Fprintf(&b, "- %s\n", Code(v.RuleID))
@@ -533,13 +654,32 @@ func StepSummary(res *VerifyResult, total int) string {
 			fmt.Fprintf(&b, "  - %s\n", Code(r))
 		}
 	}
+	if len(res.DeployedDiffs) > 0 {
+		fmt.Fprintf(&b, "\nThe %s:\n\n", res.DeployedNote())
+		for _, d := range res.DeployedDiffs {
+			fmt.Fprintf(&b, "- %s\n", Code(d))
+		}
+		fmt.Fprintf(&b, "\n%s.\n", strings.ToUpper(res.DeployedRemedy()[:1])+res.DeployedRemedy()[1:])
+	}
+	if len(res.Violations) > 0 {
+		b.WriteString(revertSummary(res.Keep))
+	}
 	if len(res.Unchecked) > 0 {
-		if len(res.Violations) > 0 {
+		switch {
+		case len(res.Violations) > 0:
 			b.WriteString("\nThe other rules could not be fully checked:\n\n")
+		case len(res.DeployedDiffs) > 0:
+			b.WriteString("\nWhat could not be checked:\n\n")
 		}
 		for _, u := range res.Unchecked {
 			fmt.Fprintf(&b, "- %s\n", Code(u))
 		}
+	}
+	if res.DriftUnmeasured != "" {
+		if len(res.Violations)+len(res.Unchecked)+len(res.DeployedDiffs) > 0 {
+			b.WriteString("\nDrift could not be measured:\n\n")
+		}
+		fmt.Fprintf(&b, "- %s\n", Code(res.DriftUnmeasured))
 	}
 	if res.TextHidden {
 		fmt.Fprintf(&b, "\nNote: %s.\n", HiddenTextNote)

@@ -21,4 +21,4 @@ collector:
     otlp_http/loki: {loki: true}
     file/logs: {exempt: "e2e local copy"}
 policy:
-  acknowledge: ["grafana-queryhistory:grafana.zeroreads-system.svc:3000", querylog-window]
+  acknowledge: ["grafana-queryhistory:grafana.zeroreads-system.svc:3000", querylog-window, querylog-tag-reused]

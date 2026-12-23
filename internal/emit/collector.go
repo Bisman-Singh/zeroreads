@@ -12,6 +12,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/Bisman-Singh/zeroreads/internal/automaton"
+	"github.com/Bisman-Singh/zeroreads/internal/dialect"
 	"github.com/Bisman-Singh/zeroreads/internal/topology"
 )
 
@@ -69,17 +70,28 @@ func sameString(s string) string { return s }
 
 // SeverePattern matches a level field's value of warning or above, case-insensitively, in any common
 // spelling: warn, warning, error, err, fatal, critical, crit, alert, emerg, emergency, panic, severe,
-// the short forms wrn eror erro fata ftl pani pnc dpanic, .NET's fail, and the single letters W E F
-// a parser keeps when it captures klog's leading letter as the level.
-const SeverePattern = `(?i)\A\s*[\[(]?(?:warn|wrn|err|eror|fata|ftl|crit|alert|emerg|pani|pnc|dpanic|severe|fail|[wef]\b)`
+// the short forms wrn eror erro fata ftl pani pnc dpanic, .NET's fail, the single letters W E F
+// a parser keeps when it captures klog's leading letter as the level, and a severe number.
+const SeverePattern = `(?i)\A\s*[\[(]?(?:warn|wrn|err|eror|fata|ftl|crit|alert|emerg|pani|pnc|dpanic|severe|fail|[wef]\b|` + severeNumber + `)`
+
+// severeNumber is a numeric level of warning or above: 40 and up, as pino and bunyan write warn,
+// error and fatal, or 0 to 4, the syslog and GELF levels emergency to warning. Their info and debug
+// numbers, 10 to 30 and 5 to 7, stay removable. A runtime that holds the level as a number checks
+// its decimal text.
+const severeNumber = `(?:[0-4]|[4-9][0-9]|[1-9][0-9]{2,})\b`
+
+// SevereJSONLevel matches a JSON level field holding a severe number, quoted or not, anywhere in a
+// line: the level of a JSON body that no parser has split into fields.
+const SevereJSONLevel = `"(?:level|lvl|severity|loglevel|log\.level)"\s*:\s*"?` + severeNumber
 
 // SevereLinePattern matches text whose first 64 characters name a level of warning or above the way
 // loggers write it into a plain-text line: a level word or short form such as WARN, WRN, ERR, EROR,
 // FTL, CRIT, SEVERE or fail, a klog prefix such as W1221 10:02:11, or Telegraf's W! and E!. Headers
-// put the level first, after at most a timestamp, a thread or a logger name. The guard checks a
-// rule's text with it, so a level only the text carries stops the rule too.
+// put the level first, after at most a timestamp, a thread or a logger name. It also matches
+// SevereJSONLevel anywhere in the text. The guard checks a rule's text with it, so a level only the
+// text carries stops the rule too.
 const SevereLinePattern = `(?i)\A[^\n]{0,64}?(?:(?:\b|_)(?:warn|warning|wrn|err|error|eror|erro|fatal|fata|ftl|crit|critical|panic|pani|pnc|dpanic|severe|alert|emerg|emergency|fail)(?:\b|_)` +
-	`|\b[wef]\d{4} \d\d:\d\d:\d\d|\b[we]! )`
+	`|\b[wef]\d{4} \d\d:\d\d:\d\d|\b[we]! )|` + SevereJSONLevel
 
 // GuardedCondition is Condition plus the runtime severity guard: whatever analysis concluded, a
 // record at warning or above, by a level field or by its text, is never measured as removable and
@@ -159,7 +171,16 @@ func (r Rule) Condition() string {
 		guard = "IsMap(log.body) and "
 	}
 	return fmt.Sprintf(`resource.attributes[%s] == %s and %sIsMatch(%s, %s)`,
-		ottlString(r.ScopeAttr), ottlString(r.ScopeValue), guard, r.target(), ottlString(r.Language))
+		ottlString(r.ScopeAttr), ottlString(r.ScopeValue), guard, r.target(), ottlString(r.goPattern()))
+}
+
+// goPattern is the rule's language as Go's regexp runs it, with split length ranges joined.
+func (r Rule) goPattern() string {
+	p, err := dialect.Go(r.Language)
+	if err != nil {
+		return r.Language // unreachable: CheckRules refuses a language that does not parse
+	}
+	return p
 }
 
 // SampleThreshold returns T, 64 lowercase hex digits, such that a line is kept exactly when the
@@ -366,8 +387,8 @@ func (t Target) checkExporters(rules []Rule, exporters map[string]any) error {
 
 // keepsTotals reports an exporter that turns delta sums into running totals by itself. signal_to_metrics
 // stamps each batch's delta with the time the batch began and no start time, so such an exporter
-// restarts its total at nearly every batch (found on a real Collector: 4 where 60 lines were
-// measured), and delta_to_cumulative drops the batches that arrive out of order.
+// restarts its total at nearly every batch, so a real Collector shows 4 where 60 lines were measured,
+// and delta_to_cumulative drops the batches that arrive out of order.
 func keepsTotals(exporter string) bool {
 	typ, _, _ := strings.Cut(exporter, "/")
 	return typ == "prometheus" || typ == "prometheus_remote_write" || typ == "prometheusremotewrite"

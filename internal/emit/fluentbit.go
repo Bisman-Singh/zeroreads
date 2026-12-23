@@ -98,6 +98,10 @@ func FluentBit(files [][]byte, t FluentBitTarget, rules []Rule, mode Mode) ([]by
 	if err := t.checkArchive(files, rules, mode); err != nil {
 		return nil, err
 	}
+	// The rules go into the user's filter list whatever its section names are spelled with.
+	if cfg, err = topology.MergeFluentBit(files); err != nil {
+		return nil, err
+	}
 	pipeline := child(cfg, "pipeline")
 	filters, _ := pipeline["filters"].([]any)
 	pos, err := t.insertAt(filters)
@@ -108,6 +112,7 @@ func FluentBit(files [][]byte, t FluentBitTarget, rules []Rule, mode Mode) ([]by
 	for _, step := range []func() ([]any, error){
 		func() ([]any, error) { return t.tagFilters(rules, mode) },
 		t.severityFilters,
+		t.severityNumberFilters,
 		func() ([]any, error) { return t.severeLineFilters(rules) },
 		func() ([]any, error) { return t.measureFilters(rules, mode) },
 		func() ([]any, error) { return t.enforceFilters(rules, mode) },
@@ -202,6 +207,35 @@ func (t FluentBitTarget) severityFilters() ([]any, error) {
 		})
 	}
 	return out, nil
+}
+
+// levelText starts the record keys that hold level numbers as text while the number filters run.
+const levelText = "zeroreads_level_"
+
+// severityNumberFilters untag a record whose level field holds a number of warning or above, such as
+// pino's 50. Modify conditions match strings only, so type_converter first copies each integer and
+// float level as text into a key of its own; those keys are removed before anything counts or removes.
+func (t FluentBitTarget) severityNumberFilters() ([]any, error) {
+	severe, err := dialect.Onigmo(SeverePattern)
+	if err != nil {
+		return nil, err
+	}
+	keys := t.severityKeys()
+	var ints, floats, checks []any
+	for i, k := range keys {
+		ints = append(ints, fmt.Sprintf("%s %s%d string", accessor(k), levelText, i))
+		floats = append(floats, fmt.Sprintf("%s %s%df string", accessor(k), levelText, i))
+		for _, key := range []string{fmt.Sprintf("%s%d", levelText, i), fmt.Sprintf("%s%df", levelText, i)} {
+			checks = append(checks, map[string]any{
+				"name": "modify", "alias": "zeroreads_severe_" + strings.TrimPrefix(key, "zeroreads_"), "match": t.Match,
+				"condition": []any{"Key_value_matches " + key + " " + severe},
+				"remove":    "zeroreads_rule",
+			})
+		}
+	}
+	out := []any{map[string]any{"name": "type_converter", "alias": "zeroreads_level_text", "match": t.Match, "int_key": ints, "float_key": floats}}
+	out = append(out, checks...)
+	return append(out, map[string]any{"name": "modify", "alias": "zeroreads_level_text_clean", "match": t.Match, "remove_wildcard": levelText}), nil
 }
 
 // severeLineFilters untag a record whose text, at any rule's text path, names a level of warning or

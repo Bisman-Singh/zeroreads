@@ -48,6 +48,9 @@ type Verdict struct {
 	// exact: the witness is a line the query really selects. A "not used" verdict is a proof either
 	// way, so it never carries any.
 	Widened []string
+	// Stopped is true when the caller's context ended before the selection was decided: the verdict
+	// is "used" without having looked. A run that must tell "could not look" apart reads it.
+	Stopped bool
 }
 
 // limit bounds each automaton question. Exceeding it yields "used".
@@ -68,9 +71,18 @@ func EvaluateContext(ctx context.Context, sel logql.Selection, r Rule) Verdict {
 }
 
 func evaluate(parent context.Context, sel logql.Selection, r Rule, budget time.Duration) Verdict {
+	v := Verdict{Counting: sel.Counting}
+	if parent.Err() != nil {
+		return stopped(parent, v)
+	}
 	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
-	v := Verdict{Counting: sel.Counting}
+	if why := tooComplex(sel); why != "" {
+		v.Used = true
+		v.Reason = why + "; treated as used"
+		v.Widened = append(slices.Clone(sel.Unmodelled), why)
+		return v
+	}
 	var widened []string
 	named := false
 	for _, m := range sel.Matchers {
@@ -113,13 +125,13 @@ func evaluate(parent context.Context, sel logql.Selection, r Rule, budget time.D
 		}
 	}
 	w, found, err := automaton.WitnessContext(ctx, terms, limit)
+	if parent.Err() != nil {
+		return stopped(parent, v)
+	}
 	switch {
 	case err != nil && ctx.Err() != nil:
 		v.Used = true
 		v.Reason = "not decided within the " + budget.String() + " budget; treated as used"
-		if parent.Err() != nil {
-			v.Reason = "deciding was stopped: " + parent.Err().Error() + "; treated as used"
-		}
 		widened = append(widened, v.Reason)
 	case errors.Is(err, automaton.ErrLimit):
 		v.Used = true
@@ -143,6 +155,83 @@ func evaluate(parent context.Context, sel logql.Selection, r Rule, budget time.D
 		v.Widened = slices.Concat(widened, sel.Unmodelled, ignored, approximate)
 	}
 	return v
+}
+
+// stopped is the verdict for a selection left undecided because parent ended.
+func stopped(parent context.Context, v Verdict) Verdict {
+	v.Used, v.Stopped = true, true
+	v.Reason = "deciding was stopped: " + parent.Err().Error() + "; treated as used"
+	if errors.Is(parent.Err(), context.DeadlineExceeded) {
+		v.Reason = "not decided before the evaluation deadline; treated as used"
+	}
+	v.Widened = []string{v.Reason}
+	return v
+}
+
+// Memo remembers the verdicts of one run by selection and rule, so a selection that many queries
+// share is decided once for each rule. A verdict cut short by the caller's context is not kept.
+type Memo struct{ verdicts map[string]Verdict }
+
+// Evaluate is EvaluateContext, answered from the memo when this selection and rule were decided.
+func (m *Memo) Evaluate(ctx context.Context, sel logql.Selection, r Rule) Verdict {
+	key := memoKey(sel, r)
+	if v, ok := m.verdicts[key]; ok {
+		return v
+	}
+	v := EvaluateContext(ctx, sel, r)
+	if !v.Stopped {
+		if m.verdicts == nil {
+			m.verdicts = map[string]Verdict{}
+		}
+		m.verdicts[key] = v
+	}
+	return v
+}
+
+// memoKey is everything a verdict depends on: the selection and the rule's scope and language.
+func memoKey(sel logql.Selection, r Rule) string {
+	scope := slices.Sorted(maps.Keys(r.Scope))
+	for i, k := range scope {
+		scope[i] = k + "=" + r.Scope[k]
+	}
+	return fmt.Sprintf("%#v\x00%q\x00%q\x00%v", sel, scope, r.Language.String(), r.Structured)
+}
+
+// tooComplex is why the selection is not decided, or "" when it can be: its regexes, in stream
+// matchers and line filters, would compile to more than automaton.QueryProgram instructions.
+func tooComplex(sel logql.Selection) string {
+	var exprs []string
+	for _, m := range sel.Matchers {
+		if m.Op == "=~" || m.Op == "!~" {
+			exprs = append(exprs, m.Value)
+		}
+	}
+	for _, st := range sel.Stages {
+		for _, f := range st.Alternatives {
+			if f.Kind == "regex" {
+				exprs = append(exprs, f.Value)
+			}
+		}
+	}
+	total := 0
+	for _, e := range exprs {
+		n, err := automaton.Size(e)
+		if err != nil {
+			continue // refused where it is compiled, with its own reason
+		}
+		if total += n; total > automaton.QueryProgram {
+			return fmt.Sprintf("regexes compile to more than %d instructions, too complex to decide", automaton.QueryProgram)
+		}
+	}
+	return ""
+}
+
+// unparsed is why a regex filter is not modelled when it does not parse or is too large.
+func unparsed(expr string, err error) string {
+	if errors.Is(err, automaton.ErrTooLarge) {
+		return fmt.Sprintf("regex of %d bytes compiles to more than %d instructions, too complex to decide", len(expr), automaton.MaxProgram)
+	}
+	return fmt.Sprintf("regex %q does not parse", expr)
 }
 
 // supersets names the filters of a modelled stage whose model is a superset of what Loki keeps: a
@@ -171,10 +260,10 @@ func regexSuperset(ctx context.Context, expr string) string {
 		return r.(string)
 	}
 	reason := ""
-	ast, err := syntax.Parse(expr, syntax.Perl)
+	ast, err := automaton.Parse(expr)
 	switch {
 	case err != nil:
-		reason = fmt.Sprintf("regex %q does not parse", expr)
+		reason = unparsed(expr, err)
 	case hasFold(ast):
 		reason = fmt.Sprintf("case-insensitive filter %q is modelled as both of Loki's readings", expr)
 	default:
@@ -195,6 +284,9 @@ func regexSuperset(ctx context.Context, expr string) string {
 // pipeline stage that is not modelled exactly. A selection with none is decided exactly for every
 // rule, except that line filters on structured records never are.
 func Assumptions(sel logql.Selection, scopeLabels []string) []string {
+	if why := tooComplex(sel); why != "" {
+		return append(slices.Clone(sel.Unmodelled), why)
+	}
 	var out []string
 	named := false
 	for _, m := range sel.Matchers {
@@ -349,9 +441,9 @@ func positiveExprs(f logql.Filter) ([]string, bool, string) {
 	case "contains":
 		return []string{regexp.QuoteMeta(f.Value)}, true, ""
 	case "regex":
-		ast, err := syntax.Parse(f.Value, syntax.Perl)
+		ast, err := automaton.Parse(f.Value)
 		if err != nil {
-			return nil, false, fmt.Sprintf("regex %q does not parse", f.Value)
+			return nil, false, unparsed(f.Value, err)
 		}
 		if lokiRewrites(ast.Simplify()) && !rewriteKeepsMeaning(ast.Simplify()) {
 			return nil, false, rewrittenByLoki(f.Value)
@@ -379,9 +471,9 @@ func exactPattern(ctx context.Context, f logql.Filter) (*automaton.Pattern, bool
 	case "contains":
 		return automaton.Literal(f.Value), true, ""
 	case "regex":
-		ast, err := syntax.Parse(f.Value, syntax.Perl)
+		ast, err := automaton.Parse(f.Value)
 		if err != nil {
-			return nil, false, fmt.Sprintf("regex %q does not parse", f.Value)
+			return nil, false, unparsed(f.Value, err)
 		}
 		if lokiRewrites(ast.Simplify()) && !rewriteKeepsMeaning(ast.Simplify()) {
 			return nil, false, rewrittenByLoki(f.Value)
@@ -412,8 +504,10 @@ func equivalent(ctx context.Context, a, b *automaton.Pattern) bool {
 	return err1 == nil && err2 == nil && ab && ba
 }
 
+// foldsCase is true for a case-insensitive regex, and for one that does not parse or is too large to
+// compile, which cannot be evaluated either.
 func foldsCase(expr string) bool {
-	ast, err := syntax.Parse(expr, syntax.Perl)
+	ast, err := automaton.Parse(expr)
 	return err != nil || hasFold(ast)
 }
 
@@ -482,7 +576,7 @@ func lowerClass(lower rune) []rune {
 // every line in the language. Only filters whose kept set is known exactly count; anything else
 // gives false. Matchers on other labels are not decided here: a rewrite reuses the same selector.
 func Covers(sel logql.Selection, r Rule) bool {
-	if sel.Rewritten {
+	if sel.Rewritten || tooComplex(sel) != "" {
 		return false
 	}
 	for _, m := range sel.Matchers {

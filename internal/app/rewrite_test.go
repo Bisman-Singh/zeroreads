@@ -278,7 +278,7 @@ func TestGrafanaDatasourcesFailClosed(t *testing.T) {
 }
 
 // rules.json is checked on load: whoever edited it, nothing the emitters or verify would act on
-// differently from what analyze decided gets through. Found by the v1 audit: it was not checked.
+// differently from what analyze decided gets through.
 func TestLoadRulesRefusesWhatAnalyzeWouldNotWrite(t *testing.T) {
 	dir := t.TempDir()
 	c := analyze.Candidate{Service: "svc", Language: `\Ax [0-9]+\z`}
@@ -326,8 +326,8 @@ func TestLoadRulesRefusesWhatAnalyzeWouldNotWrite(t *testing.T) {
 	}
 }
 
-// A gap about one Grafana object names it, so acknowledging it never accepts another object's gap.
-// Found by the v1 audit: grafana-dashboard, once acknowledged, hid every later broken dashboard.
+// A gap about one Grafana object names it, so acknowledging it never accepts another object's gap:
+// one broken dashboard, once acknowledged, does not hide a later one.
 func TestGrafanaGapKeys(t *testing.T) {
 	for _, c := range []struct {
 		url  string
@@ -349,9 +349,9 @@ func TestGrafanaGapKeys(t *testing.T) {
 }
 
 // The ruler's own executions add nothing to its rules once those are read: a current rule is a
-// stored reader, a rewritten or deleted one no longer runs. Found by the e2e: the ruler evaluated a
-// rewritten rule's old query once after the rewrite was applied (it switches on its next poll), and
-// that execution failed verify for the whole evidence window.
+// stored reader, a rewritten or deleted one no longer runs. The ruler can evaluate a rewritten rule's
+// previous query once after the rewrite is applied, until its next poll, and that execution must not
+// fail verify for the whole evidence window.
 func TestRulerExecutionsCoveredByItsRules(t *testing.T) {
 	now := time.Now()
 	executed := func(component, query string) logLine {
@@ -421,8 +421,8 @@ func TestRulerGroupWithASlash(t *testing.T) {
 	}
 }
 
-// Found by the 0.1.2 reviews: a service of 700 pods made Loki refuse the stream count, and the
-// whole analysis stopped. That service's rules are blocked; the others are still counted.
+// A service of 700 pods makes Loki refuse the stream count. That service's rules are blocked; the
+// others are still counted, and the analysis goes on.
 func TestKeepStreamsBeyondTheSeriesLimit(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Query().Get("query"), `"wide"`) {

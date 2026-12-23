@@ -4,6 +4,8 @@ package app
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"fmt"
 	"math"
 	"net/url"
@@ -25,6 +27,8 @@ type Config struct {
 	Discovery DiscoveryConfig `yaml:"discovery"`
 	Drain     DrainConfig     `yaml:"drain"`
 	Evidence  EvidenceConfig  `yaml:"evidence"`
+	// Evaluation bounds how long deciding which queries read which rules may take.
+	Evaluation EvaluationConfig `yaml:"evaluation"`
 	// Runtime is the pipeline the rules are enforced in: collector (OpenTelemetry Collector) or vector.
 	Runtime   string          `yaml:"runtime"`
 	Collector CollectorConfig `yaml:"collector"`
@@ -33,6 +37,28 @@ type Config struct {
 	Policy    PolicyConfig    `yaml:"policy"`
 	Pricing   PricingConfig   `yaml:"pricing"`
 	Output    OutputConfig    `yaml:"output"`
+}
+
+// EvaluationConfig bounds the decisions of one run.
+type EvaluationConfig struct {
+	// Deadline is how long after the command starts zeroreads stops deciding which queries read which
+	// rules. The default fits inside the chart's 15-minute Job deadline with time to report. Past it,
+	// analyze counts every query not yet decided as a reader, and verify exits 1 naming them.
+	Deadline Duration `yaml:"deadline"`
+}
+
+// defaultDeadline is counted from the start of a run, reading the evidence included, so it leaves
+// five minutes of the chart's 15-minute activeDeadlineSeconds to report.
+const defaultDeadline = 10 * time.Minute
+
+// deadline is evaluation.deadline, or its default in a config that was not loaded.
+func (c *Config) deadline() time.Duration {
+	return cmp.Or(c.Evaluation.Deadline.Duration, defaultDeadline)
+}
+
+// decisions bounds ctx by the evaluation deadline, counted from start.
+func (c *Config) decisions(ctx context.Context, start time.Time) (context.Context, context.CancelFunc) {
+	return context.WithDeadline(ctx, start.Add(c.deadline()))
 }
 
 // OutputConfig says what verify prints.
@@ -292,6 +318,9 @@ func (c *Config) defaults() {
 	if c.Evidence.Window.Duration == 0 {
 		c.Evidence.Window.Duration = 30 * 24 * time.Hour
 	}
+	if c.Evaluation.Deadline.Duration == 0 {
+		c.Evaluation.Deadline.Duration = defaultDeadline
+	}
 	for i := range c.Evidence.OpenSearch {
 		o := &c.Evidence.OpenSearch[i]
 		if o.AuditIndex == "" {
@@ -427,6 +456,7 @@ func (c *Config) validateBounds() error {
 		"discovery.window": int64(c.Discovery.Window.Duration), "discovery.slices": int64(c.Discovery.Slices),
 		"discovery.sample_lines_per_service": int64(c.Discovery.SampleLinesPerService), "discovery.min_samples": int64(c.Discovery.MinSamples),
 		"evidence.window": int64(c.Evidence.Window.Duration), "vector.dedupe_ms": int64(c.Vector.DedupeMS),
+		"evaluation.deadline": int64(c.Evaluation.Deadline.Duration),
 	} {
 		if v < 0 || (v == 0 && name != "vector.dedupe_ms") {
 			return fmt.Errorf("%s must be positive", name)

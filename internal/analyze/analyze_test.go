@@ -1,6 +1,7 @@
 package analyze
 
 import (
+	"context"
 	"regexp"
 	"strings"
 	"testing"
@@ -242,7 +243,7 @@ func TestCompensatedQueryOnlyAllowsRollup(t *testing.T) {
 }
 
 // An OpenSearch reader cannot be rewritten: with one present a rule never rolls up, even when every
-// Loki reader could be rewritten. Found by an external review.
+// Loki reader could be rewritten.
 func TestScopedReaderBlocksRollup(t *testing.T) {
 	c := cache
 	c.StreamLabels = map[string]bool{"service_name": true}
@@ -376,11 +377,47 @@ func TestSampledShortLevelsAreSevere(t *testing.T) {
 	}
 }
 
+// lineLevels is every level word, short form and prefix a plain-text header carries, as the line
+// guard must know them within the first 64 characters.
+const lineLevels = `(?i)\A[^\n]{0,64}?(?:(?:\b|_)(?:warn|warning|wrn|err|error|eror|erro|fatal|fata|ftl|crit|critical|` +
+	`panic|pani|pnc|dpanic|severe|alert|emerg|emergency|fail)(?:\b|_)|\b[wef]\d{4} \d\d:\d\d:\d\d|\b[we]! )`
+
+// jsonLevels is a JSON level field holding a number of warning or above, anywhere in a line.
+const jsonLevels = `(?i)"(?:level|lvl|severity|loglevel|log\.level)"\s*:\s*"?(?:[0-4]|[4-9][0-9]|[1-9][0-9]{2,})\b`
+
 // The runtime guard's line check only adds to the default analysis: no rule the default policy lets
-// act carries a line the guard would keep, so enforcement removes what shadow mode measured.
+// act carries a line the guard would keep, so enforcement removes what shadow mode measured. And both
+// know every level below, so neither can lose one.
 func TestDefaultPatternCoversTheLineGuard(t *testing.T) {
-	ok, w, err := automaton.Subset(automaton.MustCompile(emit.SevereLinePattern), automaton.MustCompile(DefaultErrorPattern), 0)
+	const limit = 5 * automaton.DefaultLimit // the whole-pattern proof needs more states than one rule's check gets
+	ok, w, err := automaton.Subset(automaton.MustCompile(emit.SevereLinePattern), automaton.MustCompile(DefaultErrorPattern), limit)
 	if err != nil || !ok {
 		t.Fatalf("subset %v, err %v: %q matches the line guard and not the default error pattern", ok, err, w)
+	}
+	for _, expr := range []string{lineLevels, jsonLevels} {
+		levels := automaton.MustCompile(expr)
+		if ok, w, err := automaton.Subset(levels, automaton.MustCompile(emit.SevereLinePattern), limit); err != nil || !ok {
+			t.Fatalf("subset %v, err %v: %q names a level and the line guard keeps it removable", ok, err, w)
+		}
+		if ok, w, err := automaton.Subset(levels, automaton.MustCompile(DefaultErrorPattern), limit); err != nil || !ok {
+			t.Fatalf("subset %v, err %v: %q names a level and the default error pattern misses it", ok, err, w)
+		}
+	}
+}
+
+// A query left undecided when the run's deadline passes reads the candidate's lines.
+func TestDecideContextCountsUndecidedQueriesAsReaders(t *testing.T) {
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	q := []UsageQuery{{Source: "grafana", Origin: "d/x", Expr: `{service_name="checkout"} |= "never in a heartbeat"`}}
+	recs, err := DecideContext(ctx, []Candidate{heartbeat}, q, nil, nil, DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recs[0].Action != "none" || len(recs[0].Readers) != 1 || recs[0].Readers[0].Reason != "not decided before the evaluation deadline; treated as used" {
+		t.Fatalf("%+v", recs[0])
+	}
+	if recs, _ := Decide([]Candidate{heartbeat}, q, nil, nil, DefaultPolicy()); len(recs[0].Readers) != 0 {
+		t.Fatalf("decided in time, the query reads nothing: %+v", recs[0].Readers)
 	}
 }

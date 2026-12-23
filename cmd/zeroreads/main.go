@@ -11,13 +11,13 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -30,7 +30,7 @@ import (
 
 const usage = `usage:
   zeroreads analyze -c zeroreads.yaml -o DIR
-  zeroreads emit    -c zeroreads.yaml -rules RULES.json [-format collector|vector|fluentbit|policy] [-mode shadow|enforce] [-allow-no-severity-guard] -o FILE
+  zeroreads emit    -c zeroreads.yaml -rules RULES.json [-format collector|vector|fluentbit|policy] [-mode shadow|enforce] [-allow-no-severity-guard] [-include-dated] -o FILE
   zeroreads verify  -c zeroreads.yaml -rules RULES.json [-o KEEP-RULES.json] [-deployed PIPELINE.yaml] [-drift=false] [-json OUT.json]
   zeroreads rewrite -c zeroreads.yaml -rules RULES.json -o DIR [-apply]
   zeroreads reconcile -c zeroreads.yaml -rules RULES.json -before START,END -after START,END [-tolerance 0.05] [-o OUT.json]
@@ -90,7 +90,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	case "analyze":
 		err = runAnalyze(ctx, args[1:])
 	case "emit":
-		err = runEmit(args[1:])
+		err = runEmit(args[1:], stderr)
 	case "verify":
 		code, err = runVerify(ctx, args[1:])
 	case "reconcile":
@@ -117,6 +117,9 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 	return code
 }
+
+// modeUsage is emit's -mode help; every runtime format takes the flag.
+const modeUsage = "shadow or enforce, for the collector, vector and fluentbit formats"
 
 // usageError is a command line that cannot mean what was intended; it exits 2.
 type usageError struct{ msg string }
@@ -145,6 +148,9 @@ func runAnalyze(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := refuseInputs(cfg.Inputs(*cfgPath), filepath.Join(*out, "report.json"), filepath.Join(*out, "report.md"), filepath.Join(*out, "rules.json")); err != nil {
+		return err
+	}
 	rep, err := app.Analyze(ctx, cfg, time.Now())
 	if err != nil {
 		return err
@@ -152,24 +158,19 @@ func runAnalyze(ctx context.Context, args []string) error {
 	if err := app.WriteReport(*out, cfg, rep); err != nil {
 		return err
 	}
-	acted := 0
-	for _, r := range rep.Recommendations {
-		if r.Action != "none" {
-			acted++
-		}
-	}
-	fmt.Printf("%d rules, %d act, %d evidence gaps; wrote %s/report.md, report.json, rules.json\n", len(rep.Recommendations), acted, len(rep.Gaps), *out)
+	fmt.Println(analyzeSummary(rep, *out))
 	return nil
 }
 
-func runEmit(args []string) error {
+func runEmit(args []string, stderr io.Writer) error {
 	fs := flag.NewFlagSet("emit", flag.ExitOnError)
 	cfgPath := fs.String("c", "zeroreads.yaml", "config file")
 	rulesPath := fs.String("rules", "", "rules.json from analyze")
-	mode := fs.String("mode", "shadow", "shadow or enforce (collector format)")
+	mode := fs.String("mode", "shadow", modeUsage)
 	format := fs.String("format", "collector", "collector (OpenTelemetry Collector config), vector (Vector config), fluentbit (Fluent Bit YAML) or policy (Telemetry Policy JSON)")
 	out := fs.String("o", "", "output file (default stdout)")
 	unguarded := fs.Bool("allow-no-severity-guard", false, "policy format only: emit although the format cannot keep warning and error records out of a rule")
+	includeDated := fs.Bool("include-dated", false, "also emit rules whose language holds a fixed date, which match only lines of that date")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -195,11 +196,24 @@ func runEmit(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := refuseInputs(cfg.Inputs(*cfgPath, *rulesPath), *out); err != nil {
+		return err
+	}
+	if !*includeDated {
+		var notes []string
+		rf, notes = rf.WithoutDated()
+		for _, n := range notes {
+			_, _ = fmt.Fprintf(stderr, "emit: %s\n", app.Printable(n)) // a failed write to stderr cannot be reported anywhere
+		}
+	}
 	if err := app.CheckEmit(cfg, rf, *format); err != nil {
 		return err
 	}
+	if len(rf.Rules) == 0 {
+		_, _ = fmt.Fprintf(stderr, "emit: %s\n", noRuleLeft(*format)) // a failed write to stderr cannot be reported anywhere
+	}
 	if *format == "policy" {
-		return emitPolicies(rf, *out)
+		return emitPolicies(rf, *out, stderr)
 	}
 	emitter := map[string]func(*app.Config, *app.RulesFile, emit.Mode) ([]byte, error){
 		"collector": app.EmitCollector, "vector": app.EmitVector, "fluentbit": app.EmitFluentBit}[*format]
@@ -210,8 +224,16 @@ func runEmit(args []string) error {
 	return writeOutput(*out, b)
 }
 
-// emitPolicies writes the rules as Telemetry Policies and says which could not be.
-func emitPolicies(rf *app.RulesFile, out string) error {
+// noRuleLeft says what emit writes when it has no rule to emit.
+func noRuleLeft(format string) string {
+	if format == "policy" {
+		return "no rule is left to emit, so the policy file holds no policy and removes nothing"
+	}
+	return "no rule is left to emit, so the output is the " + format + " config as it was given, without zeroreads rules: nothing is measured or removed"
+}
+
+// emitPolicies writes the rules as Telemetry Policies and says on stderr which could not be.
+func emitPolicies(rf *app.RulesFile, out string, stderr io.Writer) error {
 	scratch, err := os.MkdirTemp("", "zeroreads-policy")
 	if err != nil {
 		return err
@@ -222,10 +244,26 @@ func emitPolicies(rf *app.RulesFile, out string) error {
 		return err
 	}
 	for _, s := range skips {
-		fmt.Fprintf(os.Stderr, "not emitted as a policy: %s: %s\n", s.RuleID, app.Printable(s.Reason))
+		_, _ = fmt.Fprintf(stderr, "not emitted as a policy: %s: %s\n", s.RuleID, app.Printable(s.Reason)) // a failed write to stderr cannot be reported anywhere
 	}
-	fmt.Fprintf(os.Stderr, "policies verified against %s\n", emit.PolicyRuntime)
+	if len(rf.Rules) == 0 {
+		return writeOutput(out, b)
+	}
+	_, _ = fmt.Fprintf(stderr, "policies verified against %s\n", emit.PolicyRuntime) // a failed write to stderr cannot be reported anywhere
 	return writeOutput(out, b)
+}
+
+// refuseInputs refuses to write any of outputs that is one of the inputs; an empty output is none.
+func refuseInputs(inputs []string, outputs ...string) error {
+	for _, o := range outputs {
+		if o == "" {
+			continue
+		}
+		if err := app.RefuseInput(o, inputs); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // writeOutput writes an emitted runtime configuration to path, or to stdout when path is empty.
@@ -253,6 +291,9 @@ func runRewrite(ctx context.Context, args []string) (int, error) {
 	}
 	rf, err := app.LoadRules(*rulesPath)
 	if err != nil {
+		return 0, err
+	}
+	if err := refuseInputs(cfg.Inputs(*cfgPath, *rulesPath), app.RewriteFiles(*out, rf)...); err != nil {
 		return 0, err
 	}
 	res, err := app.Rewrites(ctx, cfg, rf, *out, *apply, time.Now())
@@ -288,13 +329,13 @@ func runRewrite(ctx context.Context, args []string) (int, error) {
 	return 0, nil
 }
 
-// runVerify exits 3 when any enforced rule is no longer safe, and 1 when evidence could not be read
-// and no rule is proven unsafe.
+// runVerify exits 3 when any enforced rule is no longer safe or the deployed config is not the emitted
+// one, and else 1 when evidence could not be read.
 func runVerify(ctx context.Context, args []string) (int, error) {
 	fs := flag.NewFlagSet("verify", flag.ExitOnError)
 	cfgPath := fs.String("c", "zeroreads.yaml", "config file")
 	rulesPath := fs.String("rules", "", "rules.json being enforced")
-	out := fs.String("o", "", "write the rules that are still safe here (the revert); - prints them after the report")
+	out := fs.String("o", "", "write the rules to deploy as the revert here; - prints them after the report, by ID only unless output.show_text is true")
 	deployed := fs.String("deployed", "", "the pipeline config actually deployed, checked against what emit produces")
 	drift := fs.Bool("drift", true, "report template traffic each rule no longer covers")
 	jsonOut := fs.String("json", "", "write the full verify result as JSON here")
@@ -307,6 +348,13 @@ func runVerify(ctx context.Context, args []string) (int, error) {
 	}
 	rf, err := app.LoadRules(*rulesPath)
 	if err != nil {
+		return 0, err
+	}
+	written := []string{*jsonOut}
+	if *out != "-" {
+		written = append(written, *out)
+	}
+	if err := refuseInputs(cfg.Inputs(*cfgPath, *rulesPath, *deployed), written...); err != nil {
 		return 0, err
 	}
 	opt := app.VerifyOptions{Drift: *drift}
@@ -325,13 +373,19 @@ func runVerify(ctx context.Context, args []string) (int, error) {
 		}
 	}
 	if *jsonOut != "" {
-		if err := app.WriteJSON(*jsonOut, res, app.SharedFile); err != nil {
+		if err := app.WriteJSON(*jsonOut, res.Shown(cfg.Output.ShowText), app.SharedFile); err != nil {
 			return 0, err
 		}
 	}
 	if err := writeStepSummary(res, len(rf.Rules)); err != nil {
 		return 0, err
 	}
+	printFindings(res)
+	return printVerdict(os.Stdout, res, len(rf.Rules), *out, cfg.Output.ShowText)
+}
+
+// printFindings prints each rule's drift and what verify could not check.
+func printFindings(res *app.VerifyResult) {
 	for _, d := range res.Drift {
 		if d.Status != "drifting" {
 			continue
@@ -346,37 +400,9 @@ func runVerify(ctx context.Context, args []string) (int, error) {
 	for _, u := range res.Unchecked {
 		fmt.Printf("verify: could not check: %s\n", app.Printable(u))
 	}
-	if res.TextHidden {
-		defer fmt.Printf("verify: %s\n", app.HiddenTextNote)
+	if res.DriftUnmeasured != "" {
+		fmt.Printf("verify: drift could not be measured: %s\n", app.Printable(res.DriftUnmeasured))
 	}
-	if len(res.Violations) == 0 {
-		if len(res.Unchecked) > 0 {
-			fmt.Printf("verify: could not check the %d enforced rules; none is proven unsafe, so there is nothing to revert\n", len(rf.Rules))
-			return 1, nil
-		}
-		fmt.Printf("verify: all %d enforced rules are still safe\n", len(rf.Rules))
-		return 0, nil
-	}
-	for _, v := range res.Violations {
-		fmt.Printf("verify: rule %s is no longer safe:\n", v.RuleID)
-		for _, r := range v.Reasons {
-			fmt.Printf("  - %s\n", app.Printable(r))
-		}
-	}
-	if len(res.Unchecked) > 0 {
-		fmt.Printf("verify: %d of %d rules must be reverted; the other %d could not be fully checked\n", len(res.Violations), len(rf.Rules), len(res.Keep.Rules))
-	} else {
-		fmt.Printf("verify: %d of %d rules must be reverted; %d remain safe\n", len(res.Violations), len(rf.Rules), len(res.Keep.Rules))
-	}
-	if *out == "-" {
-		// Printed so a scheduled Job keeps it in its log: emit and deploy these rules to revert.
-		b, err := json.MarshalIndent(res.Keep, "", "  ")
-		if err != nil {
-			return 0, err
-		}
-		fmt.Printf("verify: rules that remain safe (emit and deploy these to revert):\n%s\n", b)
-	}
-	return 3, nil
 }
 
 // writeStepSummary appends the verify result to $GITHUB_STEP_SUMMARY when running in GitHub Actions.
@@ -433,6 +459,9 @@ func runReconcile(ctx context.Context, args []string) (int, error) {
 	}
 	rf, err := app.LoadRules(*rulesPath)
 	if err != nil {
+		return 0, err
+	}
+	if err := refuseInputs(cfg.Inputs(*cfgPath, *rulesPath), *out); err != nil {
 		return 0, err
 	}
 	before, err := parseWindow(*beforeS)

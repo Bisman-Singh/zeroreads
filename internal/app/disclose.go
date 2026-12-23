@@ -1,8 +1,13 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
+
+	"github.com/Bisman-Singh/zeroreads/internal/analyze"
+	"github.com/Bisman-Singh/zeroreads/internal/fetch"
 )
 
 // HiddenTextNote says what verify left out and how to see it.
@@ -35,6 +40,17 @@ func (d *disclosure) readerReason(source, origin, expr, witness string, widened 
 	return msg
 }
 
+// query names one query: its source and origin, and its text only when shown, else a short hash
+// that tells two queries of one origin apart.
+func (d *disclosure) query(source, origin, expr string) string {
+	if d.show {
+		return fmt.Sprintf("%s %s: %s", source, origin, expr)
+	}
+	d.hidden = true
+	h := sha256.Sum256([]byte(expr))
+	return fmt.Sprintf("%s %s, query %s", source, origin, hex.EncodeToString(h[:6]))
+}
+
 // rollupReason is why a query would count or show a rollup's records.
 func (d *disclosure) rollupReason(source, origin, expr string) string {
 	if d.show {
@@ -54,6 +70,25 @@ func (d *disclosure) errorLike(why, example string, ok bool) string {
 	}
 	d.hidden = true
 	return why
+}
+
+// gap is a gap's reason, without what a source answered unless text is shown: a source's error can
+// quote its stored queries and lines, and the queries zeroreads sent it.
+func (d *disclosure) gap(g analyze.Gap) string {
+	if d.show || g.Quiet == "" || g.Quiet == g.Reason {
+		return g.Reason
+	}
+	d.hidden = true
+	return g.Quiet
+}
+
+// err is an error's text, without what a source answered unless text is shown.
+func (d *disclosure) err(err error) string {
+	if q := fetch.Quiet(err); !d.show && q != err.Error() {
+		d.hidden = true
+		return q
+	}
+	return err.Error()
 }
 
 // drift leaves out the stored lines drift quotes, unless they are shown.

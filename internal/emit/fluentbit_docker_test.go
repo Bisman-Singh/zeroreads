@@ -93,7 +93,8 @@ func runFluentBitEnv(t *testing.T, cfg []byte, recs []record, env []string) ([]f
 	// Fluent Bit exits at stdin EOF without draining rewrite_tag's emitter, so part of the raw copy
 	// would be lost (reproduced with the user config alone). stdin stays open until the whole raw
 	// copy is out, then closes so the rest flushes.
-	args := []string{"run", "-i", "--rm", "-v", dir + ":/w"}
+	name := fmt.Sprintf("zeroreads-fluentbit-%d", time.Now().UnixNano())
+	args := []string{"run", "-i", "--rm", "--name", name, "-v", dir + ":/w"}
 	for _, e := range env {
 		args = append(args, "-e", e)
 	}
@@ -109,7 +110,8 @@ func runFluentBitEnv(t *testing.T, cfg []byte, recs []record, env []string) ([]f
 	var outBuf strings.Builder
 	rawSeen := 0
 	closed := false
-	timer := time.AfterFunc(90*time.Second, func() { stdin.Close(); cmd.Process.Kill() })
+	// Killing the docker CLI would leave the container running, so the container is killed by name.
+	timer := time.AfterFunc(90*time.Second, func() { stdin.Close(); exec.Command("docker", "kill", name).Run(); cmd.Process.Kill() })
 	defer timer.Stop()
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 1<<20), 64<<20)
@@ -175,6 +177,11 @@ func runFluentBitEnv(t *testing.T, cfg []byte, recs []record, env []string) ([]f
 					}
 					if _, leaked := fields["zeroreads_rule"]; leaked {
 						t.Fatalf("zeroreads_rule leaked downstream: %v", fields)
+					}
+					for k := range fields {
+						if strings.HasPrefix(k, levelText) {
+							t.Fatalf("%s leaked downstream: %v", k, fields)
+						}
 					}
 					res = append(res, r)
 				}
@@ -341,6 +348,12 @@ func TestFluentBitSeverityGuard(t *testing.T) {
 		{map[string]any{"level": "info"}, false, true},
 		{map[string]any{"lvl": "Fatal"}, false, false},
 		{map[string]any{"body.level": "crit"}, true, false},
+		{map[string]any{"level": 50}, false, false},
+		{map[string]any{"severity": 3}, false, false},
+		{map[string]any{"level": 40.5}, false, false},
+		{map[string]any{"level": 30}, false, true},
+		{map[string]any{"body.level": 60}, true, false},
+		{map[string]any{"body.level": 20}, true, true},
 		{nil, true, true},
 	}
 	var recs []record
@@ -377,7 +390,7 @@ func TestFluentBitSeverityGuard(t *testing.T) {
 }
 
 // Fluent Bit expands ${NAME} anywhere in its configuration and has no escape for it: values from
-// the logs must reach it only as regex escapes. Found by the v1 audit.
+// the logs must reach it only as regex escapes.
 func TestFluentBitWritesDollarLiterally(t *testing.T) {
 	svc, text := "svc${SECRET}", "cost ${SECRET} x"
 	rules := []Rule{{ID: "r-dollar", ScopeAttr: "service.name", ScopeValue: svc, Language: `\A` + regexp.QuoteMeta(text) + `\z`, Action: "drop"}}

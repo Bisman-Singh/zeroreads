@@ -245,7 +245,7 @@ evidence:
 `+rc.section+`policy:
   actions: %s
   sample_percent: 30
-  acknowledge: ["%s", querylog-window]
+  acknowledge: ["%s", querylog-window, querylog-tag-reused]
 `, e.loki, gen.IPMaskName, gen.IPMaskPattern, grafanaURL, userPath, rc.actions, grafanaGap("queryhistory", grafanaURL))), 0o644)
 
 	// 1. Analyze.

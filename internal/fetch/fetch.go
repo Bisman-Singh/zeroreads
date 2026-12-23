@@ -11,10 +11,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,14 +49,14 @@ type Response struct {
 	secrets []string
 }
 
+// ErrUndecodable marks an answer that arrived and could not be read. Something was there and what it
+// holds is unknown, so it may name a reader: it is evidence missing, never an outage.
+var ErrUndecodable = errors.New("fetch: the answer could not be read")
+
 // Unanswered reports whether err means a request brought back nothing usable: it failed, or the server
-// answered with an error status or only part of an answer. An answer that arrived but could not be
-// decoded is not: something was there, and what it holds is unknown.
-func Unanswered(err error) bool {
-	var syntax *json.SyntaxError
-	var typ *json.UnmarshalTypeError
-	return err != nil && !errors.As(err, &syntax) && !errors.As(err, &typ)
-}
+// answered with an error status or only part of an answer. An answer that arrived and could not be
+// read, ErrUndecodable, is not one.
+func Unanswered(err error) bool { return err != nil && !errors.Is(err, ErrUndecodable) }
 
 // OK reports a 2xx status.
 func (r Response) OK() bool { return r.Status/100 == 2 }
@@ -72,6 +74,7 @@ func Do(ctx context.Context, c *http.Client, req *http.Request) (Response, error
 	for attempt := 1; ; attempt++ {
 		res, retryAfter, err := once(&guarded, req.Clone(ctx))
 		res.secrets = credentials(req)
+		err = withoutRedirectTarget(err, res.secrets)
 		if attempt == attempts || !transient(req.Method, res.Status, err) {
 			return res, err
 		}
@@ -109,15 +112,37 @@ func once(c *http.Client, req *http.Request) (res Response, retryAfter time.Dura
 // and a redirected write is resent as a GET, whose answer would look like the write succeeded.
 func redirect(req *http.Request, via []*http.Request) error {
 	first := via[0]
+	secrets := secretForms(credentials(first))
 	switch {
 	case first.Method != http.MethodGet:
-		return fmt.Errorf("%w: %s %s was redirected; a write is never redirected", ErrRedirect, first.Method, first.URL.Redacted())
+		return fmt.Errorf("%w: %s %s was redirected; a write is never redirected", ErrRedirect, first.Method, where(first.URL, secrets))
 	case req.URL.Scheme != first.URL.Scheme || req.URL.Host != first.URL.Host:
-		return fmt.Errorf("%w: %s was redirected to another server, %s", ErrRedirect, first.URL.Redacted(), req.URL.Redacted())
+		return fmt.Errorf("%w: %s was redirected to another server, %s", ErrRedirect, where(first.URL, secrets), where(req.URL, secrets))
 	case len(via) >= 10:
-		return fmt.Errorf("%w: %s was redirected 10 times", ErrRedirect, first.URL.Redacted())
+		return fmt.Errorf("%w: %s was redirected 10 times", ErrRedirect, where(first.URL, secrets))
 	}
 	return nil
+}
+
+// where names u in an error without its query, fragment and password, which can carry a token,
+// and without the request's credentials, which a server can put into its path.
+func where(u *url.URL, secrets []string) string {
+	return redact(bareURL(u), secrets)
+}
+
+// withoutRedirectTarget names a refused redirect's target in the client's error as where does: the
+// client quotes the Location as the server sent it.
+func withoutRedirectTarget(err error, secrets []string) error {
+	var ue *url.Error
+	if !errors.Is(err, ErrRedirect) || !errors.As(err, &ue) {
+		return err
+	}
+	if u, perr := url.Parse(ue.URL); perr == nil {
+		ue.URL = where(u, secretForms(secrets))
+	} else {
+		ue.URL = "a location that does not parse"
+	}
+	return err
 }
 
 func transient(method string, status int, err error) bool {
@@ -182,13 +207,21 @@ func credentials(req *http.Request) []string {
 const redacted = "[redacted]"
 
 // Excerpt is the start of a failed answer's body, for an error message: bodies can be whole HTML
-// pages or stack traces. Every secret is replaced, as it is and as JSON or a URL would escape it,
-// before the body is cut, so no part of one is left at the cut.
+// pages or stack traces. Every secret is replaced, as it is and as JSON, URLs and base64 spell it,
+// and so is any Basic or Bearer credential, before the body is cut, so no part of one is left at
+// the cut. When the body decoded shows a secret it spells some other way, the excerpt is of the
+// decoded body.
 func Excerpt(body []byte, secrets ...string) string {
 	const n = 512
-	s := strings.TrimSpace(string(body))
-	for _, f := range secretForms(secrets) {
-		s = strings.ReplaceAll(s, f, redacted)
+	forms := secretForms(secrets)
+	// Only the start is shown, so only the start is redacted: an escaped secret is at most 6 times
+	// its length, and a huge body costs no more than a short one.
+	raw := strings.TrimSpace(string(body[:min(len(body), n+8*longest(forms)+64)]))
+	s := redact(raw, forms)
+	if plain := unescaped(raw); plain != raw {
+		if r := redact(plain, forms); r != plain {
+			s = r
+		}
 	}
 	if len(s) <= n {
 		return s
@@ -200,8 +233,47 @@ func Excerpt(body []byte, secrets ...string) string {
 	return s[:cut] + "..."
 }
 
-// secretForms are the secrets as they are and as JSON (with and without HTML escaping) and URLs
-// escape them, longest first, so a secret inside another is replaced as part of the longer one.
+// authValue is a credential after its scheme, as an Authorization header or a message about one
+// spells it.
+var authValue = regexp.MustCompile(`(?i)\b(basic|bearer)\s+\S+`)
+
+// redact replaces every form of a secret, longest first, then any Basic or Bearer credential.
+func redact(s string, forms []string) string {
+	for _, f := range forms {
+		s = strings.ReplaceAll(s, f, redacted)
+	}
+	return authValue.ReplaceAllString(s, "${1} "+redacted)
+}
+
+// escapes are the JSON escapes and percent escapes a server may spell a secret with.
+var escapes = regexp.MustCompile(`\\u[0-9a-fA-F]{4}|\\["\\/]|%[0-9a-fA-F]{2}`)
+
+// unescaped is s with HTML entities, JSON escapes and percent escapes decoded and line breaks
+// removed, so a secret spelt with them, or wrapped across lines, reads as itself.
+func unescaped(s string) string {
+	s = escapes.ReplaceAllStringFunc(html.UnescapeString(s), func(e string) string {
+		switch {
+		case e[0] == '%':
+			b, _ := strconv.ParseUint(e[1:], 16, 8) // the pattern holds two hex digits
+			return string([]byte{byte(b)})
+		case e[1] == 'u':
+			r, _ := strconv.ParseUint(e[2:], 16, 16) // the pattern holds four hex digits
+			return string(rune(r))
+		}
+		return e[1:]
+	})
+	return strings.NewReplacer("\r", "", "\n", "").Replace(s)
+}
+
+func longest(forms []string) int {
+	if len(forms) == 0 {
+		return 0
+	}
+	return len(forms[0]) // secretForms sorts longest first
+}
+
+// secretForms are the secrets as they are and as JSON (with and without HTML escaping), URLs and
+// base64 spell them, longest first, so a secret inside another is replaced as part of the longer one.
 func secretForms(secrets []string) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -217,6 +289,8 @@ func secretForms(secrets []string) []string {
 		add(jsonString(s, false))
 		add(url.QueryEscape(s))
 		add(url.PathEscape(s))
+		add(base64.RawStdEncoding.EncodeToString([]byte(s)))
+		add(base64.RawURLEncoding.EncodeToString([]byte(s)))
 	}
 	sort.SliceStable(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
 	return out

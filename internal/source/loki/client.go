@@ -110,7 +110,7 @@ func (c *Client) RuleNamespace(ctx context.Context, namespace string) ([]byte, e
 	}
 	var doc map[string][]any
 	if err := yaml.Unmarshal(body, &doc); err != nil {
-		return nil, fmt.Errorf("loki: decode rules: %w", err)
+		return nil, fmt.Errorf("loki: rules: %w", fetch.Undecodable(err))
 	}
 	groups, ok := doc[namespace]
 	if !ok {
@@ -133,6 +133,9 @@ type HTTPError struct {
 }
 
 func (e *HTTPError) Error() string { return fmt.Sprintf("loki: HTTP %d: %s", e.Status, e.Body) }
+
+// Quiet leaves the answer out: Loki can quote the query it was sent.
+func (e *HTTPError) Quiet() string { return fmt.Sprintf("loki: HTTP %d", e.Status) }
 
 // Refused reports whether Loki refused a query it cannot parse. Only that query is wrong: another
 // query with a different pattern in it can still be answered.
@@ -231,12 +234,12 @@ func (c *Client) Each(ctx context.Context, query string, start, end time.Time, p
 type pager struct {
 	c     *Client
 	query string
-	max   int // the most lines one page may ask for
+	max   int // the most lines one page may ask for, never above MaxLines
 	limit int // lines the next page asks for
 }
 
 func (c *Client) pager(query string, pageSize int) *pager {
-	if pageSize <= 0 {
+	if pageSize <= 0 || pageSize > MaxLines {
 		pageSize = MaxLines
 	}
 	return &pager{c: c, query: query, max: pageSize, limit: min(firstPage, pageSize)}
@@ -373,7 +376,7 @@ func (c *Client) pageFrom(ctx context.Context, query string, start, end time.Tim
 	// backwards and repeat pages forever, or count lines twice.
 	for _, e := range page {
 		if e.TS.Before(start) || !e.TS.Before(end) {
-			return nil, 0, fmt.Errorf("loki: a line at %s is outside the requested range %s..%s", e.TS.Format(time.RFC3339Nano), start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano))
+			return nil, 0, fmt.Errorf("loki: %w", fetch.Unexpected("a line at %s is outside the requested range %s..%s", e.TS, start, end))
 		}
 	}
 	sort.SliceStable(page, func(i, j int) bool { return page[i].TS.Before(page[j].TS) })
@@ -391,28 +394,28 @@ func decodeStreams(body []byte) ([]Entry, error) {
 			} `json:"result"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, fmt.Errorf("loki: decode: %w", err)
+	if err := fetch.Decode(body, &resp); err != nil {
+		return nil, fmt.Errorf("loki: %w", err)
 	}
 	if resp.Data.ResultType != "streams" {
-		return nil, fmt.Errorf("loki: expected streams, got %q", resp.Data.ResultType)
+		return nil, fmt.Errorf("loki: %w", fetch.Unexpected("expected streams, got %q", resp.Data.ResultType))
 	}
 	var out []Entry
 	for _, r := range resp.Data.Result {
 		for _, v := range r.Values {
 			if len(v) < 2 {
-				return nil, fmt.Errorf("loki: malformed value")
+				return nil, fmt.Errorf("loki: %w", fetch.Unexpected("a line without both a timestamp and a text"))
 			}
 			var tsStr, line string
-			if err := json.Unmarshal(v[0], &tsStr); err != nil {
-				return nil, err
+			if err := fetch.Decode(v[0], &tsStr); err != nil {
+				return nil, fmt.Errorf("loki: a line's timestamp: %w", err)
 			}
-			if err := json.Unmarshal(v[1], &line); err != nil {
-				return nil, err
+			if err := fetch.Decode(v[1], &line); err != nil {
+				return nil, fmt.Errorf("loki: a line's text: %w", err)
 			}
 			ns, err := strconv.ParseInt(tsStr, 10, 64)
 			if err != nil {
-				return nil, fmt.Errorf("loki: timestamp %q: %w", tsStr, err)
+				return nil, fmt.Errorf("loki: %w", fetch.Unexpected("a timestamp %q is not a whole number", tsStr))
 			}
 			out = append(out, Entry{Labels: r.Stream, TS: time.Unix(0, ns).UTC(), Line: line})
 		}
@@ -511,7 +514,7 @@ func (c *Client) BusySteps(ctx context.Context, query string, start, end time.Ti
 		for _, p := range points {
 			k := int((p.at.Sub(s.Start)+step/2)/step) - 1
 			if k < k0 || k >= k1 || p.at.Sub(s.End(k)).Abs() > time.Second {
-				return Steps{}, fmt.Errorf("loki: a count at %s is not at the end of a step asked for", p.at.Format(time.RFC3339Nano))
+				return Steps{}, fmt.Errorf("loki: %w", fetch.Unexpected("a count at %s is not at the end of a step asked for", p.at))
 			}
 			s.Busy[k] = s.Busy[k] || p.value > 0
 		}
@@ -538,21 +541,21 @@ func decodeMatrix(body []byte) ([]point, error) {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	if err := dec.Decode(&resp); err != nil {
-		return nil, fmt.Errorf("loki: decode: %w", err)
+		return nil, fmt.Errorf("loki: %w", fetch.Undecodable(err))
 	}
 	if resp.Data.ResultType != "matrix" {
-		return nil, fmt.Errorf("loki: expected matrix, got %q", resp.Data.ResultType)
+		return nil, fmt.Errorf("loki: %w", fetch.Unexpected("expected matrix, got %q", resp.Data.ResultType))
 	}
 	var out []point
 	for _, r := range resp.Data.Result {
 		for _, v := range r.Values {
 			at, err := v[0].Float64()
 			if err != nil {
-				return nil, fmt.Errorf("loki: time %q: %w", v[0], err)
+				return nil, fmt.Errorf("loki: %w", fetch.Unexpected("a time %q is not a number", v[0]))
 			}
 			val, err := v[1].Float64()
 			if err != nil {
-				return nil, fmt.Errorf("loki: value %q: %w", v[1], err)
+				return nil, fmt.Errorf("loki: %w", fetch.Unexpected("a value %q is not a number", v[1]))
 			}
 			out = append(out, point{at: time.UnixMilli(int64(at*1000 + 0.5)).UTC(), value: val})
 		}
@@ -584,21 +587,21 @@ func (c *Client) Instant(ctx context.Context, query string, at time.Time) ([]Sam
 			} `json:"result"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, fmt.Errorf("loki: decode: %w", err)
+	if err := fetch.Decode(body, &resp); err != nil {
+		return nil, fmt.Errorf("loki: %w", err)
 	}
 	if resp.Data.ResultType != "vector" {
-		return nil, fmt.Errorf("loki: expected vector, got %q", resp.Data.ResultType)
+		return nil, fmt.Errorf("loki: %w", fetch.Unexpected("expected vector, got %q", resp.Data.ResultType))
 	}
 	var out []Sample
 	for _, r := range resp.Data.Result {
 		var s string
-		if err := json.Unmarshal(r.Value[1], &s); err != nil {
-			return nil, err
+		if err := fetch.Decode(r.Value[1], &s); err != nil {
+			return nil, fmt.Errorf("loki: a sample's value: %w", err)
 		}
 		v, err := strconv.ParseFloat(s, 64)
 		if err != nil {
-			return nil, fmt.Errorf("loki: value %q: %w", s, err)
+			return nil, fmt.Errorf("loki: %w", fetch.Unexpected("a value %q is not a number", s))
 		}
 		out = append(out, Sample{Labels: r.Metric, Value: v})
 	}
@@ -617,8 +620,8 @@ func (c *Client) LabelValues(ctx context.Context, label string, start, end time.
 	var resp struct {
 		Data []string `json:"data"`
 	}
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, fmt.Errorf("loki: decode: %w", err)
+	if err := fetch.Decode(body, &resp); err != nil {
+		return nil, fmt.Errorf("loki: %w", err)
 	}
 	sort.Strings(resp.Data)
 	return resp.Data, nil
@@ -638,8 +641,8 @@ func (c *Client) LabelNames(ctx context.Context, selector string, start, end tim
 	var resp struct {
 		Data []string `json:"data"`
 	}
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, fmt.Errorf("loki: decode: %w", err)
+	if err := fetch.Decode(body, &resp); err != nil {
+		return nil, fmt.Errorf("loki: %w", err)
 	}
 	sort.Strings(resp.Data)
 	return resp.Data, nil

@@ -70,15 +70,15 @@ func (c *Config) openSearchEvidence(ctx context.Context, from, now time.Time, se
 func (o OpenSearchConfig) evidence(ctx context.Context, from, now time.Time, services []string, rep *Report) ([]analyze.ScopedReader, []analyze.Gap) {
 	src := "opensearch " + o.Name
 	gap := func(g opensearch.Gap) analyze.Gap {
-		return analyze.Gap{Source: src, Origin: g.Origin, Key: g.Key, Reason: g.Reason, Outage: g.Outage}
+		return analyze.Gap{Source: src, Origin: g.Origin, Key: g.Key, Reason: g.Reason, Quiet: g.Quiet, Outage: g.Outage}
 	}
 	cl, err := o.client()
 	if err != nil {
-		return nil, []analyze.Gap{{Source: src, Origin: o.URL, Key: "opensearch-unreadable", Reason: err.Error(), Outage: true}}
+		return nil, []analyze.Gap{unreadGap(src, o.URL, "opensearch-unreadable", err)}
 	}
 	cat, err := cl.Catalog(ctx)
 	if err != nil {
-		return nil, []analyze.Gap{{Source: src, Origin: o.URL, Key: "opensearch-unreadable", Reason: err.Error(), Outage: true}}
+		return nil, []analyze.Gap{unreadGap(src, o.URL, "opensearch-unreadable", err)}
 	}
 	res := (&opensearch.Reader{Client: cl, AuditIndex: o.AuditIndex, DashboardsIndex: o.DashboardsIndex, ProveLive: o.ProveLive}).Read(ctx, from, now)
 	rep.Evidence.OpenSearchUses += len(res.Uses)

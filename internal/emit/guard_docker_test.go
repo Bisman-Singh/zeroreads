@@ -37,6 +37,9 @@ func vectorGuard(t *testing.T, language string, cases []guardCase) {
 		for k, v := range c.levels {
 			ev[k] = v
 		}
+		for k, v := range c.values {
+			ev[k] = v
+		}
 		b, _ := json.Marshal(ev)
 		in.Write(b)
 		in.WriteByte('\n')
@@ -51,7 +54,7 @@ func vectorGuard(t *testing.T, language string, cases []guardCase) {
 	want := 0.0
 	for i, c := range cases {
 		if kept[i] == c.removed {
-			t.Errorf("%q %v: kept=%v, want removed=%v", c.text, c.levels, kept[i], c.removed)
+			t.Errorf("%q %v %v: kept=%v, want removed=%v", c.text, c.levels, c.values, kept[i], c.removed)
 		}
 		if c.removed {
 			want++
@@ -76,6 +79,9 @@ func fluentBitGuard(t *testing.T, language string, cases []guardCase) {
 		for k, v := range c.levels {
 			extra[k] = v
 		}
+		for k, v := range c.values {
+			extra[k] = v
+		}
 		recs[i] = record{service: "checkout", text: c.text, extra: extra}
 	}
 	got, metrics := runFluentBit(t, cfg, recs)
@@ -88,7 +94,7 @@ func fluentBitGuard(t *testing.T, language string, cases []guardCase) {
 	want := 0
 	for _, c := range cases {
 		if delivered[c.text] == c.removed {
-			t.Errorf("%q %v: delivered=%v, want removed=%v", c.text, c.levels, delivered[c.text], c.removed)
+			t.Errorf("%q %v %v: delivered=%v, want removed=%v", c.text, c.levels, c.values, delivered[c.text], c.removed)
 		}
 		if c.removed {
 			want++
@@ -161,6 +167,9 @@ service:
 		for k, v := range c.levels {
 			lr.Attributes().PutStr(k, v)
 		}
+		for k, v := range c.values {
+			putValue(lr.Attributes(), k, v)
+		}
 	}
 	in, err := (&plog.JSONMarshaler{}).MarshalLogs(ld)
 	if err != nil {
@@ -191,7 +200,7 @@ service:
 	}
 	for i, c := range cases {
 		if kept[int64(i)] == c.removed {
-			t.Errorf("%q %v: kept=%v, want removed=%v", c.text, c.levels, kept[int64(i)], c.removed)
+			t.Errorf("%q %v %v: kept=%v, want removed=%v", c.text, c.levels, c.values, kept[int64(i)], c.removed)
 		}
 	}
 	if got := deltaTotals(t, filepath.Join(dir, "metrics.json"), "zeroreads.rule.lines.")["r-guard"]; got != float64(want) {
@@ -233,4 +242,28 @@ func TestVectorGuardsShortLevels(t *testing.T) {
 
 func TestFluentBitGuardsShortLevels(t *testing.T) {
 	fluentBitGuard(t, `\AINFO heartbeat [0-9]+\z`, shortLevels)
+}
+
+func TestVectorGuardsNumericLevels(t *testing.T) {
+	vectorGuard(t, `\AINFO heartbeat [0-9]+\z`, numericLevels)
+}
+
+func TestFluentBitGuardsNumericLevels(t *testing.T) {
+	fluentBitGuard(t, `\AINFO heartbeat [0-9]+\z`, numericLevels)
+}
+
+func TestCollectorDockerGuardsNumericLevels(t *testing.T) {
+	collectorDockerGuard(t, `\AINFO heartbeat [0-9]+\z`, numericLevels)
+}
+
+func TestVectorGuardsJSONBodyLevels(t *testing.T) {
+	vectorGuard(t, jsonLevelLanguage, jsonLevels)
+}
+
+func TestFluentBitGuardsJSONBodyLevels(t *testing.T) {
+	fluentBitGuard(t, jsonLevelLanguage, jsonLevels)
+}
+
+func TestCollectorDockerGuardsJSONBodyLevels(t *testing.T) {
+	collectorDockerGuard(t, jsonLevelLanguage, jsonLevels)
 }

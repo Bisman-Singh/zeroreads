@@ -10,6 +10,7 @@ package opensearch
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -72,47 +73,66 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 	if out == nil {
 		return nil
 	}
-	if err := partial(res.Body); err != nil {
-		return fmt.Errorf("opensearch: %s %s: %w", method, path, err)
+	if searched(path) {
+		if err := partial(res.Body); err != nil {
+			return fmt.Errorf("opensearch: %s %s: %w", method, path, err)
+		}
 	}
-	if err := json.Unmarshal(res.Body, out); err != nil {
-		return fmt.Errorf("opensearch: %s %s: decode: %w", method, path, err)
+	if err := fetch.Decode(res.Body, out); err != nil {
+		return fmt.Errorf("opensearch: %s %s: %w", method, path, err)
 	}
 	return nil
 }
 
+// searched reports whether path is a search, scroll or count, whose answer says how many shards
+// answered. Other answers are keyed by index or pipeline names, which may be the same words.
+func searched(path string) bool {
+	p, _, _ := strings.Cut(path, "?")
+	return strings.HasSuffix(p, "/_search") || strings.HasSuffix(p, "/_count") || p == "/_search/scroll"
+}
+
 // partial is an error when a search or count answered with a success status from only some shards,
 // or timed out: the hits, counts and aggregations hold only what the shards that answered in time
-// found, so audit entries and documents in the others are unseen.
+// found, so audit entries and documents in the others are unseen. A shard count or timeout flag that
+// does not decode is an answer that could not be read.
 func partial(body []byte) error {
 	var a struct {
 		TimedOut bool `json:"timed_out"`
 		Shards   *struct {
-			Total    int `json:"total"`
-			Failed   int `json:"failed"`
-			Failures []struct {
+			Total      int  `json:"total"`
+			Successful *int `json:"successful"`
+			Skipped    int  `json:"skipped"`
+			Failed     int  `json:"failed"`
+			Failures   []struct {
 				Reason struct {
 					Type string `json:"type"`
 				} `json:"reason"`
 			} `json:"failures"`
 		} `json:"_shards"`
 	}
-	if json.Unmarshal(body, &a) != nil {
-		return nil // not an object with these fields; decoding the answer reports it
+	var syntax *json.SyntaxError
+	if err := json.Unmarshal(body, &a); errors.As(err, &syntax) {
+		return nil // not JSON; decoding the answer reports it
+	} else if err != nil {
+		return fetch.Undecodable(err)
 	}
 	var why []string
-	if a.Shards != nil && a.Shards.Failed > 0 {
+	switch sh := a.Shards; {
+	case sh == nil:
+	case sh.Failed > 0:
 		types := map[string]bool{}
-		for _, f := range a.Shards.Failures {
+		for _, f := range sh.Failures {
 			if f.Reason.Type != "" {
 				types[f.Reason.Type] = true
 			}
 		}
-		w := fmt.Sprintf("%d of %d shards failed", a.Shards.Failed, a.Shards.Total)
+		w := fmt.Sprintf("%d of %d shards failed", sh.Failed, sh.Total)
 		if len(types) > 0 {
 			w += " (" + strings.Join(slices.Sorted(maps.Keys(types)), ", ") + ")"
 		}
 		why = append(why, w)
+	case sh.Successful != nil && *sh.Successful+sh.Skipped < sh.Total:
+		why = append(why, fmt.Sprintf("only %d of %d shards answered", *sh.Successful+sh.Skipped, sh.Total))
 	}
 	if a.TimedOut {
 		why = append(why, "the search timed out")
@@ -146,6 +166,12 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("opensearch: %s %s: HTTP %d: %s", e.Method, e.Path, e.Status, e.Body)
 }
 
+// Quiet leaves the answer and the path's query out: an answer can quote the search it was sent.
+func (e *HTTPError) Quiet() string {
+	path, _, _ := strings.Cut(e.Path, "?")
+	return fmt.Sprintf("opensearch: %s %s: HTTP %d", e.Method, path, e.Status)
+}
+
 // notFound reports a 404 whose body contains want.
 func notFound(err error, want string) bool {
 	var he *HTTPError
@@ -168,6 +194,8 @@ type Use struct {
 // Gap is evidence that could not be read.
 type Gap struct {
 	Key, Origin, Reason string
+	// Quiet is Reason without what OpenSearch answered, or "" when Reason quotes none of it.
+	Quiet string
 	// Outage means a request brought back nothing usable, or only part of an answer, so what it was
 	// for was not looked at. A gap about something read but not understood is not one.
 	Outage bool
@@ -175,7 +203,7 @@ type Gap struct {
 
 // unread is a gap for what a failed request was for; err decides whether it is an outage.
 func unread(key, origin string, err error) Gap {
-	return Gap{Key: key, Origin: origin, Reason: err.Error(), Outage: fetch.Unanswered(err)}
+	return Gap{Key: key, Origin: origin, Reason: err.Error(), Quiet: fetch.Quiet(err), Outage: fetch.Unanswered(err)}
 }
 
 // Result is everything read.
@@ -247,7 +275,7 @@ func (r *Reader) checkSearchPipelines(ctx context.Context, res *Result) {
 	case notFound(err, ""):
 		return // none defined
 	case err != nil:
-		res.Gaps = append(res.Gaps, Gap{Key: "opensearch-search-pipelines", Origin: "search pipelines", Reason: "search pipelines could not be listed: " + err.Error(),
+		res.Gaps = append(res.Gaps, Gap{Key: "opensearch-search-pipelines", Origin: "search pipelines", Reason: "search pipelines could not be listed: " + err.Error(), Quiet: "search pipelines could not be listed: " + fetch.Quiet(err),
 			Outage: fetch.Unanswered(err)})
 	case len(out) > 0:
 		var names []string
@@ -279,7 +307,8 @@ func (r *Reader) checkAuditConfig(ctx context.Context, res *Result) {
 	}
 	if err := r.Client.do(ctx, http.MethodGet, "/_plugins/_security/api/audit", nil, &out); err != nil {
 		res.Gaps = append(res.Gaps, Gap{Key: "opensearch-audit-config-unreadable", Origin: "security plugin",
-			Reason: "the audit configuration could not be read, so it is unknown which requests are logged: " + err.Error(), Outage: fetch.Unanswered(err)})
+			Reason: "the audit configuration could not be read, so it is unknown which requests are logged: " + err.Error(),
+			Quiet:  "the audit configuration could not be read, so it is unknown which requests are logged: " + fetch.Quiet(err), Outage: fetch.Unanswered(err)})
 		return
 	}
 	a := out.Config.Audit
@@ -363,8 +392,8 @@ func (r *Reader) proveLive(ctx context.Context) error {
 	}
 }
 
-// checkAuditWindow records a gap when the audit log starts after the evidence window does, or has a
-// long stretch without any entry inside it.
+// checkAuditWindow records a gap when the audit log is empty or starts after the evidence window
+// does, and checks the rest of the window for long silences.
 func (r *Reader) checkAuditWindow(ctx context.Context, start, end time.Time, res *Result) error {
 	var out struct {
 		Aggs struct {
@@ -387,79 +416,122 @@ func (r *Reader) checkAuditWindow(ctx context.Context, start, end time.Time, res
 		res.Gaps = append(res.Gaps, Gap{Key: "opensearch-audit-window", Origin: r.AuditIndex,
 			Reason: fmt.Sprintf("the audit log starts at %s, after the evidence window starts at %s", first.Format(time.RFC3339), start.UTC().Format(time.RFC3339))})
 	}
-	return r.checkAuditSilence(ctx, start, end, res)
+	// Before its first entry the log holds nothing, which the gap above already says.
+	return r.checkAuditSilence(ctx, later(start, first), end, res)
 }
 
-// auditSilence is the longest stretch of the evidence window the audit log may hold no successful
-// REST request for. A longer one means audit logging was off, or its entries were removed, while
-// requests went unseen; on a cluster that is really that quiet, the gap is acknowledged.
+// auditSilence is the shortest stretch of the evidence window without a successful REST request that
+// is a gap. It means audit logging was off, or its entries were removed, while requests went unseen;
+// on a cluster that is really that quiet, the gap is acknowledged.
 const auditSilence = 6 * time.Hour
 
-// maxAuditBuckets bounds the histogram of the window: buckets of an hour up to about 400 days.
+// auditBucket is what the entries are grouped by. It is shorter than auditSilence, so no silence
+// fits inside one bucket: each is the time between one bucket's last entry and a later one's first.
+const auditBucket = auditSilence / 2
+
+// maxAuditBuckets bounds one histogram request; a longer window is read in several.
 const maxAuditBuckets = 10000
 
-// checkAuditSilence counts the audit entries per bucket of the window and records a gap for every
-// run of empty buckets as long as auditSilence: the oldest entry alone says nothing about the rest.
+// checkAuditSilence records a gap for the stretches of [start, end) of auditSilence or more without a
+// successful REST request, measured between the entries themselves as the Loki query log's are.
 func (r *Reader) checkAuditSilence(ctx context.Context, start, end time.Time, res *Result) error {
-	bucket := time.Hour
-	if per := end.Sub(start) / maxAuditBuckets; per > bucket {
-		bucket = per.Truncate(time.Hour) + time.Hour
+	if !start.Before(end) {
+		return nil
 	}
-	var out struct {
-		Aggs struct {
-			Entries struct {
-				Buckets []struct {
-					Key      int64 `json:"key"`
-					DocCount int   `json:"doc_count"`
-				} `json:"buckets"`
-			} `json:"entries"`
-		} `json:"aggregations"`
+	busy, err := r.auditBuckets(ctx, start, end)
+	if err != nil {
+		return fmt.Errorf("opensearch: the audit log's entries per %s of the window could not be read: %w", auditBucket, err)
 	}
-	q := map[string]any{"size": 0,
-		"query": map[string]any{"bool": map[string]any{"filter": []any{
-			map[string]any{"match": map[string]any{"audit_request_layer": "REST"}},
-			map[string]any{"match": map[string]any{"audit_category": "AUTHENTICATED"}},
-			map[string]any{"range": map[string]any{"@timestamp": map[string]any{"gte": start.UTC().Format(time.RFC3339Nano), "lt": end.UTC().Format(time.RFC3339Nano)}}},
-		}}},
-		"aggs": map[string]any{"entries": map[string]any{"date_histogram": map[string]any{"field": "@timestamp",
-			"fixed_interval": fmt.Sprintf("%dm", int64(bucket/time.Minute)), "min_doc_count": 0,
-			"extended_bounds": map[string]any{"min": start.UnixMilli(), "max": end.UnixMilli() - 1}}}}}
-	if err := r.Client.do(ctx, http.MethodPost, "/"+r.AuditIndex+"/_search?ignore_unavailable=true&allow_no_indices=true", q, &out); err != nil {
-		return err
-	}
-	buckets := out.Aggs.Entries.Buckets
-	if len(buckets) == 0 {
-		return fmt.Errorf("opensearch: the audit log's entries per %s of the window could not be counted: the answer had no buckets", bucket)
-	}
-	sort.Slice(buckets, func(i, j int) bool { return buckets[i].Key < buckets[j].Key })
-	var silent []string
-	var from time.Time // start of the current run of empty buckets
-	closeRun := func(to time.Time) {
-		if from.IsZero() {
-			return
+	var silent [][2]time.Time
+	last := start
+	for _, b := range busy {
+		if b[0].Sub(last) >= auditSilence {
+			silent = append(silent, [2]time.Time{last, b[0]})
 		}
-		a, b := later(from, start), earlier(to, end)
-		if b.Sub(a) >= auditSilence {
-			silent = append(silent, fmt.Sprintf("%s to %s", a.UTC().Format(time.RFC3339), b.UTC().Format(time.RFC3339)))
-		}
-		from = time.Time{}
+		last = b[1]
 	}
-	for _, b := range buckets {
-		at := time.UnixMilli(b.Key)
-		switch {
-		case b.DocCount > 0:
-			closeRun(at)
-		case from.IsZero():
-			from = at
-		}
+	if end.Sub(last) >= auditSilence {
+		silent = append(silent, [2]time.Time{last, end})
 	}
-	closeRun(time.UnixMilli(buckets[len(buckets)-1].Key).Add(bucket))
-	if len(silent) > 0 {
-		res.Gaps = append(res.Gaps, Gap{Key: "opensearch-audit-window", Origin: r.AuditIndex,
-			Reason: fmt.Sprintf("the audit log has no successful REST request for %s or more from %s, so audit logging was off or its entries were removed, and requests then are unseen",
-				auditSilence, strings.Join(silent, ", "))})
+	if len(silent) == 0 {
+		return nil
 	}
+	longest := slices.MaxFunc(silent, func(a, b [2]time.Time) int { return cmp.Compare(a[1].Sub(a[0]), b[1].Sub(b[0])) })
+	why := fmt.Sprintf("the audit log has no successful REST request from %s to %s (%s)", longest[0].UTC().Format(time.RFC3339), longest[1].UTC().Format(time.RFC3339),
+		longest[1].Sub(longest[0]).Round(time.Minute))
+	if len(silent) > 1 {
+		why += fmt.Sprintf(", and %d more stretches of %s or more", len(silent)-1, auditSilence)
+	}
+	res.Gaps = append(res.Gaps, Gap{Key: "opensearch-audit-silent", Origin: r.AuditIndex,
+		Reason: why + ", so audit logging was off or its entries were removed, and requests then are unseen"})
 	return nil
+}
+
+// auditBuckets returns the first and last successful REST request of every bucket of auditBucket in
+// [start, end) that holds one, in order. OpenSearch aligns the buckets to the Unix epoch; every bucket
+// asked for must be in the answer exactly once, and its entries inside it.
+func (r *Reader) auditBuckets(ctx context.Context, start, end time.Time) ([][2]time.Time, error) {
+	size := auditBucket.Milliseconds()
+	first := start.UnixMilli() - (start.UnixMilli()%size+size)%size
+	n := int((end.UnixMilli()-1-first)/size) + 1
+	type bucket struct {
+		Key      int64 `json:"key"`
+		DocCount int   `json:"doc_count"`
+		First    struct {
+			Value *float64 `json:"value"`
+		} `json:"first"`
+		Last struct {
+			Value *float64 `json:"value"`
+		} `json:"last"`
+	}
+	got := make([]*bucket, n)
+	for k0 := 0; k0 < n; k0 += maxAuditBuckets {
+		k1 := min(k0+maxAuditBuckets, n)
+		from := later(start, time.UnixMilli(first+int64(k0)*size))
+		to := earlier(end, time.UnixMilli(first+int64(k1)*size))
+		var out struct {
+			Aggs struct {
+				Entries struct {
+					Buckets []bucket `json:"buckets"`
+				} `json:"entries"`
+			} `json:"aggregations"`
+		}
+		q := map[string]any{"size": 0,
+			"query": map[string]any{"bool": map[string]any{"filter": []any{
+				map[string]any{"match": map[string]any{"audit_request_layer": "REST"}},
+				map[string]any{"match": map[string]any{"audit_category": "AUTHENTICATED"}},
+				map[string]any{"range": map[string]any{"@timestamp": map[string]any{"gte": from.UTC().Format(time.RFC3339Nano), "lt": to.UTC().Format(time.RFC3339Nano)}}},
+			}}},
+			"aggs": map[string]any{"entries": map[string]any{
+				"date_histogram": map[string]any{"field": "@timestamp", "fixed_interval": fmt.Sprintf("%dm", int64(auditBucket/time.Minute)), "min_doc_count": 0,
+					"extended_bounds": map[string]any{"min": from.UnixMilli(), "max": to.UnixMilli() - 1}},
+				"aggs": map[string]any{"first": map[string]any{"min": map[string]any{"field": "@timestamp"}},
+					"last": map[string]any{"max": map[string]any{"field": "@timestamp"}}}}}}
+		if err := r.Client.do(ctx, http.MethodPost, "/"+r.AuditIndex+"/_search?ignore_unavailable=true&allow_no_indices=true", q, &out); err != nil {
+			return nil, err
+		}
+		for _, b := range out.Aggs.Entries.Buckets {
+			k := int((b.Key - first) / size)
+			if (b.Key-first)%size != 0 || k < k0 || k >= k1 || got[k] != nil {
+				return nil, fetch.Unexpected("a bucket at %s is not one asked for", time.UnixMilli(b.Key).UTC())
+			}
+			got[k] = &b
+		}
+	}
+	var busy [][2]time.Time
+	for k, b := range got {
+		at := first + int64(k)*size
+		switch {
+		case b == nil:
+			return nil, fetch.Unexpected("the answer left out the bucket at %s", time.UnixMilli(at).UTC())
+		case b.DocCount == 0:
+			continue
+		case b.First.Value == nil || b.Last.Value == nil || int64(*b.First.Value) < at || int64(*b.Last.Value) < int64(*b.First.Value) || int64(*b.Last.Value) >= at+size:
+			return nil, fetch.Unexpected("the bucket at %s does not say when its entries are", time.UnixMilli(at).UTC())
+		}
+		busy = append(busy, [2]time.Time{time.UnixMilli(int64(*b.First.Value)).UTC(), time.UnixMilli(int64(*b.Last.Value)).UTC()})
+	}
+	return busy, nil
 }
 
 func later(a, b time.Time) time.Time {
@@ -620,8 +692,8 @@ func (r *Reader) readAudit(ctx context.Context, start, end time.Time, res *Resul
 			Params    map[string]any      `json:"audit_rest_request_params"`
 			Headers   map[string][]string `json:"audit_rest_request_headers"`
 		}
-		if err := json.Unmarshal(h.Source, &e); err != nil {
-			res.Gaps = append(res.Gaps, Gap{Key: "opensearch-audit-unparsed", Origin: h.ID, Reason: err.Error()})
+		if err := fetch.Decode(h.Source, &e); err != nil {
+			res.Gaps = append(res.Gaps, Gap{Key: "opensearch-audit-unparsed", Origin: h.ID, Reason: err.Error(), Quiet: fetch.Quiet(err)})
 			return nil
 		}
 		for k := range e.Headers {
@@ -706,8 +778,8 @@ func (r *Reader) readMonitors(ctx context.Context, res *Result) error {
 			monitor
 			Monitor *monitor `json:"monitor"`
 		}
-		if err := json.Unmarshal(h.Source, &doc); err != nil {
-			res.Gaps = append(res.Gaps, Gap{Key: "opensearch-monitors-unparsed", Origin: h.ID, Reason: err.Error()})
+		if err := fetch.Decode(h.Source, &doc); err != nil {
+			res.Gaps = append(res.Gaps, Gap{Key: "opensearch-monitors-unparsed", Origin: h.ID, Reason: err.Error(), Quiet: fetch.Quiet(err)})
 			continue
 		}
 		m := doc.monitor
@@ -744,7 +816,7 @@ func (r *Reader) readMonitors(ctx context.Context, res *Result) error {
 					var u struct {
 						Path string `json:"path"`
 					}
-					if err := json.Unmarshal(raw, &u); err != nil {
+					if err := fetch.Decode(raw, &u); err != nil {
 						res.Uses = append(res.Uses, Use{Source: "monitor", Origin: origin + " input uri (" + err.Error() + ")", Opaque: true})
 						continue
 					}
@@ -796,8 +868,8 @@ func (r *Reader) readSavedObjects(ctx context.Context, res *Result) error {
 				Title string `json:"title"`
 			} `json:"index-pattern"`
 		}
-		if err := json.Unmarshal(h.Source, &doc); err != nil {
-			res.Gaps = append(res.Gaps, Gap{Key: "opensearch-dashboards-unparsed", Origin: h.ID + " in " + h.Index, Reason: err.Error()})
+		if err := fetch.Decode(h.Source, &doc); err != nil {
+			res.Gaps = append(res.Gaps, Gap{Key: "opensearch-dashboards-unparsed", Origin: h.ID + " in " + h.Index, Reason: err.Error(), Quiet: fetch.Quiet(err)})
 			return nil
 		}
 		switch {

@@ -66,6 +66,7 @@ func TestRustDialectAgreesWithVector(t *testing.T) {
 		`\A(?:[^ ]{1,4})\z`,
 		`\AGET /api/[a-z]{4,264}/ 200\z`,
 		`\A[^ ]{1,1000}\z`,
+		`\Ablob [a-z]{7,207}[a-z]{0,200}[a-z]{0,152}\z`,
 	}
 	for i, expr := range exprs {
 		pat, err := Rust(expr)

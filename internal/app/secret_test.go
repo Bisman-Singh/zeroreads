@@ -6,7 +6,7 @@ import (
 )
 
 // A credential pasted into a *_env setting instead of a variable name must not be printed back: the
-// error reaches CI logs and step summaries. Found by the security review.
+// error reaches CI logs and step summaries.
 func TestUnsetCredentialNamesOnlyTheSetting(t *testing.T) {
 	const pasted = "zr_pasted_credential_0123456789"
 	_, gErr := GrafanaConfig{URL: "http://g", TokenEnv: pasted}.client()
