@@ -18,9 +18,26 @@ func TestActionAndChartShareTheReleasedVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := regexp.MustCompile(`image: docker://ghcr\.io/bisman-singh/zeroreads:(\S+)`).FindSubmatch(action)
-	c := regexp.MustCompile(`appVersion: "?([^"\s]+)"?`).FindSubmatch(chart)
-	if a == nil || c == nil || string(a[1]) != string(c[1]) {
-		t.Fatalf("action image %q, chart appVersion %q", a, c)
+	if a == nil {
+		t.Fatal("no image in action.yml")
+	}
+	readme, err := os.ReadFile("../../charts/zeroreads/README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, pattern string
+		in            []byte
+	}{
+		{"chart version", `(?m)^version: (\S+)$`, chart},
+		{"chart appVersion", `(?m)^appVersion: "([^"]+)"$`, chart},
+		{"image listed for Artifact Hub", `image: ghcr\.io/bisman-singh/zeroreads:(\S+)`, chart},
+		{"install command in the chart's README", `charts/zeroreads --version (\S+)`, readme},
+	} {
+		m := regexp.MustCompile(c.pattern).FindSubmatch(c.in)
+		if m == nil || string(m[1]) != string(a[1]) {
+			t.Errorf("%s %q, action image %q", c.name, m, a[1])
+		}
 	}
 }
 
