@@ -19,6 +19,7 @@ import (
 
 	"github.com/Bisman-Singh/zeroreads/internal/analyze"
 	"github.com/Bisman-Singh/zeroreads/internal/emit"
+	"github.com/Bisman-Singh/zeroreads/internal/logql"
 	"github.com/Bisman-Singh/zeroreads/internal/templating"
 )
 
@@ -253,11 +254,7 @@ func TestQuietQueryLogIsNoGap(t *testing.T) {
 			}
 		}
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var read []logLine // the read without the analyzer's own queries finds none; its own read and the edges find them
-			if !strings.Contains(r.URL.Query().Get("query"), `zeroreads_source!="zeroreads"`) {
-				read = own
-			}
-			answerRange(w, r, read, own)
+			answerRange(w, r, filtered(t, r, own), filtered(t, r, own))
 		}))
 		cfg := verifyConfig(t, srv.URL)
 		_, _, gaps := cfg.evidence(context.Background(), now, []string{"checkout"}, &Report{})
@@ -550,19 +547,32 @@ func TestVerifyStopsDecidingWhenStopped(t *testing.T) {
 	}
 }
 
-// ownTagged is a Loki whose query log holds user queries and queries tagged as zeroreads' own, each
-// served to the read the query-log filter sends it to.
+// filtered are the lines the line filters of a query keep, as Loki applies them.
+func filtered(t *testing.T, r *http.Request, lines []logLine) []logLine {
+	t.Helper()
+	q, err := logql.Parse(r.URL.Query().Get("query"))
+	if err != nil {
+		return lines // another request
+	}
+	var out []logLine
+	for _, l := range lines {
+		if !slices.ContainsFunc(q.Selections[0].Stages, func(s logql.Stage) bool {
+			return slices.ContainsFunc(s.Alternatives, func(f logql.Filter) bool {
+				return f.Kind == "regex" && regexp.MustCompile(f.Value).MatchString(l.line) || f.Kind == "contains" && strings.Contains(l.line, f.Value)
+			}) == s.Negative
+		}) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// ownTagged is a Loki whose query log holds user queries and queries tagged as zeroreads' own.
 func ownTagged(t *testing.T, users, own []logLine) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		read := append(slices.Clone(users), own...) // the liveness edges
-		switch q := r.URL.Query().Get("query"); {
-		case strings.Contains(q, `zeroreads_source!="zeroreads"`):
-			read = users
-		case strings.Contains(q, `zeroreads_source="zeroreads"`):
-			read = own
-		}
-		answerRange(w, r, read, append(slices.Clone(users), own...))
+		kept := filtered(t, r, append(slices.Clone(users), own...))
+		answerRange(w, r, kept, kept)
 	}))
 	t.Cleanup(srv.Close)
 	return srv

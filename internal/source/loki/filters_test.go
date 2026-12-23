@@ -18,23 +18,36 @@ import (
 // The filters the query log is read through, written out here so that a change to any of them is a
 // query the fakes below refuse.
 const (
-	pinnedLines  = ` |~ "caller=metrics\\.go|starting to tail logs|path=/loki/api/v1/patterns "`
-	pinnedLabels = ` | logfmt --strict zeroreads_caller="caller", zeroreads_source="source", zeroreads_msg="msg", zeroreads_path="path"`
-	pinnedNotOwn = pinnedLabels + ` | __error__!="" or zeroreads_msg="starting to tail logs" or zeroreads_path="/loki/api/v1/patterns"` +
-		` or zeroreads_caller!~"(?s)metrics\\.go.*" or zeroreads_source!="zeroreads"`
-	pinnedOwn = pinnedLabels + ` | __error__="" | zeroreads_msg!="starting to tail logs" | zeroreads_path!="/loki/api/v1/patterns"` +
-		` | zeroreads_caller=~"(?s)metrics\\.go.*" | zeroreads_source="zeroreads"`
-	pinnedLive = ` !~ " (caller|msg|path)[-_]extracted=[^~\\\\]" | logfmt --strict | __error__="" | (caller_extracted=~"(?s)metrics\\.go.*" or caller_extracted="" and caller=~"(?s)metrics\\.go.*"` +
-		` or msg_extracted="starting to tail logs" or msg_extracted="" and msg="starting to tail logs"` +
-		` or path_extracted="/loki/api/v1/patterns" or path_extracted="" and path="/loki/api/v1/patterns")`
+	pinnedLines = ` |~ "caller=metrics\\.go|starting to tail logs|path=/loki/api/v1/patterns "`
+	pinnedLive  = ` |~ "^(?:(?:[^ \"=cmp]|c[^ \"=a]|m[^ \"=s]|p[^ \"=a])[^ \"]* )*caller=(?:metrics\\.go|[^ \"]* (?:(?:[^ \"=cmp]|c[^ \"=a]|m[^ \"=s]|p[^ \"=a])[^ \"]* )*(?:msg=\"starting to tail logs\"|(?:msg=\"[^\"\\\\]*\" (?:(?:[^ \"=cmp]|c[^ \"=a]|m[^ \"=s]|p[^ \"=a])[^ \"]* )*)?path=/loki/api/v1/patterns)(?: |$))"`
+)
+
+// The patterns of the routine lines for a selector of one label, written out for the same reason. A
+// change to one must be looked at for lines it would hide.
+const (
+	pinnedRoutine    = `^(?:(?:[^ "=cmpqs]|s[^ "o])[^ "]* )*caller=(?:metrics\.go[^ "]* (?:(?:[^ "=qs]|s[^ "o])[^ "]* )*query="(?:{[A-Za-z]\w*=\\"[^"\\\n\x{fffd}]+\\"}(?: |(?:![=~]|\|(?:[=~]| (?:json z\w+=|z\w+[=!]~|__error__=))) ?(?:\\"[^"\\\n\x{fffd}]*\\(?:\\(?:[nrt]|\\["\\])[^"\\\n\x{fffd}]*\\)*"|` + "`" + `[^"\\\n` + "`" + `\x{fffd}]*(?:\\["\\nt][^"\\\n` + "`" + `\x{fffd}]*)*` + "`" + `))*|sum(?: (?:by \([A-Za-z_]\w*(?:, ?[A-Za-z_]\w*)*\) ?)?)?\((?:count|bytes)_over_time\({[A-Za-z]\w*=\\"[^"\\\n\x{fffd}]+\\"}(?: |(?:![=~]|\|(?:[=~]| (?:json z\w+=|z\w+[=!]~|__error__=))) ?(?:\\"[^"\\\n\x{fffd}]*\\(?:\\(?:[nrt]|\\["\\])[^"\\\n\x{fffd}]*\\)*"|` + "`" + `[^"\\\n` + "`" + `\x{fffd}]*(?:\\["\\nt][^"\\\n` + "`" + `\x{fffd}]*)*` + "`" + `))*\[\w+\](?: offset (?:\d[\d.]*(?:h|ms?|s))+)?\)\)|count\(sum by \([A-Za-z_]\w*(?:, ?[A-Za-z_]\w*)*\) ?\((?:count|bytes)_over_time\({[A-Za-z]\w*=\\"[^"\\\n\x{fffd}]+\\"}(?: |(?:![=~]|\|(?:[=~]| (?:json z\w+=|z\w+[=!]~|__error__=))) ?(?:\\"[^"\\\n\x{fffd}]*\\(?:\\(?:[nrt]|\\["\\])[^"\\\n\x{fffd}]*\\)*"|` + "`" + `[^"\\\n` + "`" + `\x{fffd}]*(?:\\["\\nt][^"\\\n` + "`" + `\x{fffd}]*)*` + "`" + `))*\[\w+\](?: offset (?:\d[\d.]*(?:h|ms?|s))+)?\)\)\))" (?:[^ "=s][^ "]* )*s(?:[^ "o][^ "]* (?:[^ "=s][^ "]* )*s)*ource=zeroreads(?: (?:[^ "=s]|s[^ "o])[^ "]*)*$|(?:engine|roundtrip|handler)\.go[^ "]* (?:[^ "=mp][^ "]* )*msg="(?:executing query"|query stats" component=[\w-]+ method=\w+ path=/loki/api/v1/q\w*)(?: (?:[^ "=p]|p(?:[^ "=a]|a[^ "=t]))[^ "=]*(?:=(?:"(?:[^"\\\n]|\\["\\nrt])*"|[^ "]*))?)*$)`
+	pinnedOwn        = `^(?:(?:[^ "=cmpqs]|s[^ "o])[^ "]* )*caller=metrics\.go[^ "]* (?:(?:[^ "=qs]|s[^ "o])[^ "]* )*query="(?:{[A-Za-z]\w*=\\"[^"\\\n\x{fffd}]+\\"}(?: |(?:![=~]|\|(?:[=~]| (?:json z\w+=|z\w+[=!]~|__error__=))) ?(?:\\"[^"\\\n\x{fffd}]*\\(?:\\(?:[nrt]|\\["\\])[^"\\\n\x{fffd}]*\\)*"|` + "`" + `[^"\\\n` + "`" + `\x{fffd}]*(?:\\["\\nt][^"\\\n` + "`" + `\x{fffd}]*)*` + "`" + `))*|sum(?: (?:by \([A-Za-z_]\w*(?:, ?[A-Za-z_]\w*)*\) ?)?)?\((?:count|bytes)_over_time\({[A-Za-z]\w*=\\"[^"\\\n\x{fffd}]+\\"}(?: |(?:![=~]|\|(?:[=~]| (?:json z\w+=|z\w+[=!]~|__error__=))) ?(?:\\"[^"\\\n\x{fffd}]*\\(?:\\(?:[nrt]|\\["\\])[^"\\\n\x{fffd}]*\\)*"|` + "`" + `[^"\\\n` + "`" + `\x{fffd}]*(?:\\["\\nt][^"\\\n` + "`" + `\x{fffd}]*)*` + "`" + `))*\[\w+\](?: offset (?:\d[\d.]*(?:h|ms?|s))+)?\)\)|count\(sum by \([A-Za-z_]\w*(?:, ?[A-Za-z_]\w*)*\) ?\((?:count|bytes)_over_time\({[A-Za-z]\w*=\\"[^"\\\n\x{fffd}]+\\"}(?: |(?:![=~]|\|(?:[=~]| (?:json z\w+=|z\w+[=!]~|__error__=))) ?(?:\\"[^"\\\n\x{fffd}]*\\(?:\\(?:[nrt]|\\["\\])[^"\\\n\x{fffd}]*\\)*"|` + "`" + `[^"\\\n` + "`" + `\x{fffd}]*(?:\\["\\nt][^"\\\n` + "`" + `\x{fffd}]*)*` + "`" + `))*\[\w+\](?: offset (?:\d[\d.]*(?:h|ms?|s))+)?\)\)\))" (?:[^ "=s][^ "]* )*s(?:[^ "o][^ "]* (?:[^ "=s][^ "]* )*s)*ource=zeroreads(?: (?:[^ "=s]|s[^ "o])[^ "]*)*$`
+	pinnedByFrontend = `^(?:(?:[^ "=cmpqs]|s[^ "o])[^ "]* )*caller=[^ "]* (?:(?:[^ "=c]|c[^ "=o]|co[^ "=m])[^ "]* )*component=frontend `
 )
 
 var (
 	queryLogLine  = regexp.MustCompile(`caller=metrics\.go|starting to tail logs|path=/loki/api/v1/patterns `)
 	metricsCaller = regexp.MustCompile(`\A(?s:metrics\.go.*)\z`)
-	extractedTag  = regexp.MustCompile(` (caller|msg|path)[-_]extracted=[^~\\]`)
+	routineRe     = regexp.MustCompile(pinnedRoutine)
+	routineOwnRe  = regexp.MustCompile(pinnedOwn)
+	byFrontendRe  = regexp.MustCompile(pinnedByFrontend)
+	liveRe        = regexp.MustCompile(unquoted(pinnedLive))
 	countOf       = regexp.MustCompile(`\Asum\(count_over_time\((.*) \[[0-9]+s\]\)\)\z`)
 )
+
+// unquoted is the pattern of a line filter.
+func unquoted(filter string) string {
+	v, err := strconv.Unquote(strings.TrimPrefix(filter, " |~ "))
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
 
 // fields parses a line as logfmt --strict does for these fakes. zeroreads' parser refuses a little
 // more than Loki does; the live test runs the real filters.
@@ -43,7 +56,8 @@ func fields(line string) (map[string]string, bool) {
 	return m, err == nil
 }
 
-// filters are what each pinned filter keeps, written as Go.
+// filters are what each pinned filter keeps, written as Go. own and notOwn are how a line's tag decides:
+// they split every line in two, and the analyzer's own queries are among the first.
 var filters = map[string]func(string) bool{
 	"evidence": func(string) bool { return true },
 	"notOwn": func(l string) bool {
@@ -56,10 +70,10 @@ var filters = map[string]func(string) bool{
 		return ok && m["msg"] != "starting to tail logs" && m["path"] != "/loki/api/v1/patterns" &&
 			metricsCaller.MatchString(m["caller"]) && m["source"] == "zeroreads"
 	},
-	"live": func(l string) bool {
-		m, err := parseKeys(l) // unlike a renamed key, a key by its own name keeps its first value
-		return err == nil && !extractedTag.MatchString(l) && (metricsCaller.MatchString(m.get("caller")) || m.get("msg") == "starting to tail logs" || m.get("path") == "/loki/api/v1/patterns")
-	},
+	"live":           liveRe.MatchString,
+	"read":           func(l string) bool { return !routineRe.MatchString(l) },
+	"routine":        routineOwnRe.MatchString,
+	"routine, front": func(l string) bool { return routineOwnRe.MatchString(l) && byFrontendRe.MatchString(l) },
 }
 
 // filterOf names the pinned filter of a query-log expression on selector sel.
@@ -68,7 +82,8 @@ func filterOf(sel, expr string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	for name, f := range map[string]string{"evidence": "", "notOwn": pinnedNotOwn, "own": pinnedOwn, "live": pinnedLive} {
+	for name, f := range map[string]string{"evidence": "", "live": pinnedLive, "read": " !~ " + strconv.Quote(pinnedRoutine),
+		"routine": " |~ " + strconv.Quote(pinnedOwn), "routine, front": " |~ " + strconv.Quote(pinnedOwn) + " |~ " + strconv.Quote(pinnedByFrontend)} {
 		if rest == f {
 			return name, true
 		}
@@ -142,7 +157,7 @@ func queryLogFake(t *testing.T, sel string, lines []fakeLine) (*httptest.Server,
 func TestPinnedFiltersAreTheReads(t *testing.T) {
 	q := &QueryLog{Selector: `{s="loki"}`}
 	for name, expr := range map[string]string{"evidence": q.EvidenceExpr(), "live": q.liveExpr(),
-		"notOwn": q.Selector + queryLogLines + notOwn, "own": q.Selector + queryLogLines + own} {
+		"read": q.readExpr(), "routine": q.ownExpr(), "routine, front": q.ownExpr() + " |~ " + strconv.Quote(byFrontend)} {
 		if got, ok := filterOf(q.Selector, expr); !ok || got != name {
 			t.Fatalf("%s: %q is not the pinned filter", name, expr)
 		}
@@ -151,7 +166,7 @@ func TestPinnedFiltersAreTheReads(t *testing.T) {
 
 // ownQuery is a frontend query line tagged as the analyzer's.
 func ownQuery(component, query string) string {
-	return `level=info caller=metrics.go:285 component=` + component + ` org_id=fake query_type=filter query=` + strconv.Quote(query) + ` source=zeroreads`
+	return `level=info caller=metrics.go:285 component=` + component + ` org_id=fake latency=fast query=` + strconv.Quote(query) + ` query_type=filter source=zeroreads`
 }
 
 // A query tagged as the analyzer's that selects streams it never queries was sent by another client
@@ -219,7 +234,7 @@ func TestQueryLogCountsOwnTagsOnOtherQueries(t *testing.T) {
 // Every read of the query log is recognised as the analyzer's own, whatever selector it is sent with.
 func TestQueryLogReadsAreOwn(t *testing.T) {
 	q := &QueryLog{Selector: `{namespace="logging", container=~"loki.*"}`}
-	for _, expr := range []string{q.EvidenceExpr(), q.liveExpr(), q.Selector + queryLogLines + notOwn, q.Selector + queryLogLines + own} {
+	for _, expr := range []string{q.EvidenceExpr(), q.liveExpr(), q.readExpr(), q.ownExpr(), q.ownExpr() + " |~ " + strconv.Quote(byFrontend)} {
 		for _, sent := range []string{expr, "sum(count_over_time(" + expr + " [10800s]))"} {
 			if !sends(sent) {
 				t.Errorf("%s counts as another client's", sent)
@@ -261,30 +276,27 @@ func TestQueriesOfTheLastReleaseAreOwn(t *testing.T) {
 func TestOwnLineZeroreadsCannotParseIsUnparsed(t *testing.T) {
 	r := &logReader{byComponent: map[string]executions{}, other: executions{}, foreign: map[string]int{}}
 	at := time.Unix(0, 1000)
-	_ = r.ownLine(Entry{TS: at, Line: `level=info caller=metrics.go:285 source=zeroreads component="fron"tend query="{a=\"5\"}"`})
+	_ = r.line(Entry{TS: at, Line: `level=info caller=metrics.go:285 source=zeroreads component="fron"tend query="{a=\"5\"}"`})
 	if r.res.Unparsed != 1 || r.res.Lines != 1 || !r.res.Oldest.IsZero() {
 		t.Fatalf("unparsed %d, lines %d, oldest %v", r.res.Unparsed, r.res.Lines, r.res.Oldest)
 	}
 }
 
-// Only an own query line moves Oldest: the own read takes no tail, pattern, empty query or other
-// caller's line even when one is tagged.
-func TestOwnReadTakesOnlyQueryLines(t *testing.T) {
-	r := &logReader{byComponent: map[string]executions{}, other: executions{}, foreign: map[string]int{}}
-	for i, l := range []string{
-		`level=info caller=tail.go:110 msg="starting to tail logs" selectors="{service_name=\"checkout\"}" source=zeroreads`,
-		`level=info caller=stats.go:1 path=/loki/api/v1/patterns param_query="{service_name=\"checkout\"}" source=zeroreads`,
-		`level=info caller=metrics.go:285 component=frontend query_type=labels query="" source=zeroreads`,
-		`level=info caller=roundtrip.go:364 org_id=fake msg="executing query" query="{service_name=\"checkout\"}" source=zeroreads`,
-	} {
-		_ = r.ownLine(Entry{TS: time.Unix(0, int64(100+i)), Line: l})
+// Only a query, a tail or a pattern request moves Oldest: no empty query and no other caller's line does,
+// even when one is tagged, whether the line is read or left in Loki.
+func TestOnlyQueryLinesMoveOldest(t *testing.T) {
+	base := time.Now().Add(-time.Hour).UnixNano()
+	lines := []fakeLine{
+		{"loki", base, `level=info caller=metrics.go:285 component=frontend query_type=labels query="" source=zeroreads note="caller=metrics.go"`},
+		{"loki", base + 1, `level=info caller=roundtrip.go:364 org_id=fake msg="executing query" query="{service_name=\"checkout\"} |= \"caller=metrics.go\"" source=zeroreads`},
+		{"loki", base + 2, `level=info caller=roundtrip.go:364 org_id=fake msg="executed" query="{service_name=\"checkout\"} |= \"caller=metrics.go\"" source=zeroreads`},
+		{"loki", base + 500, ownQuery("frontend", `{service_name="checkout"}`)},
+		{"loki", base + 600, ownQuery("frontend", `{service_name="checkout"}`)},
 	}
-	if !r.res.Oldest.IsZero() {
-		t.Fatalf("oldest %v from a line that is not a query", r.res.Oldest)
-	}
-	_ = r.ownLine(Entry{TS: time.Unix(0, 500), Line: ownQuery("frontend", `{service_name="checkout"}`)})
-	if !r.res.Oldest.Equal(time.Unix(0, 500)) {
-		t.Fatalf("oldest %v, want the own query line", r.res.Oldest)
+	srv, _ := queryLogFake(t, `{s="loki"}`, lines)
+	res, err := (&QueryLog{Logs: &Client{Base: srv.URL}, Selector: `{s="loki"}`}).Read(context.Background(), time.Unix(0, base-1), time.Now())
+	if err != nil || !res.Oldest.Equal(time.Unix(0, base+500)) {
+		t.Fatalf("oldest %v, want the own query line at %v: %v", res.Oldest, time.Unix(0, base+500), err)
 	}
 }
 
