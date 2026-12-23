@@ -65,6 +65,9 @@ type Result struct {
 	// QueryLog.Silence without any query-log line: the log cannot tell whether nobody queried or
 	// nothing was logged.
 	Silences []Silence
+	// SilenceUnknown is set when the log holds queries but none of its lines has the shape Silences are
+	// found by, so whether it was silent for a while is unknown.
+	SilenceUnknown bool
 }
 
 // Silence is a stretch of the window without any query-log line.
@@ -78,15 +81,18 @@ const defaultSilence = time.Hour
 // as much as anyone's, so leaving them out of the read must not make a quiet log look silent. Loki
 // counts the lines in steps of half that length, so every such stretch holds at least one whole step
 // without a line; the lines on each side of a run of empty steps are then found exactly, through the
-// same filter. The stretch before the first line is the window check's.
-func (q *QueryLog) silences(ctx context.Context, start, end time.Time) ([]Silence, error) {
+// same filter. The stretch before the first line is the window check's. It is not alive when no line
+// shows that it was written.
+func (q *QueryLog) silences(ctx context.Context, start, end time.Time) (out []Silence, alive bool, err error) {
 	shortest := cmp.Or(q.Silence, defaultSilence)
 	steps, err := q.Logs.BusySteps(ctx, q.liveExpr(), start, end, max((shortest/2).Truncate(time.Second), time.Second))
 	if err != nil {
-		return nil, fmt.Errorf("counting query-log lines: %w", err)
+		return nil, false, fmt.Errorf("counting query-log lines: %w", err)
 	}
 	near := 2 * steps.Step
-	var out []Silence
+	if !slices.Contains(steps.Busy, true) {
+		return nil, false, nil
+	}
 	for k := slices.Index(steps.Busy, true) + 1; k > 0 && k < len(steps.Busy); k++ {
 		if steps.Busy[k] {
 			continue
@@ -100,11 +106,11 @@ func (q *QueryLog) silences(ctx context.Context, start, end time.Time) ([]Silenc
 		}
 		prev, err := q.edge(ctx, start, steps.End(k-1).Add(time.Nanosecond), near, true)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		next, err := q.edge(ctx, steps.End(j-1), end, near, false)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if next.IsZero() {
 			break // the step after holds lines only after the window: the end is measured below
@@ -116,12 +122,12 @@ func (q *QueryLog) silences(ctx context.Context, start, end time.Time) ([]Silenc
 	}
 	last, err := q.edge(ctx, start, end, near, true)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if !last.IsZero() && end.Sub(last) > shortest {
 		out = append(out, Silence{last.UTC(), end.UTC()})
 	}
-	return out, nil
+	return out, true, nil
 }
 
 // edge is the time of the last line before end when backward, otherwise of the first from start, of
@@ -162,13 +168,19 @@ func (q *QueryLog) liveExpr() string { return q.Selector + queryLogLines + liveL
 // liveLines keeps the lines whose own keys make them a query, a tail or a pattern request. A line that
 // only quotes one, in the text of a query say, does not show the query log was written. It reads a line
 // from its first byte: Loki writes the caller, msg and path before any text or tag of a client's, so
-// the first of each is Loki's. A key before them has a plain value and is none of the three. Labels of
-// the stream do not count, whatever they are called.
-const liveLines = " |~ `^(?:" + liveKey + ")*caller=(?:metrics[.]go|[!#-~]* (?:" + liveKey + `)*(?:msg="starting to tail log[s]"` +
-	`|(?:msg="[ !#-Z^-~]*" (?:` + liveKey + ")*)?path=/loki/api/v1/patterns)(?: |$))`"
+// the first of each is Loki's. What a shipper puts before them can be anything that is no key among the
+// three. Labels of the stream do not count, whatever they are called.
+const liveLines = " |~ `^[ \\t]*(?:" + liveStart + liveItem + ")*caller=(?:metrics[.]go|" + liveItem + "(?:" + liveKey + ")*(?:msg=\"starting to tail log[s]\"" +
+	`|(?:msg=` + liveItem + "(?:" + liveKey + ")*)?path=/loki/api/v1/patterns)(?:[ \\t]|$))`"
 
-// liveKey is a key, other than caller, msg and path, with its plain value.
-const liveKey = `(?:[^ "=cmp]|c[^ "=a]|m[^ "=s]|p[^ "=a])[!#-~]* `
+const (
+	// liveItem is the rest of a word or key up to the next one: quotes are around a whole value.
+	liveItem = `[^ \t"\x{212a}]*(?:"(?:[^"\\\x{212a}]|\\.)*")?[ \t]+`
+	// liveStart begins a word or key before the caller, and liveKey is one between the caller and Loki's
+	// msg or path. Two letters tell them apart from those: more make the pattern long.
+	liveStart = `(?:[^ \t"=c\x{212a}]|c[^ \t"a\x{212a}])`
+	liveKey   = `(?:[^ \t"=cmp\x{212a}]|c[^ \t"a\x{212a}]|m[^ \t"s\x{212a}]|p[^ \t"a\x{212a}])` + liveItem
+)
 
 // matching and without are line filters that keep, and drop, the lines pattern matches. A pattern is
 // written between backquotes, so the lines that log it are shorter.
@@ -205,9 +217,11 @@ func (q *QueryLog) Read(ctx context.Context, start, end time.Time) (Result, erro
 	}
 	res := r.result()
 	var err error
-	if res.Silences, err = q.silences(ctx, start, end); err != nil {
+	var alive bool
+	if res.Silences, alive, err = q.silences(ctx, start, end); err != nil {
 		return res, err
 	}
+	res.SilenceUnknown = !alive && !res.Oldest.IsZero()
 	return res, nil
 }
 

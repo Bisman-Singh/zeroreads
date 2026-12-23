@@ -19,7 +19,7 @@ import (
 // query the fakes below refuse.
 const (
 	pinnedLines = ` |~ "caller=metrics[.]go|starting to tail log[s]|path=/loki/api/v1/pattern[s] "`
-	pinnedLive  = `^(?:(?:[^ "=cmp]|c[^ "=a]|m[^ "=s]|p[^ "=a])[!#-~]* )*caller=(?:metrics[.]go|[!#-~]* (?:(?:[^ "=cmp]|c[^ "=a]|m[^ "=s]|p[^ "=a])[!#-~]* )*(?:msg="starting to tail log[s]"|(?:msg="[ !#-Z^-~]*" (?:(?:[^ "=cmp]|c[^ "=a]|m[^ "=s]|p[^ "=a])[!#-~]* )*)?path=/loki/api/v1/patterns)(?: |$))`
+	pinnedLive  = `^[ \t]*(?:(?:[^ \t"=c\x{212a}]|c[^ \t"a\x{212a}])[^ \t"\x{212a}]*(?:"(?:[^"\\\x{212a}]|\\.)*")?[ \t]+)*caller=(?:metrics[.]go|[^ \t"\x{212a}]*(?:"(?:[^"\\\x{212a}]|\\.)*")?[ \t]+(?:(?:[^ \t"=cmp\x{212a}]|c[^ \t"a\x{212a}]|m[^ \t"s\x{212a}]|p[^ \t"a\x{212a}])[^ \t"\x{212a}]*(?:"(?:[^"\\\x{212a}]|\\.)*")?[ \t]+)*(?:msg="starting to tail log[s]"|(?:msg=[^ \t"\x{212a}]*(?:"(?:[^"\\\x{212a}]|\\.)*")?[ \t]+(?:(?:[^ \t"=cmp\x{212a}]|c[^ \t"a\x{212a}]|m[^ \t"s\x{212a}]|p[^ \t"a\x{212a}])[^ \t"\x{212a}]*(?:"(?:[^"\\\x{212a}]|\\.)*")?[ \t]+)*)?path=/loki/api/v1/patterns)(?:[ \t]|$))`
 )
 
 // The patterns of the routine lines for a selector of one label, written out for the same reason. A
@@ -37,7 +37,7 @@ var (
 	routineOwnRe  = regexp.MustCompile(pinnedOwn)
 	byFrontendRe  = regexp.MustCompile(pinnedByFrontend)
 	liveRe        = regexp.MustCompile(pinnedLive)
-	countOf       = regexp.MustCompile(`\Asum\(count_over_time\((.*) \[[0-9]+s\]\)\)\z`)
+	countOf       = regexp.MustCompile(`\Asum\(count_over_time\((.*) \[[0-9]+m?s\]\)\)\z`)
 )
 
 // unquoted is the pattern of a line filter.

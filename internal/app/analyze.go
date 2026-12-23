@@ -1002,6 +1002,10 @@ func (c *Config) queryLogEvidence(ctx context.Context, from, now time.Time, rep 
 	if g, ok := silenceGap(res.Silences, c.maxSilence()); ok {
 		gaps = append(gaps, g)
 	}
+	if res.SilenceUnknown {
+		gaps = append(gaps, queryLogGap("querylog-silent", "the query log holds queries, but no line begins as Loki writes it, so whether the log was silent for longer than evidence.max_silence is unknown: "+
+			"check what the shipper puts before each line"))
+	}
 	return qs, gaps
 }
 

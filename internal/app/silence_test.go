@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -46,4 +48,28 @@ func TestMaxSilenceDecidesWhichHoleIsAGap(t *testing.T) {
 			t.Errorf("the gap must name the setting and the way out: %q", why)
 		}
 	}
+}
+
+// When no line of a query log that holds queries can be told to be one by its start, a silence cannot be
+// found. That is a gap too, not a log without a silence.
+func TestASilenceNobodyCanTellIsAGap(t *testing.T) {
+	now := time.Now()
+	lines := queriesEvery(now.Add(-time.Hour), now, 10*time.Minute)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		counted := lines
+		if strings.Contains(r.URL.Query().Get("query"), "`^[ \\t]*") {
+			counted = nil // the lines that show the log was written
+		}
+		answerRange(w, r, lines, counted)
+	}))
+	t.Cleanup(srv.Close)
+	cfg := verifyConfig(t, srv.URL)
+	cfg.Evidence.Window.Duration = time.Hour
+	_, _, gaps := cfg.evidence(context.Background(), now, []string{"checkout"}, &Report{})
+	for _, g := range gaps {
+		if g.Key == "querylog-silent" && !g.Outage && strings.Contains(g.Reason, "what the shipper puts before each line") {
+			return
+		}
+	}
+	t.Errorf("gaps %+v", gaps)
 }
