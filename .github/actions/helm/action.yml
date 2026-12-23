@@ -1,0 +1,11 @@
+name: helm
+description: Helm v4.0.4, checked against its published SHA-256.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        curl -fsSLo /tmp/helm.tgz https://get.helm.sh/helm-v4.0.4-linux-amd64.tar.gz
+        echo "29454bc351f4433e66c00f5d37841627cbbcc02e4c70a6d796529d355237671c  /tmp/helm.tgz" | sha256sum -c -
+        tar -xzf /tmp/helm.tgz -C /tmp
+        sudo install /tmp/linux-amd64/helm /usr/local/bin/helm

@@ -99,12 +99,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: helm v4.0.4, checked against its published SHA-256
-        run: |
-          curl -fsSLo /tmp/helm.tgz https://get.helm.sh/helm-v4.0.4-linux-amd64.tar.gz
-          echo "29454bc351f4433e66c00f5d37841627cbbcc02e4c70a6d796529d355237671c  /tmp/helm.tgz" | sha256sum -c -
-          tar -xzf /tmp/helm.tgz -C /tmp
-          sudo install /tmp/linux-amd64/helm /usr/local/bin/helm
+      - uses: ./.github/actions/helm
+      - run: ./scripts/publish-chart.sh --check
       - uses: ./.github/actions/go-install
         with:
           package: sigs.k8s.io/kind@v0.31.0

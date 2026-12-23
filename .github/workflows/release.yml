@@ -52,6 +52,13 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: the published image and checksums carry this workflow's signatures, and the image runs this version
         run: ./scripts/verify-release.sh "${GITHUB_REF_NAME#v}"
+  chart:
+    needs: release
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    uses: ./.github/workflows/chart.yml
   rehearse:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
@@ -64,6 +71,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/release-tools
+      - uses: ./.github/actions/helm
+      - run: ./scripts/publish-chart.sh --check
       - run: goreleaser release --snapshot --clean --skip=sign
       - name: every archive carries the licences, and the checksums hold
         run: |
